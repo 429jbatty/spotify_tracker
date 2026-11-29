@@ -14,7 +14,8 @@ deployment, set `DATA_DIR` outside the repo and back it up.
 
 - `albums`: shared album metadata, MusicBrainz identifiers, release dates,
   source, metadata JSON, and artwork fields.
-- `users`: listening profiles with optional Google account ownership and a Spotify sync eligibility flag.
+- `users`: listening profiles with a permanent UUID, optional Google account
+  ownership, and a Spotify sync eligibility flag.
 - `user_albums`: per-user album membership, tags, rating, and notes.
 - `album_listens`: per-user completed album listen timestamps.
 - `albums_in_progress`: per-user partial Spotify listening sessions.
@@ -78,7 +79,11 @@ must be rebuilt. When another table references the table being rebuilt, plan
 the foreign-key change at the migration connection boundary. SQLite requires
 changing enforcement outside the transaction. Validate with
 `PRAGMA foreign_key_check` before committing the rebuild, and restore
-enforcement after the transaction ends, including on failure.
+enforcement after the transaction ends, including on failure. Revision
+`0002` rebuilds the referenced `users` table to backfill and constrain the
+permanent [profile UUID](authorization.md#schema-upgrade). A future rebuild of
+`users` must preserve each UUID, retain its unique and non-null constraints, and
+recreate the `users_profile_uuid_immutable` trigger.
 
 Apply the reviewed migration to a populated, disposable database before
 deploying it.
@@ -110,9 +115,9 @@ database once and disposes its engine when the command ends. The Spotify batch
 uses it for profile discovery and each phase of every profile sync.
 Single-session commands can use `job_session()`.
 
-The Spotify sync HTTP handler authorizes the owner and passes the application
-factory and authorized profile/account IDs to the tracking workflow. Tracking
-closes the read transaction before provider work. A fresh immediate write
+The Spotify sync HTTP handler passes the detached `AuthorizedProfile` and the
+application session factory to the manual tracking entry point. Tracking closes
+the read transaction before provider work. A fresh immediate write
 transaction checks the current profile and connection, then commits new listens,
 the cursor, partials, origin, generation, and success status together. Error
 status uses a guarded write after a failed run.
@@ -135,13 +140,15 @@ The generation and origin use the existing app-state table.
 - Preserve local artwork paths when refreshed metadata only changes remote data.
 - Keep queries and bulk writes in repositories. Services own workflow decisions
   and can stage field changes on records loaded in their unit of work.
-- Resolve the profile in the caller and pass the attached `User` to the library
-  or snapshot repository. Authorized routes reuse the profile returned by the
-  ownership check. Catalog-only jobs require a session.
+- Pass the `User` resolved in the current session to the library or snapshot
+  repository. Owner dependencies return scalar `AuthorizedProfile` values.
+  Protected effects reload the profile identified by that context under the
+  SQLite write lock. Catalog-only jobs require a session.
 - Pass the same session when several operations share a transaction. Manual
   album changes take the SQLite write lock after enrichment and emit activity
-  after commit. Import candidate and review workflows commit library writes
-  before saving the current result on the import row.
+  after commit. Import review stages collection, feedback, and event updates
+  in one write transaction. Automatic import candidates keep their existing
+  library and candidate checkpoints.
 - Snapshot replacement and profile deletion can remove catalog entries with
   no memberships. Import cleanup also requires that no global listens remain.
 - Explicit maintenance scripts may query the database directly for scoped

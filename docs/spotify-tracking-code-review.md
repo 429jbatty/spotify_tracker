@@ -60,7 +60,8 @@ footgun rather than a demonstrated endpoint bypass. Use explicit manual and
 scheduled contexts with required fields; a new authentication framework is
 unnecessary.
 
-Evidence: `run_tracking_for_user`, `_validate_initial`, and `_guard_matches`.
+The previous entry point was `run_tracking_for_user`. The shared validation
+functions now check `AuthorizedProfile` or a scheduled target.
 
 ### Data boundaries
 
@@ -193,18 +194,13 @@ Evidence: the account-transition policy in
 
 ## Action plan
 
-Group 1 has a dedicated [authorization blueprint](authorization.md), which will
-be maintained as the implementation reference for human and AI agents. Its scope
-is now app-wide, with a [route inventory](authorization-route-inventory.md);
-completing only Spotify sync does not complete group 1.
-
-All three groups are pending. Complete and validate one group before starting
-the next. Comment coverage means implementing the action or explicitly retaining
-the current behavior for the reason recorded above.
+The [authorization design](authorization.md) and
+[route inventory](authorization-route-inventory.md) document the app-wide
+implementation for group 1. Groups 2 and 3 follow group 1's acceptance review.
 
 | Order | Work group | What we will do | Comments addressed | Status |
 | --- | --- | --- | --- | --- |
-| 1 | Explicit execution authority | Migrate all applicable routers to shared owner/account dependencies, using session-bound or detached authority as appropriate. Make tracking execution explicit, close post-I/O authorization gaps, and remove obsolete auth plumbing. Preserve public/OAuth policies and final guards. | C1, C3, C11 | Pending |
+| 1 | Explicit execution authority | Migrate all applicable routers to shared owner/account dependencies, using session-bound or detached authority as appropriate. Make tracking execution explicit, close post-I/O authorization gaps, and remove obsolete auth plumbing. Preserve public/OAuth policies and final guards. | C1, C3, C11 | Complete; independently reviewed |
 | 2 | Clear transaction ownership | Extract SQLite transaction helpers into database infrastructure. Clarify shared progress, checkpoint-account, and generation operations. Document which tracking-related operations stage and which commit; preserve atomicity without consolidating repositories broadly. | C4, C5 | Pending |
 | 3 | Clear preparation and module layout | Rename preparation and commit functions/modules to reflect their work. Separate fetching, completion calculation, and enrichment where useful. Move root tracking/provider modules and the client configuration dependency into deliberate locations. Isolate upgrade policy and document service/workflow responsibilities. Decide whether the optional snapshot rename improves clarity. | C2, C6, C7, C8, C9, C10, C12; remaining C11 clarity | Pending |
 
@@ -212,12 +208,21 @@ the current behavior for the reason recorded above.
 
 - Complete the authorization blueprint's app-wide route inventory, cleanup audit,
   post-I/O regression checks, and independent implementation review.
-- Manual execution requires both the authorized profile ID and actor account ID.
+- Manual execution requires the authorized profile ID, UUID, canonical slug, and actor account ID.
 - Scheduled execution is selected explicitly rather than inferred from omitted IDs.
 - Incomplete identity combinations cannot silently disable ownership checks.
 - Owner-only API behavior, scheduled eligibility, and commit-time ownership
   checks remain covered by tests.
 - Request authorization releases its database resources before provider work.
+
+### Group 1 implementation review
+
+Group 1 review found no blockers. Validation covered all 50 registered routes,
+the full backend suite (407 tests, one skipped), an independent 47-test focused
+run, and fresh/populated Alembic upgrade and integrity checks. Superseded router
+auth helpers and optional tracking identity APIs were removed. The implemented
+[authorization reference](authorization.md) documents the field-validation
+precedence change from shared dependencies. Groups 2 and 3 remain pending.
 
 ### Group 2 acceptance criteria
 

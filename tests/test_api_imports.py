@@ -575,10 +575,12 @@ class ApiImportTests(unittest.TestCase):
                 artifact_path.write_bytes(b"staged archive")
                 with job_session(database_url, initialize=False) as session:
                     user = UserRepository(session).require_user_by_slug("original-owner")
-                    reused_id = user.id
+                    reused_id, owner_id = user.id, user.owner_account_id
                     session.delete(user)
                     session.flush()
-                    session.add(User(id=reused_id, slug="replacement", display_name="Replacement"))
+                    session.add(User(
+                        id=reused_id, slug="original-owner", display_name="Replacement", owner_account_id=owner_id,
+                    ))
                     session.commit()
                 return artifact_path
 
@@ -592,8 +594,8 @@ class ApiImportTests(unittest.TestCase):
                     files={"file": ("history.zip", b"archive", "application/zip")},
                 )
 
-            self.assertEqual(response.status_code, 404)
-            self.assertIn("User not found: original-owner", response.json()["detail"])
+            self.assertEqual(response.status_code, 409)
+            self.assertIn("profile or its owner changed", response.json()["detail"])
             self.assertFalse(artifact_path.exists())
             start_worker.assert_not_called()
             with job_session(database_url, initialize=False) as session:

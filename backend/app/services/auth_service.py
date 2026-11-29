@@ -14,10 +14,12 @@ from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
 from sqlalchemy.orm import Session
 
+from backend.app.authorization import AuthorizedProfile, ProfileAuthorityChanged
 from backend.app.config import Settings
 from backend.app.database.models import Account, User
 from backend.app.database.repositories.account_repository import AccountRepository
 from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
 
 logger = structlog.get_logger(__name__)
 
@@ -132,15 +134,39 @@ def revoke_session(session: Session, *, authorization: str | None) -> None:
         AccountRepository(session).revoke_session(_token_hash(token))
 
 
-def require_profile_owner(session: Session, *, user_slug: str, authorization: str | None) -> User:
+def require_profile_owner(session: Session, *, user_slug: str, authorization: str | None) -> AuthorizedProfile:
     user = UserRepository(session).find_by_slug(user_slug.strip().casefold())
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User not found: {user_slug}")
     account = require_account(session, authorization=authorization)
-    if user.owner_account_id != account.id:
-        logger.warning("profile_access_denied", user_id=user.id, actor_account_id=account.id, reason="not_owner")
+    require_owner_account(user, account.id)
+    return AuthorizedProfile(user.id, user.profile_uuid, user.slug, account.id)
+
+
+def require_owner_account(user: User, actor_account_id: int) -> None:
+    if user.owner_account_id != actor_account_id:
+        logger.warning("profile_access_denied", user_id=user.id, actor_account_id=actor_account_id, reason="not_owner")
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not own this profile.")
+
+
+def require_current_profile(session: Session, profile: AuthorizedProfile) -> User:
+    user = UserRepository(session).find_owned_identity(profile)
+    if user is None:
+        raise ProfileAuthorityChanged()
     return user
+
+
+def read_profile_snapshot(session: Session, profile: AuthorizedProfile) -> User:
+    SpotifyTrackingRepository(session).begin_read()
+    return require_current_profile(session, profile)
+
+
+def begin_profile_write(session: Session, profile: AuthorizedProfile) -> User:
+    # End the authorization read snapshot before taking the write lock.
+    # Call this at the start of the write unit, before staging any changes.
+    session.rollback()
+    SpotifyTrackingRepository(session).begin_write()
+    return require_current_profile(session, profile)
 
 
 def require_profile_creation_eligibility(session: Session, *, account: Account) -> None:

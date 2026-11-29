@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from backend.app.authorization import AuthorizedProfile
 from backend.app.database.engine import session_factory_for
 from backend.app.database.models import Account, User
 from backend.app.database.repositories.album_library import AlbumLibrary
@@ -36,6 +37,8 @@ class SpotifyTrackingFixture(unittest.TestCase):
             session.flush()
             self.actor_id = account.id
             self.user_id = self.create_connected_user(session, "listener", self.actor_id)
+            user = session.get(User, self.user_id)
+            self.profile = AuthorizedProfile(user.id, user.profile_uuid, user.slug, self.actor_id)
         self.spotify_client = stack.enter_context(patch.object(spotify_tracking_service, "SpotifyAPI"))
         self.metadata = stack.enter_context(patch("album_metadata_service.get_album_metadata", return_value={}))
         self.spotify = self.spotify_client.return_value
@@ -54,8 +57,9 @@ class SpotifyTrackingFixture(unittest.TestCase):
         return user_id
 
     def run_sync(self, slug="listener", *, manual=False):
-        actor = {"profile_id": self.user_id, "actor_account_id": self.actor_id} if manual else {}
-        return spotify_tracking_service.run_tracking_for_user(slug, open_session=self.sessions, **actor)
+        if manual:
+            return spotify_tracking_service.sync_owned_profile(self.profile, open_session=self.sessions)
+        return spotify_tracking_service.sync_scheduled_profile(slug, open_session=self.sessions)
 
     def play(self, timestamp, *, spotify_album_id="record", title="Record", track_id="track"):
         return {

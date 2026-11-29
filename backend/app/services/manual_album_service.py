@@ -5,7 +5,11 @@ from contextvars import copy_context
 from typing import Any
 
 import album_metadata_service
+from backend.app.authorization import AuthorizedProfile
+from backend.app.database.engine import SessionFactory
 from backend.app.database.repositories.album_library import AlbumChange, AlbumLibrary
+from backend.app.database.repositories.album_operation_targets import AlbumTarget, member_targets
+from backend.app.services.auth_service import begin_profile_write, read_profile_snapshot
 from backend.app.services.user_activity_logging import AlbumActivity, emit_activity
 from backend.app.schemas import ManualAlbumCreate
 
@@ -66,14 +70,49 @@ def _metadata_record(request: ManualAlbumCreate) -> dict[str, Any] | None:
 
 
 def create_manual_album(
-    repository: AlbumLibrary,
+    profile: AuthorizedProfile,
+    sessions: SessionFactory,
     request: ManualAlbumCreate,
 ) -> dict[str, Any]:
-    record = _metadata_record(request) or _manual_record(request)
-    user = repository.begin_manual_collection_write()
-    result = repository.add_album(record, listen_date=request.listen_date)
-    _emit_change(user, result.change, _added_events(result.change))
+    manual = _manual_record(request)
+    with sessions() as session:
+        user = read_profile_snapshot(session, profile)
+        repository = AlbumLibrary(session, user)
+        initial = _album_target(repository, manual)
+        previous_members = member_targets(session, user.id)
+
+    prepared = _metadata_record(request) or manual
+
+    with sessions() as session:
+        user = begin_profile_write(session, profile)
+        repository = AlbumLibrary(session, user)
+        if initial is not None and initial != _album_target(repository, manual):
+            raise ValueError("The album changed during metadata lookup. Please try again.")
+        target = _album_target(repository, prepared)
+        _require_current_members(repository, previous_members, target, manual, prepared)
+        identity = user.id, user.slug
+        result = repository.add_album(prepared, listen_date=request.listen_date)
+    _emit_change(identity, result.change, _added_events(result.change))
     return result.record
+
+
+def _album_target(repository: AlbumLibrary, record: dict[str, Any]) -> AlbumTarget | None:
+    album = repository.find_album_to_add(record)
+    return AlbumTarget.from_album(album) if album is not None else None
+
+
+def _require_current_members(
+    repository: AlbumLibrary, previous: list[AlbumTarget], current: AlbumTarget | None,
+    manual: dict[str, Any], prepared: dict[str, Any],
+) -> None:
+    for target in previous:
+        if target == current or target.matches_input(manual) or target.matches_input(prepared):
+            try:
+                album = repository.require_member(target.album_id)
+            except KeyError:
+                album = None
+            if album is None or AlbumTarget.from_album(album) != target:
+                raise ValueError("The album changed during metadata lookup. Please try again.")
 
 
 def _emit_change(user: tuple[int, str], change: AlbumChange, events: list[tuple[str, dict]]) -> None:

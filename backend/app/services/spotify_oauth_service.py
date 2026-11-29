@@ -6,15 +6,18 @@ import secrets
 
 import structlog
 
+from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 from spotipy import Spotify
 from spotipy.exceptions import SpotifyException
 from spotipy.oauth2 import SpotifyOAuth
 
+from backend.app.authorization import AuthorizedProfile
 from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
 )
-from backend.app.services.auth_service import require_profile_owner
+from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.services.auth_service import require_owner_account
 from backend.app.services.spotify_access_service import require_spotify_sync_access
 
 
@@ -24,7 +27,7 @@ SCOPES = ["user-read-recently-played"]
 OAUTH_STATE_TTL = timedelta(minutes=10)
 
 
-def authorize_url(session, *, user_id: int, account_id: int) -> str:
+def authorize_url(session: Session, *, user_id: int, account_id: int) -> str:
     """Bind an authorization attempt to the profile and its current owner."""
     state = secrets.token_urlsafe(32)
     url = _oauth().get_authorize_url(state=state)
@@ -37,16 +40,18 @@ def authorize_url(session, *, user_id: int, account_id: int) -> str:
     return url
 
 
-def disconnect_profile(session: Session, *, user_slug: str, authorization: str | None) -> None:
-    """Authorize before taking the write lock and recheck before disconnecting."""
-    user_id = require_profile_owner(session, user_slug=user_slug, authorization=authorization).id
+def disconnect_profile(session: Session, profile: AuthorizedProfile) -> None:
+    """Recheck current profile identity and ownership before disconnecting."""
     session.rollback()
     repository = SpotifyCredentialsRepository(session)
     repository.begin_write()
-    user = require_profile_owner(session, user_slug=user_slug, authorization=authorization)
-    if user.id != user_id:
+    user = UserRepository(session).find_by_slug(profile.user_slug)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User not found: {profile.user_slug}")
+    require_owner_account(user, profile.actor_account_id)
+    if user.id != profile.profile_id or user.profile_uuid != profile.profile_uuid:
         raise LookupError("The Spotify profile changed. Please try again.")
-    repository.delete_for_user(user_id)
+    repository.delete_for_user(profile.profile_id)
 
 
 def connect_user_from_callback(session, *, code: str, state: str) -> str:
@@ -54,7 +59,7 @@ def connect_user_from_callback(session, *, code: str, state: str) -> str:
     repository = SpotifyCredentialsRepository(session)
     state_hash = _state_hash(state)
     oauth_state, user = _validated_oauth_profile(repository, state_hash, discard_invalid=True)
-    user_id, user_slug = user.id, user.slug
+    user_id, user_slug, profile_uuid = user.id, user.slug, user.profile_uuid
     account_id = oauth_state.account_id
     session.rollback()  # Release the database connection during the provider exchange.
 
@@ -81,7 +86,10 @@ def connect_user_from_callback(session, *, code: str, state: str) -> str:
     # A disconnect or another successful callback can invalidate this attempt
     # while the provider call is in progress.
     oauth_state, user = _validated_oauth_profile(repository, state_hash)
-    if user.id != user_id or user.slug != user_slug or oauth_state.account_id != account_id:
+    if (
+        user.id != user_id or user.slug != user_slug or user.profile_uuid != profile_uuid
+        or oauth_state.account_id != account_id
+    ):
         raise KeyError("Spotify authorization state does not belong to an active profile.")
     repository.connect_profile(
         state=oauth_state,

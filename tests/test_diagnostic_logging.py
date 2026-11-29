@@ -17,6 +17,7 @@ from structlog.testing import capture_logs
 from structlog.contextvars import bound_contextvars, get_contextvars
 import album_metadata_service
 
+from backend.app.authorization import AuthorizedProfile
 from backend.app.schemas import ManualAlbumCreate
 from backend.app.services import auth_service, lastfm_import_client, manual_album_service, metadata_refresh_logging, spotify_tracking_service
 from backend.app.routers import auth, spotify
@@ -58,18 +59,28 @@ class DiagnosticLoggingTests(unittest.TestCase):
 
     def test_refresh_reports_committed_success_and_classified_failure(self):
         repository = Mock()
-        album = Mock(id=4)
-        repository.record_for.return_value = {'artist': 'A', 'name': 'B'}
-        repository.replace_metadata.return_value = {'id': 4}
-        with patch.object(metadata_refresh_logging.metadata_refresh_service, 'refresh_album_record', return_value={'_refresh_warnings': ['warning']}), capture_logs() as events:
-            self.assertEqual(metadata_refresh_logging.refresh_album(repository, album), {'id': 4})
-        self.assertEqual([(e['event'], e['warning_count']) for e in events], [('album_metadata_refreshed', 1)])
-        repository.replace_metadata.side_effect = RuntimeError('secret URL')
-        with patch.object(metadata_refresh_logging.metadata_refresh_service, 'refresh_album_record', return_value={}), capture_logs() as events:
-            with self.assertRaises(RuntimeError):
-                metadata_refresh_logging.refresh_album(repository, album)
-        self.assertEqual(events[0]['event'], 'album_metadata_refresh_failed')
-        self.assertNotIn('secret', repr(events))
+        album = SimpleNamespace(id=4, album_key="A - B", artist="A", name="B", release_group_mbid=None, local_image_path=None)
+        profile = AuthorizedProfile(1, "profile-uuid", "listener", 5)
+        repository.require_member.return_value = album
+        repository.record_for.return_value = {"artist": "A", "name": "B"}
+        repository.replace_metadata.return_value = {"id": 4}
+        with (
+            patch.object(metadata_refresh_logging, "AlbumLibrary", return_value=repository),
+            patch.object(metadata_refresh_logging, "read_profile_snapshot"),
+            patch.object(metadata_refresh_logging, "begin_profile_write"),
+            patch.object(metadata_refresh_logging.metadata_refresh_service, "refresh_album_record") as refresh,
+        ):
+            refresh.return_value = {"_refresh_warnings": ["warning"]}
+            with capture_logs() as events:
+                self.assertEqual(metadata_refresh_logging.refresh_album(profile, nullcontext, 4), {"id": 4})
+            self.assertEqual([(e["event"], e["warning_count"]) for e in events], [("album_metadata_refreshed", 1)])
+            repository.replace_metadata.side_effect = RuntimeError("secret URL")
+            refresh.return_value = {}
+            with capture_logs() as events:
+                with self.assertRaises(RuntimeError):
+                    metadata_refresh_logging.refresh_album(profile, nullcontext, 4)
+        self.assertEqual(events[0]["event"], "album_metadata_refresh_failed")
+        self.assertNotIn("secret", repr(events))
 
     def test_artwork_download_failure_logs_stage_without_url(self):
         with tempfile.TemporaryDirectory() as directory, capture_logs() as events:
@@ -133,7 +144,7 @@ class DiagnosticLoggingTests(unittest.TestCase):
     def test_spotify_sync_failure_classifies_rate_limit_on_existing_event(self):
         with patch.object(spotify_tracking_service, 'run_tracking', side_effect=SpotifyException(429, -1, 'rate limit')), capture_logs() as events:
             with self.assertRaises(spotify_tracking_service.TrackingFailed):
-                spotify_tracking_service.run_tracking_for_user('fixture', open_session=nullcontext)
+                spotify_tracking_service.sync_scheduled_profile('fixture', open_session=nullcontext)
         self.assertEqual(len(events), 1)
         self.assertEqual((events[0]['event'], events[0]['failure_category'], events[0]['status_code']), ('spotify_sync_failed', 'rate_limited', 429))
 

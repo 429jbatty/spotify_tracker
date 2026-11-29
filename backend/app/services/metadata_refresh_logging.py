@@ -2,19 +2,37 @@
 import structlog
 
 import metadata_refresh_service
-from backend.app.database.models import Album
+from backend.app.authorization import AuthorizedProfile
+from backend.app.database.engine import SessionFactory
 from backend.app.database.repositories.album_library import AlbumLibrary
+from backend.app.database.repositories.album_operation_targets import AlbumTarget
+from backend.app.services.auth_service import begin_profile_write, read_profile_snapshot
 
 logger = structlog.get_logger(__name__)
 
 
-def refresh_album(library: AlbumLibrary, album: Album, spotify_url: str | None = None) -> dict:
-    album_id = album.id
-    existing = library.record_for(album)
+def refresh_album(
+    profile: AuthorizedProfile, sessions: SessionFactory, album_id: int, spotify_url: str | None = None,
+) -> dict:
+    with sessions() as session:
+        library = AlbumLibrary(session, read_profile_snapshot(session, profile))
+        album = library.require_member(album_id)
+        target = AlbumTarget.from_album(album)
+        existing = library.record_for(album)
+
     try:
         refreshed = metadata_refresh_service.refresh_album_record(existing, spotify_url=spotify_url)
         warnings = refreshed.pop("_refresh_warnings", [])
-        result = library.replace_metadata(album_id, refreshed)
+        with sessions() as session:
+            library = AlbumLibrary(session, begin_profile_write(session, profile))
+            try:
+                current = library.require_member(album_id)
+            except KeyError as exc:
+                raise ValueError("The album changed during metadata lookup. Please try again.") from exc
+            if AlbumTarget.from_album(current) != target:
+                raise ValueError("The album changed during metadata lookup. Please try again.")
+            refreshed["local_image_path"] = current.local_image_path
+            result = library.replace_metadata(album_id, refreshed)
     except Exception as exc:
         reason = metadata_refresh_service.classify_refresh_error(exc)
         logger.warning("album_metadata_refresh_failed", album_id=album_id, reason=reason, error_type=type(exc).__name__)

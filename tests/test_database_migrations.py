@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path
 from textwrap import dedent
 from unittest.mock import patch
+from uuid import UUID
 
 from alembic import command
 from alembic.util import CommandError
@@ -39,7 +40,7 @@ class DatabaseMigrationTests(unittest.TestCase):
 
         self.assertEqual(self._schema_signature(self.engine), self._schema_signature(original))
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0001")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0002")
             self.assertEqual(connection.scalar(text("SELECT display_name FROM users WHERE slug = 'jacob'")), "Jacob")
             self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
@@ -69,30 +70,106 @@ class DatabaseMigrationTests(unittest.TestCase):
             if table != "alembic_version"
         }
 
-    def test_legacy_schema_requires_explicit_stamp_and_keeps_existing_data(self):
-        Base.metadata.create_all(self.engine)
+    def _populate_baseline(self, *, unversioned=False):
+        with patch.dict(os.environ, {"DATABASE_URL": self.url}):
+            command.upgrade(alembic_config(), "0001")
         with self.engine.begin() as connection:
-            connection.execute(text(
-                "INSERT INTO users (id, slug, display_name, is_active) "
-                "VALUES (5, 'jacob', 'Existing profile', 1), (6, 'other', 'Other', 1)"
-            ))
+            connection.exec_driver_sql(
+                "INSERT INTO accounts (id, email, password_hash, created_at) "
+                "VALUES (9, 'owner@example.test', 'fixture', '2026-01-01')"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO users (id, slug, display_name, is_active, owner_account_id) "
+                "VALUES (5, 'jacob', 'Existing profile', 1, 9), (6, 'other', 'Other', 1, NULL)"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO albums (id, album_key, artist, name, source, entry_source, metadata_json) "
+                "VALUES (10, 'Album key', 'Artist', 'Title', 'manual', 'manual', '{}')"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO user_albums (user_id, album_id, your_tags) VALUES (5, 10, ?)", ('["test"]',)
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO album_listens (id, user_id, album_id, listened_at, source) "
+                "VALUES (50, 5, 10, '2026-01-01', 'manual')"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO user_app_state (user_id, key, value) VALUES (6, 'last_checked', 'cursor')"
+            )
+            if unversioned:
+                connection.exec_driver_sql("DROP TABLE alembic_version")
+
+    def _profile_uuids(self):
+        with self.engine.connect() as connection:
+            return dict(connection.exec_driver_sql("SELECT id, profile_uuid FROM users").all())
+
+    def test_legacy_schema_requires_explicit_stamp_and_keeps_existing_data(self):
+        self._populate_baseline(unversioned=True)
+        with closing(sqlite3.connect(self.path)) as connection:
+            before = list(connection.iterdump())
         with self.assertRaisesRegex(CommandError, "unversioned schema"):
             initialize_database(self.engine)
         with closing(sqlite3.connect(self.path)) as connection:
-            before = list(connection.iterdump())
-            self.assertFalse(any("alembic_version" in row for row in before))
+            self.assertEqual(list(connection.iterdump()), before)
 
-        config = alembic_config()
         with patch.dict(os.environ, {"DATABASE_URL": self.url}):
-            # The operator first verifies the legacy schema against the baseline.
-            command.stamp(config, "0001")
-            command.upgrade(config, "head")
+            command.stamp(alembic_config(), "0001")
+            command.upgrade(alembic_config(), "head")
+        identities = self._profile_uuids()
+        self.assertEqual(set(identities), {5, 6})
+        self.assertEqual(len(set(identities.values())), 2)
+        self.assertTrue(all(UUID(value).version == 4 for value in identities.values()))
         initialize_database(self.engine)
         initialize_database(self.engine)
+        self.assertEqual(self._profile_uuids(), identities)
 
-        with closing(sqlite3.connect(self.path)) as connection:
-            result = [line for line in connection.iterdump() if "alembic_version" not in line]
-        self.assertEqual(result, before)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT id, slug, display_name, owner_account_id FROM users ORDER BY id"
+            ).all(), [(5, "jacob", "Existing profile", 9), (6, "other", "Other", None)])
+            self.assertEqual(connection.exec_driver_sql("SELECT user_id, album_id, your_tags FROM user_albums").all(),
+                             [(5, 10, '["test"]')])
+            self.assertEqual(connection.exec_driver_sql("SELECT id, user_id, album_id FROM album_listens").all(),
+                             [(50, 5, 10)])
+            self.assertEqual(connection.exec_driver_sql("SELECT user_id, value FROM user_app_state").all(),
+                             [(6, "cursor")])
+            self.assertEqual(connection.exec_driver_sql("PRAGMA integrity_check").all(), [("ok",)])
+            self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
+            self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
+            for value in (None, identities[5]):
+                with self.assertRaises(IntegrityError), connection.begin_nested():
+                    connection.exec_driver_sql(
+                        "INSERT INTO users (slug, display_name, is_active, profile_uuid) VALUES ('bad', 'Bad', 1, ?)",
+                        (value,),
+                    )
+            with self.assertRaisesRegex(IntegrityError, "profile UUID is immutable"):
+                connection.exec_driver_sql("UPDATE users SET profile_uuid = 'changed' WHERE id = 5")
+
+    def test_profile_uuid_downgrade_keeps_dependents(self):
+        self._populate_baseline()
+        initialize_database(self.engine)
+        with patch.dict(os.environ, {"DATABASE_URL": self.url}):
+            command.downgrade(alembic_config(), "0001")
+        with self.engine.connect() as connection:
+            self.assertNotIn("profile_uuid", {column["name"] for column in inspect(connection).get_columns("users")})
+            self.assertEqual(connection.exec_driver_sql("SELECT id, user_id, album_id FROM album_listens").all(),
+                             [(50, 5, 10)])
+            self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
+        initialize_database(self.engine)
+        self.assertEqual(set(self._profile_uuids()), {5, 6})
+
+    def test_profile_uuid_migration_failure_restores_baseline_and_enforcement(self):
+        self._populate_baseline()
+        with patch("uuid.uuid4", return_value=UUID("825b5ea2-5970-41bd-894d-b62cac79300e")):
+            with self.assertRaises(IntegrityError):
+                initialize_database(self.engine)
+        with self.engine.connect() as connection:
+            self.assertNotIn("profile_uuid", {column["name"] for column in inspect(connection).get_columns("users")})
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0001")
+            self.assertEqual(connection.exec_driver_sql("SELECT id FROM album_listens").all(), [(50,)])
+            self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
+        initialize_database(self.engine)
+        self.assertEqual(len(set(self._profile_uuids().values())), 2)
 
     def test_empty_version_table_does_not_bypass_legacy_guard(self):
         with self.engine.begin() as connection:
@@ -105,7 +182,7 @@ class DatabaseMigrationTests(unittest.TestCase):
         config = alembic_config()
         revisions = Path(config.get_main_option("script_location")) / "versions"
         config.set_main_option("version_locations", os.pathsep.join([str(revisions), str(self.directory)]))
-        (self.directory / "0002_test_revision.py").write_text(dedent(body))
+        (self.directory / "0003_test_revision.py").write_text(dedent(body))
         return patch("backend.app.database.migration_runtime.alembic_config", return_value=config)
 
     def test_later_batch_revision_preserves_listens_constraints_and_foreign_keys(self):
@@ -124,8 +201,8 @@ class DatabaseMigrationTests(unittest.TestCase):
             from alembic import op
             import sqlalchemy as sa
 
-            revision = "0002"
-            down_revision = "0001"
+            revision = "0003"
+            down_revision = "0002"
 
             def upgrade():
                 with op.batch_alter_table("album_listens", recreate="always") as batch:
@@ -136,7 +213,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             initialize_database(self.engine)
 
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0002")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0003")
             self.assertEqual(
                 connection.execute(text("SELECT id, album_id, listened_at, source, provenance FROM album_listens")).all(),
                 [(50, 10, "2026-01-01", "manual", "manual")],
@@ -157,8 +234,8 @@ class DatabaseMigrationTests(unittest.TestCase):
             from alembic import op
             import sqlalchemy as sa
 
-            revision = "0002"
-            down_revision = "0001"
+            revision = "0003"
+            down_revision = "0002"
 
             def upgrade():
                 op.create_table("partial_upgrade", sa.Column("id", sa.Integer(), primary_key=True))
@@ -170,7 +247,27 @@ class DatabaseMigrationTests(unittest.TestCase):
         initialize_database(self.engine)
         self.assertFalse(inspect(self.engine).has_table("partial_upgrade"))
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0001")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0002")
+
+    def test_migration_cannot_commit_invalid_foreign_keys(self):
+        self._populate_baseline()
+        initialize_database(self.engine)
+        with self._add_test_revision("""
+            from alembic import op
+
+            revision = "0003"
+            down_revision = "0002"
+
+            def upgrade():
+                op.execute("UPDATE album_listens SET user_id = 999 WHERE id = 50")
+        """):
+            with self.assertRaisesRegex(CommandError, "foreign-key integrity check failed"):
+                initialize_database(self.engine)
+
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0002")
+            self.assertEqual(connection.scalar(text("SELECT user_id FROM album_listens WHERE id = 50")), 5)
+            self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
 
     def test_processes_wait_for_the_shared_file_lock_then_initialize(self):
         start = (
@@ -202,7 +299,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 child.stdout.close()
 
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0001")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0002")
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 1)
 
     def test_file_lock_times_out_before_starting_sqlite_initialization(self):
@@ -224,5 +321,5 @@ class DatabaseMigrationTests(unittest.TestCase):
             first.result(timeout=5)
             second.result(timeout=5)
         with engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0001")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0002")
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 1)

@@ -1,6 +1,5 @@
 """Run Spotify tracking from HTTP or standalone jobs and emit correlated outcomes."""
 
-from contextlib import nullcontext
 from pathlib import Path
 import time
 import traceback
@@ -12,6 +11,7 @@ from spotipy.exceptions import SpotifyException
 from structlog.contextvars import bound_contextvars
 
 import utils as util
+from backend.app.authorization import AuthorizedProfile
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import DEFAULT_USER_SLUG
 from backend.app.job_database import job_session_factory
@@ -20,7 +20,7 @@ from backend.app.services.spotify_access_service import SpotifySyncAccessUnavail
 from backend.app.services.spotify_tracking.models import (
     TrackingConflict, TrackingDisconnected, TrackingFailed, TrackingProfileNotFound,
 )
-from backend.app.services.spotify_tracking.workflow import OpenSession, run_tracking
+from backend.app.services.spotify_tracking.workflow import OpenSession, _ScheduledTrackingTarget, run_tracking
 from spotify_manager import SpotifyAPI
 
 
@@ -33,7 +33,8 @@ _BATCH_ERRORS = (*_EXPECTED_ERRORS, TrackingFailed)
 
 
 def run_tracking_for_default_user() -> dict[str, int]:
-    return run_tracking_for_user(DEFAULT_USER_SLUG)
+    with job_session_factory() as sessions:
+        return sync_scheduled_profile(DEFAULT_USER_SLUG, open_session=sessions)
 
 
 def run_tracking_for_all_users() -> dict[str, dict[str, int | str]]:
@@ -46,31 +47,35 @@ def run_tracking_for_all_users() -> dict[str, dict[str, int | str]]:
 
         for user_slug in user_slugs:
             try:
-                results[user_slug] = run_tracking_for_user(user_slug, open_session=sessions)
+                results[user_slug] = sync_scheduled_profile(user_slug, open_session=sessions)
             except _BATCH_ERRORS as exc:
                 results[user_slug] = {"error": str(exc)}
     return results
 
 
-def run_tracking_for_user(
-    user_slug: str, *, open_session: OpenSession | None = None,
-    profile_id: int | None = None, actor_account_id: int | None = None,
-) -> dict[str, int]:
-    """Run sync with the caller's session factory or open one for a standalone run.
+def sync_owned_profile(profile: AuthorizedProfile, *, open_session: OpenSession) -> dict[str, int]:
+    """Sync the exact profile authorized for this owner request."""
+    if not isinstance(profile, AuthorizedProfile):
+        raise TypeError("Manual Spotify sync requires an authorized profile.")
+    return _sync(profile, open_session)
 
-    Owner requests supply both IDs from the authorization check. Scheduled runs
-    use profile eligibility in place of an actor.
-    """
+
+def sync_scheduled_profile(user_slug: str, *, open_session: OpenSession) -> dict[str, int]:
+    """Sync an eligible profile selected by a trusted job."""
+    if not isinstance(user_slug, str):
+        raise TypeError("Scheduled Spotify sync requires a profile slug.")
+    return _sync(_ScheduledTrackingTarget(user_slug), open_session)
+
+
+def _sync(
+    target: AuthorizedProfile | _ScheduledTrackingTarget, open_session: OpenSession,
+) -> dict[str, int]:
     started = time.perf_counter()
     with bound_contextvars(
         sync_run_id=uuid.uuid4().hex, user_id=None, sync_phase="initialize", checkpoint_committed=False,
     ):
         try:
-            session_source = job_session_factory() if open_session is None else nullcontext(open_session)
-            with session_source as sessions:
-                result = run_tracking(
-                    user_slug, sessions, _spotify_client, profile_id=profile_id, actor_account_id=actor_account_id,
-                )
+            result = run_tracking(target, open_session, _spotify_client)
         except _EXPECTED_ERRORS as exc:
             logger.info(
                 "spotify_sync_failed", duration_ms=_duration_ms(started),

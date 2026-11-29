@@ -52,7 +52,7 @@ class SpotifyTrackingRepository:
     def read_guard(self, user_slug: str) -> TrackingGuard | None:
         query = (
             select(
-                User.id, User.slug, User.owner_account_id, User.is_active, User.spotify_sync_enabled,
+                User.id, User.profile_uuid, User.slug, User.owner_account_id, User.is_active, User.spotify_sync_enabled,
                 UserSpotifyCredentials.user_id.is_not(None), UserSpotifyCredentials.spotify_user_id,
                 UserAppState.value,
             )

@@ -9,6 +9,7 @@ class TrackingGuard:
     """Profile, connection, and version facts used to recheck a run."""
 
     user_id: int
+    profile_uuid: str
     user_slug: str
     owner_account_id: int | None
     is_active: bool

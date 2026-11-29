@@ -259,9 +259,10 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                                         session, code="new-code", state="new-state",
                                     )
                             else:
-                                spotify_oauth_service.disconnect_profile(
+                                profile = auth_service.require_profile_owner(
                                     session, user_slug="listener", authorization=authorization,
                                 )
+                                spotify_oauth_service.disconnect_profile(session, profile)
                         return {"id": "stale-account"}
 
                 with sessions() as session, patch.object(
@@ -279,6 +280,53 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                     else:
                         self.assertIsNone(credentials)
                     self.assertIsNone(repository.find_oauth_state(spotify_oauth_service._state_hash("old-state")))
+
+    def test_callback_cannot_save_credentials_to_a_recreated_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            engine = create_schema(f"sqlite:///{Path(directory) / 'tracker.sqlite'}")
+            self.addCleanup(engine.dispose)
+            sessions = sessionmaker(bind=engine, autoflush=False)
+            state_hash = spotify_oauth_service._state_hash("pending-state")
+            created_at = datetime.now(timezone.utc).isoformat()
+
+            with sessions() as session:
+                account = auth_service.create_account(session, email="owner@example.test", password="fixture")
+                user = UserRepository(session).create_user(
+                    slug="listener", display_name="Listener", owner_account_id=account.id,
+                )
+                user_id, account_id, original_uuid = user.id, account.id, user.profile_uuid
+                user.spotify_sync_enabled = True
+                SpotifyCredentialsRepository(session).create_oauth_state(
+                    user_id=user_id, account_id=account_id, state_hash=state_hash, created_at=created_at,
+                )
+
+            def provider_lookup():
+                with sessions() as session:
+                    repository = SpotifyCredentialsRepository(session)
+                    repository.discard_oauth_state(repository.find_oauth_state(state_hash))
+                    session.delete(session.get(User, user_id))
+                    session.flush()
+                    replacement = User(
+                        id=user_id, slug="listener", display_name="Replacement",
+                        owner_account_id=account_id, spotify_sync_enabled=True,
+                    )
+                    session.add(replacement)
+                    # Reuse the state too, making the profile UUID the only changed guard.
+                    session.flush()
+                    repository.create_oauth_state(
+                        user_id=user_id, account_id=account_id, state_hash=state_hash, created_at=created_at,
+                    )
+                    self.assertNotEqual(replacement.profile_uuid, original_uuid)
+                return {"id": "stale-provider-account"}
+
+            with sessions() as session, patch.object(
+                spotify_oauth_service, "_oauth", return_value=FakeOAuth(),
+            ), patch.object(spotify_oauth_service, "Spotify") as provider:
+                provider.return_value.current_user.side_effect = provider_lookup
+                with self.assertRaisesRegex(KeyError, "state does not belong"):
+                    spotify_oauth_service.connect_user_from_callback(session, code="callback-code", state="pending-state")
+            with sessions() as session:
+                self.assertIsNone(SpotifyCredentialsRepository(session).get_for_user(user_id))
 
     def test_callback_returns_friendly_error_for_unregistered_spotify_user(self):
         with tempfile.TemporaryDirectory() as temp_dir:

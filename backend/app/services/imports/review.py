@@ -4,6 +4,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from backend.app.authorization import AuthorizedProfile
 from backend.app.database.models import ImportedListeningEvent
 from backend.app.database.repositories import (
     import_event_repository as import_events,
@@ -11,6 +12,7 @@ from backend.app.database.repositories import (
 )
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.schemas import ImportResolveRequest, ImportReviewItem
+from backend.app.services.auth_service import begin_profile_write
 
 
 def unresolved_review_items(
@@ -58,11 +60,13 @@ def unresolved_review_items(
 
 def resolve_review_item(
     session: Session,
-    repository: AlbumLibrary,
+    profile: AuthorizedProfile,
     review_item_id: int,
     request: ImportResolveRequest,
 ) -> dict[str, Any]:
-    review_item = import_events.review_item(session, repository.user.id, review_item_id)
+    user = begin_profile_write(session, profile)
+    repository = AlbumLibrary(session, user)
+    review_item = import_events.review_item(session, user.id, review_item_id)
     if review_item is None:
         raise KeyError(f"Import review item not found: {review_item_id}")
 
@@ -73,33 +77,31 @@ def resolve_review_item(
 
     representative_rows = _review_candidate_representatives(target_rows)
     representative = representative_rows[-1]
+    timestamps = dict.fromkeys(target.listened_at for target in representative_rows)
     if request.existing_album_id is not None:
-        album_id = request.existing_album_id
-        album = {}
-        for target in representative_rows:
-            album = repository.add_listen(album_id, target.listened_at).record
+        album = repository.catalog.require_by_id(request.existing_album_id)
     else:
         payload = request.create_album.model_dump(exclude={"listened_at"})
         payload.update(source=representative.source, entry_source=representative.source)
-        album = repository.add_album(payload, listen_date=representative.listened_at).record
-        album_id = album["id"]
-        for target in representative_rows[:-1]:
-            album = repository.add_listen(album_id, target.listened_at).record
+        album, _ = repository.stage_album(payload, listen_date=representative.listened_at)
+        timestamps.pop(representative.listened_at)
+
+    for timestamp in timestamps:
+        repository.stage_album_listen(album, timestamp)
+    session.flush()
 
     if representative.rating is not None or representative.notes:
-        album = repository.set_feedback(
-            album_id,
-            rating=representative.rating,
-            notes=representative.notes,
-        ).record
+        repository.stage_album_feedback(album, rating=representative.rating, notes=representative.notes)
+        session.flush()
 
     for row in target_rows:
         import_events.record_candidate_result(
-            row, album_id=album_id, status="resolved", confidence=100, error=None,
+            row, album_id=album.id, status="resolved", confidence=100, error=None,
         )
 
+    record = repository.record_for(album)
     session.commit()
-    return album
+    return record
 
 
 def _review_album_group_key(

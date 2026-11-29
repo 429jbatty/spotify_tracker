@@ -1,7 +1,10 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
+from fastapi.responses import JSONResponse
+
+from backend.app.authorization import ProfileAuthorityChanged
 
 from backend.app.logging_config import configure_logging
 from backend.app.request_logging import RequestLoggingMiddleware
@@ -44,6 +47,10 @@ def create_app() -> FastAPI:
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
     app.state.session_factory = session_factory
     app.add_middleware(RequestLoggingMiddleware)
+
+    @app.exception_handler(ProfileAuthorityChanged)
+    async def profile_authority_changed(_request: Request, exc: ProfileAuthorityChanged) -> JSONResponse:
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
 
     app.include_router(health.router, prefix=settings.api_prefix)
     app.include_router(album_state.router, prefix=settings.api_prefix)

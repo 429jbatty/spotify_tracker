@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from backend.app.authorization import AuthorizedProfile
 from backend.app.database.models import (
     AlbumInProgress, AlbumListen, User, UserAlbum, UserAppState, UserSpotifyCredentials,
 )
@@ -79,6 +80,15 @@ class UserRepository:
 
     def find_by_slug(self, stored_slug: str) -> User | None:
         return self.session.scalars(select(User).where(User.slug == stored_slug)).first()
+
+    def find_owned_identity(self, profile: AuthorizedProfile) -> User | None:
+        return self.session.scalars(
+            select(User).where(
+                User.id == profile.profile_id,
+                User.profile_uuid == profile.profile_uuid,
+                User.owner_account_id == profile.actor_account_id,
+            ).execution_options(populate_existing=True)
+        ).one_or_none()
 
     def get_user_by_slug(self, slug: str) -> User | None:
         return self.find_by_slug(_normalize_slug(slug))

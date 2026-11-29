@@ -1,4 +1,5 @@
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
+        UniqueConstraint("profile_uuid", name="uq_users_profile_uuid"),
         Index(
             "uq_users_owner_account_id",
             "owner_account_id",
@@ -39,6 +41,8 @@ class User(Base):
         default=False,
         server_default="0",
     )
+
+    profile_uuid: Mapped[str] = mapped_column(String(36), default=lambda: str(uuid4()))
 
     owner_account: Mapped["Account | None"] = relationship(back_populates="profiles")
 

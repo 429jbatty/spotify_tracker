@@ -18,10 +18,10 @@ The root-cause inventory below tracks outcomes across workflows. Set `Fixed` to
 
 | Priority | Root cause | Observable issues | Fixed |
 | --- | --- | --- | --- |
-| P1 | Workflow and persistence boundaries do not match | Import review resolution commits parts of one decision separately and can leave partial results after failure. | false |
-| P1 | Authorization is detached from the eventual write | Spotify ZIP upload checks ownership before streaming but can queue an import after ownership changes. | false |
+| P1 | Workflow and persistence boundaries do not match | Review collection, feedback, and event changes now commit atomically as part of the authorization work. The broader review slice still tracks retries and stale decisions. | true |
+| P1 | Authorization is detached from the eventual write | Spotify ZIP upload now rechecks the original profile UUID and owner under the queue write lock and removes unclaimed artifacts on conflict. | true |
 | P2 | Background jobs lack an explicit execution owner and recovery protocol | Import jobs can be dispatched twice, have unbounded worker threads, and remain queued or running after database failures. | false |
-| P2 | Long-running and blocking work lacks a consistent execution boundary | ZIP upload performs synchronous file and database work on the event loop. | false |
+| P2 | Long-running and blocking work lacks a consistent execution boundary | ZIP upload still writes file chunks synchronously on the event loop. Hashing and queue writes run in a worker thread. | false |
 | P2 | Equivalent API operations are implemented independently | Legacy and user-scoped album edits return different duplicate-conflict shapes, preventing the frontend merge flow. | false |
 | P2 | Data invariants are not enforced at the write boundary | Invalid listen timestamps can be persisted, and path-unsafe profile slugs can create profiles that cannot be reached through their routes. | false |
 | Cleanup | Application outcomes are coupled to HTTP details | Authentication services raise or return HTTP exceptions, and duplicate album conflicts are identified by parsing error strings. | false |

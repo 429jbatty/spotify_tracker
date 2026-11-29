@@ -2,11 +2,11 @@ from urllib.parse import urlencode
 
 import structlog
 
-from fastapi import APIRouter, Header, HTTPException, Query, Response, status
+from fastapi import APIRouter, HTTPException, Query, Response, status
 from fastapi.responses import RedirectResponse
 
 from backend.app.config import get_settings
-from backend.app.dependencies import AppSession
+from backend.app.dependencies import AppSession, AuthenticatedAccount as AppAccount, BearerAuthorization
 from backend.app.schemas import AuthenticatedAccount, GoogleAuthorizeResponse
 from backend.app.services import auth_service
 
@@ -21,13 +21,12 @@ def start_google_sign_in(session: AppSession) -> GoogleAuthorizeResponse:
 
 
 @router.get("/me", response_model=AuthenticatedAccount)
-def current_account(session: AppSession, authorization: str | None = Header(default=None)) -> AuthenticatedAccount:
-    account = auth_service.require_account(session, authorization=authorization)
+def current_account(session: AppSession, account: AppAccount) -> AuthenticatedAccount:
     return AuthenticatedAccount(**auth_service.account_payload(session, account))
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout(session: AppSession, authorization: str | None = Header(default=None)) -> Response:
+def logout(session: AppSession, authorization: BearerAuthorization = None) -> Response:
     auth_service.revoke_session(session, authorization=authorization)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

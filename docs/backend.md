@@ -41,18 +41,19 @@ points and worker dispatch. The Last.fm and Spotify workflows in
 Keep router changes limited to HTTP validation, response shaping, and expected
 error translation.
 
-See [Profile authorization flow](authorization.md) for current ownership checks
-and the proposed app-wide migration, session patterns, route inventory, and
-explicit scheduled tracking flow.
+See [Profile authorization](authorization.md) for the shared account and owner
+dependencies, session patterns, route inventory, and explicit manual and
+scheduled tracking entry points.
 
 ## Spotify live tracking
 
 Manual sync, `make track`, and `make track-all` use the same workflow in
 `backend/app/services/spotify_tracking/`. It reads a consistent tracking
 snapshot, prepares completion candidates outside SQLite, and appends listens
-in the same transaction that saves progress and sync status. A generation
-check prevents an older run from overwriting a newer checkpoint, restore, or
-connection change. Scheduled runs continue to the next profile after a failure.
+in the same transaction that saves progress and sync status. The profile UUID
+guards against profile replacement. The generation check guards against newer
+checkpoints, restores, and connection changes. Scheduled runs continue to the
+next profile after a failure.
 
 `POST /api/users/{user_slug}/spotify/sync` waits for the owner-authorized sync and
 returns HTTP 200 with `tracks_fetched`, `completed_albums`, and

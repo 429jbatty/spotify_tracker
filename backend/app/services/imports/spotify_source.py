@@ -7,6 +7,8 @@ from typing import Any
 import structlog
 from sqlalchemy.orm import Session
 
+from backend.app.authorization import AuthorizedProfile
+from backend.app.database.engine import SessionFactory
 from backend.app.database.models import ImportSession
 from backend.app.database.repositories import (
     import_session_repository as import_sessions,
@@ -15,6 +17,7 @@ from backend.app.database.repositories import (
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.schemas import ImportCommitResponse, ImportPreviewSummary
 from backend.app.services import spotify_catalog_service
+from backend.app.services.auth_service import begin_profile_write
 from backend.app.services.import_parsers import clean_text
 from backend.app.services.spotify_import_parser import (
     SpotifyZipHistoryEntry,
@@ -30,15 +33,26 @@ SPOTIFY_IMPORT_INSERT_BATCH_SIZE = 1_000
 
 
 def create_spotify_import_session(
-    session: Session,
-    user_id: int,
+    sessions: SessionFactory,
+    profile: AuthorizedProfile,
     *,
     artifact_path: str,
     original_filename: str | None,
-    session_name: str | None = None,
 ) -> ImportCommitResponse:
     file_size_bytes = os.path.getsize(artifact_path)
     file_sha256 = _file_sha256(artifact_path)
+    with sessions() as session:
+        user = begin_profile_write(session, profile)
+        return _queue_spotify_import(
+            session, user.id, artifact_path=artifact_path, original_filename=original_filename,
+            file_size_bytes=file_size_bytes, file_sha256=file_sha256,
+        )
+
+
+def _queue_spotify_import(
+    session: Session, user_id: int, *, artifact_path: str, original_filename: str | None,
+    file_size_bytes: int, file_sha256: str,
+) -> ImportCommitResponse:
     duplicate_session_id = import_sessions.duplicate_spotify_session(
         session, user_id, file_sha256,
     )
@@ -48,8 +62,7 @@ def create_spotify_import_session(
         source=SPOTIFY_IMPORT_SOURCE,
         source_user_id=None,
         status="queued",
-        session_name=session_name
-        or _default_spotify_session_name(original_filename),
+        session_name=_default_spotify_session_name(original_filename),
         started_at=utc_now(),
         completed_at=None,
         artifact_path=artifact_path,
@@ -86,14 +99,14 @@ def create_spotify_import_session(
                 "file_sha256": file_sha256,
             },
         )
+    response = commit_response(import_session)
     session.commit()
     if duplicate_session_id is not None:
         structlog.get_logger(__name__).warning(
             "spotify_import_duplicate_archive", user_id=user_id,
-            import_session_id=import_session.id, duplicate_of_session_id=duplicate_session_id,
+            import_session_id=response.import_session_id, duplicate_of_session_id=duplicate_session_id,
         )
-
-    return commit_response(import_session)
+    return response
 
 
 def store_streaming_events(

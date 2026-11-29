@@ -1,9 +1,10 @@
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from sqlalchemy import create_engine, delete, func, select
 from structlog.testing import capture_logs
 
+from backend.app.authorization import AuthorizedProfile
 from backend.app.database.models import Album, AlbumCreditFact, AlbumListen, User, UserAppState
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.credit_repository import CreditRepository
@@ -15,6 +16,7 @@ from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.schema import initialize_database
 from backend.app.services import spotify_tracking_service
 from backend.app.services.spotify_tracking.models import TrackingConflict, TrackingFailed
+from backend.app.services.spotify_tracking.workflow import run_tracking
 from tests.spotify_tracking_fixture import SpotifyTrackingFixture
 
 
@@ -212,6 +214,70 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
                 self.assertIsNone(self.state()["last_checked"])
                 self.assertNotEqual(self.snapshot().guard.generation, previous.guard.generation)
                 self.assertIsNone(self.credentials().last_sync_error)
+
+    def test_invalid_tracking_contexts_are_rejected_before_opening_sessions(self):
+        sessions = Mock()
+        with self.assertRaises(TypeError):
+            spotify_tracking_service.sync_owned_profile("listener", open_session=sessions)
+        with self.assertRaises(TypeError):
+            spotify_tracking_service.sync_scheduled_profile(self.profile, open_session=sessions)
+        with self.assertRaises(TypeError):
+            run_tracking(object(), sessions, self.spotify_client)
+        with self.assertRaises(TypeError):
+            AuthorizedProfile(self.user_id, self.profile.profile_uuid, "listener", None)
+        sessions.assert_not_called()
+        self.spotify_client.assert_not_called()
+
+    def test_uuid_fences_both_modes_when_replacement_reuses_all_previous_guard_values(self):
+        for manual in (True, False):
+            with self.subTest(manual=manual):
+                before = self.snapshot()
+                with self.sessions() as session:
+                    user = session.get(User, self.user_id)
+                    self.profile = AuthorizedProfile(user.id, user.profile_uuid, user.slug, user.owner_account_id)
+
+                def replace_profile(_cursor):
+                    with self.sessions() as session:
+                        UserRepository(session).delete_profile("listener")
+                        self.assertEqual(self.create_connected_user(session, "listener", self.actor_id), self.user_id)
+                        generation = session.scalar(select(UserAppState).where(
+                            UserAppState.user_id == self.user_id, UserAppState.key == TRACKING_GENERATION,
+                        ))
+                        generation.value = before.guard.generation
+                        session.commit()
+                    return [self.play(self.first)]
+
+                self.spotify.fetch_recent_tracks.side_effect = replace_profile
+                with self.assertRaises(TrackingConflict):
+                    self.run_sync(manual=manual)
+                current = self.snapshot()
+                self.assertNotEqual(current.guard.profile_uuid, before.guard.profile_uuid)
+                self.assertEqual(current.guard.generation, before.guard.generation)
+                self.assertEqual(current.account, before.account)
+                self.assertEqual(self.state()["completed_albums"], {})
+                self.assertIsNone(self.credentials().last_sync_error)
+
+    def test_replaced_profile_cannot_receive_an_old_failure_status(self):
+        previous = self.snapshot()
+        with self.sessions() as session:
+            user = session.get(User, self.user_id)
+            self.assertEqual(user.profile_uuid, self.profile.profile_uuid)
+
+        def replace_and_fail(_cursor):
+            with self.sessions() as session:
+                UserRepository(session).delete_profile("listener")
+                self.assertEqual(self.create_connected_user(session, "listener", self.actor_id), self.user_id)
+                generation = session.scalar(select(UserAppState).where(
+                    UserAppState.user_id == self.user_id, UserAppState.key == TRACKING_GENERATION,
+                ))
+                generation.value = previous.guard.generation
+                session.commit()
+            raise RuntimeError("provider failed")
+
+        self.spotify.fetch_recent_tracks.side_effect = replace_and_fail
+        with self.assertRaises(TrackingFailed):
+            self.run_sync()
+        self.assertIsNone(self.credentials().last_sync_error)
 
     def test_staged_listens_credits_progress_and_status_roll_back_on_failure(self):
         self.restore_progress({"older-partial": self.partial(self.first, total_tracks=10)}, cursor=self.first)

@@ -7,9 +7,10 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 from structlog.contextvars import get_contextvars
 
+from backend.app.authorization import AuthorizedProfile
 from tests.database_helpers import create_schema
 from backend.app.main import create_app
 from backend.app.database.models import Album, AlbumListen, UserAlbum
@@ -131,11 +132,13 @@ class ManualActivityLoggingTests(unittest.TestCase):
 
     def test_failed_commit_emits_nothing_and_logging_failure_does_not_fail_write(self):
         with self.sessions() as session:
-            repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("jacob"))
-            with patch("backend.app.services.manual_album_service._metadata_record", return_value=None), patch.object(session, "commit", side_effect=RuntimeError("commit failed")):
-                with self.assertRaises(RuntimeError):
-                    manual_album_service.create_manual_album(repo, ManualAlbumCreate(artist="X", name="Y"))
-            session.rollback()
+            user = UserRepository(session).require_user_by_slug("jacob")
+            profile = AuthorizedProfile(user.id, user.profile_uuid, user.slug, user.owner_account_id)
+        with patch("backend.app.services.manual_album_service._metadata_record", return_value=None), patch.object(
+            Session, "commit", side_effect=RuntimeError("commit failed"),
+        ):
+            with self.assertRaises(RuntimeError):
+                manual_album_service.create_manual_album(profile, self.sessions, ManualAlbumCreate(artist="X", name="Y"))
         self.assertEqual(self.events, [])
         with patch("backend.app.services.user_activity_logging.structlog.get_logger", side_effect=RuntimeError("logging failed")):
             response = self.create_album()

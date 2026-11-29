@@ -87,7 +87,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
-            session_factory = sessionmaker(bind=create_schema(database_url))
+            session_factory = sessionmaker(bind=create_schema(database_url), autoflush=False)
             with session_factory() as session:
                 user = UserRepository(session).create_user(slug="friend", display_name="Friend")
                 user.spotify_sync_enabled = True
@@ -99,7 +99,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
                  patch.object(spotify_tracking_service, "SpotifyAPI", side_effect=RuntimeError("offline")), \
                  patch.object(spotify_tracking_service.logger, "error", side_effect=lambda *a, **kw: contexts.append(get_contextvars().copy())):
                 with self.assertRaises(RuntimeError):
-                    spotify_tracking_service.run_tracking_for_user("friend")
+                    spotify_tracking_service.sync_scheduled_profile("friend", open_session=session_factory)
             self.assertEqual(contexts[0]["sync_phase"], "initialize_spotify_client")
             self.assertFalse(contexts[0]["checkpoint_committed"])
 
@@ -108,7 +108,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
-            session_factory = sessionmaker(bind=create_schema(database_url))
+            session_factory = sessionmaker(bind=create_schema(database_url), autoflush=False)
             with session_factory() as session:
                 user = UserRepository(session).create_user(slug="friend", display_name="Friend")
                 user.spotify_sync_enabled = True
@@ -122,7 +122,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
                  patch.object(SpotifyTrackingRepository, "stage_sync_success", side_effect=RuntimeError("failure")), \
                  patch.object(spotify_tracking_service.logger, "error", side_effect=lambda *a, **kw: contexts.append(get_contextvars().copy())):
                 with self.assertRaises(RuntimeError):
-                    spotify_tracking_service.run_tracking_for_user("friend")
+                    spotify_tracking_service.sync_scheduled_profile("friend", open_session=session_factory)
             self.assertEqual(contexts[0]["sync_phase"], "stage_sync_success")
             self.assertFalse(contexts[0]["checkpoint_committed"])
             with session_factory() as session:
@@ -130,7 +130,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
                 self.assertEqual(state["completed_albums"], {})
                 self.assertIsNone(state["last_checked"])
 
-    def test_run_tracking_for_user_updates_user_scoped_state(self):
+    def test_scheduled_sync_updates_user_scoped_state(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
             engine = create_schema(database_url)
@@ -161,7 +161,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
                             "source": "musicbrainz",
                         },
                     ):
-                        result = spotify_tracking_service.run_tracking_for_user("friend")
+                        result = spotify_tracking_service.sync_scheduled_profile("friend", open_session=session_factory)
 
             with session_factory() as session:
                 loaded = AlbumStateRepository(session, UserRepository(session).require_user_by_slug("friend")).load()
