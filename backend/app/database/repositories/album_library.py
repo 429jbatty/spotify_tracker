@@ -30,7 +30,7 @@ from backend.app.database.repositories.album_records import (
     read_metadata,
 )
 from backend.app.database.repositories.credit_repository import CreditRepository
-from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
+from backend.app.database.transactions import begin_write
 from backend.app.user_tags import normalize_user_tags
 
 
@@ -74,7 +74,7 @@ class AlbumLibrary:
         self.catalog = AlbumCatalog(session)
 
     def begin_manual_collection_write(self) -> tuple[int, str]:
-        SpotifyTrackingRepository(self.session).begin_write()
+        begin_write(self.session)
         return self.user.id, self.user.slug
 
     def require_member(self, album_id: int) -> Album:

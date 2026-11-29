@@ -45,12 +45,14 @@ deployment, set `DATA_DIR` outside the repo and back it up.
   available for restores and fixtures and rotates the tracking generation.
   Import matching reads its own catalog projection without loading listens or
   feedback.
-- `SpotifyTrackingRepository(session)` reads detached tracking projections and
-  stages append-only listens, new catalog rows and memberships, and checkpoint
-  updates in the workflow's transaction.
-- User lookup/creation belongs in `backend/app/database/repositories/user_repository.py`.
-- Spotify credential persistence belongs in
-  `backend/app/database/repositories/spotify_credentials_repository.py`.
+- `SpotifyTrackingRepository(session)` reads the composite tracking snapshot
+  and guard. It resolves album identity and stages listens, new catalog rows,
+  and memberships in the workflow's transaction.
+- `spotify_tracking_state.py` shares cursor, partials, checkpoint account, and
+  generation persistence across tracking, restore, and credential commands.
+- `SpotifyCredentialsRepository(session)` owns credentials, OAuth states, and
+  staging sync status on the credential row.
+- User lookup and creation belong in `backend/app/database/repositories/user_repository.py`.
 
 ## Schema migrations
 
@@ -115,12 +117,28 @@ database once and disposes its engine when the command ends. The Spotify batch
 uses it for profile discovery and each phase of every profile sync.
 Single-session commands can use `job_session()`.
 
-The Spotify sync HTTP handler passes the detached `AuthorizedProfile` and the
-application session factory to the manual tracking entry point. Tracking closes
-the read transaction before provider work. A fresh immediate write
-transaction checks the current profile and connection, then commits new listens,
-the cursor, partials, origin, generation, and success status together. Error
-status uses a guarded write after a failed run.
+## Transaction boundaries
+
+`backend/app/database/transactions.py` starts explicit SQLite transactions on
+the caller's session. `begin_read` starts a real SQLite `BEGIN` or reuses the
+current transaction. `begin_write` starts `BEGIN IMMEDIATE` or reuses the write
+lock already held by the current transaction. Commit and rollback end that
+lock. For an open deferred transaction, write-lock acquisition uses a no-op
+update against the existing `user_app_state` table. SQLite may reject promotion
+if a concurrent writer changed the read snapshot.
+
+The transaction helpers, shared state functions, and credential status staging
+methods leave session and transaction completion to the caller.
+
+| Unit | Who ends the transaction |
+| --- | --- |
+| Tracking read and generation initialization | The workflow closes the read transaction before provider calls. If needed, it initializes the generation in a separate guarded write, commits only that initialization, and rereads with a fresh session. |
+| Tracking checkpoint | The workflow checks guards under the write lock and commits listens, catalog, membership, credits, progress, checkpoint account, success status, and generation once. |
+| Tracking failure status | The workflow opens a fresh locked transaction and commits the error only if the captured guard and checkpoint account still match. |
+| Snapshot restore | `AlbumStateRepository.replace` commits the restored collection, progress, checkpoint account, generation, and credit changes once. |
+| Credential and OAuth state commands | `create_oauth_state`, `discard_oauth_state`, `connect_profile`, `upsert_credentials`, and `delete_for_user` each own their existing commit. |
+| Album library | Commands keep their own commits. `stage_*` methods leave commit to the caller. |
+| Authorization and OAuth provider exchange | `begin_profile_write` rolls back the authorization read before taking the write lock and rechecking the profile ID, UUID, and owner. The Spotify callback rolls back before the provider exchange. Disconnect releases its read before the locked ownership recheck. |
 
 A credential replacement retains progress only when the incoming known Spotify
 ID matches the recorded origin. Disconnect keeps progress and origin and removes

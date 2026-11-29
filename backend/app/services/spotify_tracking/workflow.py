@@ -10,11 +10,14 @@ import structlog
 from structlog.contextvars import bind_contextvars
 
 from backend.app.authorization import AuthorizedProfile
+from backend.app.database.repositories import spotify_tracking_state
 from backend.app.database.repositories.credit_repository import CreditRepository
+from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.spotify_tracking_records import (
     TrackingGuard, TrackingIdentityConflict, TrackingSnapshot,
 )
 from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
+from backend.app.database.transactions import begin_read, begin_write
 from backend.app.persistence_logging import database_error_fields
 from backend.app.services.spotify_access_service import (
     SPOTIFY_SYNC_UNAVAILABLE_MESSAGE, SpotifySyncAccessUnavailable,
@@ -75,7 +78,7 @@ def _load_snapshot(
     while True:
         with open_session() as session:
             repository = SpotifyTrackingRepository(session)
-            repository.begin_read()
+            begin_read(session)
             snapshot = repository.read_snapshot(user_slug)
             if snapshot is not None:
                 bind_contextvars(user_id=snapshot.guard.user_id)
@@ -91,12 +94,12 @@ def _load_snapshot(
         # lock, then read the full snapshot again in a fresh transaction.
         with open_session() as session:
             repository = SpotifyTrackingRepository(session)
-            repository.begin_write()
+            begin_write(session)
             current = _validate_initial(repository.read_guard(user_slug), target)
             if current.user_id != guard.user_id or current.profile_uuid != guard.profile_uuid:
                 raise TrackingConflict()
             if current.generation is None:
-                repository.stage_generation(current.user_id)
+                spotify_tracking_state.stage_generation(session, current.user_id)
                 session.commit()
 
 
@@ -155,10 +158,10 @@ def _checkpoint(
     guard = snapshot.guard
     with open_session() as session:
         repository = SpotifyTrackingRepository(session)
-        repository.begin_write()
+        begin_write(session)
         if not _guard_matches(repository.read_guard(guard.user_slug), guard, target):
             raise TrackingConflict()
-        if repository.read_checkpoint_account(guard.user_id) != snapshot.account:
+        if spotify_tracking_state.read_checkpoint_account(session, guard.user_id) != snapshot.account:
             raise TrackingConflict()
 
         membership_count = 0
@@ -175,11 +178,13 @@ def _checkpoint(
         if new_catalog_ids:
             CreditRepository(session).stage_changed_album_credits(new_catalog_ids)
 
-        repository.stage_progress(guard.user_id, cursor=prepared.cursor, partials=prepared.partials)
-        repository.stage_checkpoint_account(guard.user_id, guard.spotify_user_id)
+        spotify_tracking_state.stage_progress(session, guard.user_id, cursor=prepared.cursor, partials=prepared.partials)
+        spotify_tracking_state.stage_checkpoint_account(session, guard.user_id, guard.spotify_user_id)
         bind_contextvars(sync_phase="stage_sync_success")
-        repository.stage_sync_success(guard.user_id, synced_at=datetime.now(timezone.utc).isoformat())
-        repository.stage_generation(guard.user_id)
+        SpotifyCredentialsRepository(session).stage_sync_success(
+            guard.user_id, synced_at=datetime.now(timezone.utc).isoformat(),
+        )
+        spotify_tracking_state.stage_generation(session, guard.user_id)
         bind_contextvars(sync_phase="commit_checkpoint")
         session.commit()
 
@@ -200,12 +205,12 @@ def _record_failure(
     try:
         with open_session() as session:
             repository = SpotifyTrackingRepository(session)
-            repository.begin_write()
+            begin_write(session)
             if not _guard_matches(repository.read_guard(guard.user_slug), guard, target):
                 return
-            if repository.read_checkpoint_account(guard.user_id) != snapshot.account:
+            if spotify_tracking_state.read_checkpoint_account(session, guard.user_id) != snapshot.account:
                 return
-            repository.stage_sync_error(guard.user_id, message=str(TrackingFailed()))
+            SpotifyCredentialsRepository(session).stage_sync_error(guard.user_id, message=str(TrackingFailed()))
             session.commit()
     except Exception as exc:
         logger.warning(

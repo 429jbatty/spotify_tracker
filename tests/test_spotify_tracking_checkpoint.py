@@ -1,4 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import sqlite3
 from threading import Event
 from unittest.mock import Mock, patch
 
@@ -6,6 +8,7 @@ from sqlalchemy import select, text
 from structlog.testing import capture_logs
 
 from backend.app.database.models import Album, AlbumListen, ImportedListeningEvent, ImportSession, User
+from backend.app.database.repositories import spotify_tracking_state
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
@@ -190,11 +193,28 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
         with self.sessions() as session:
             self.assertIsNone(SpotifyCredentialsRepository(session).get_for_user(self.user_id).last_sync_error)
 
+    def test_checkpoint_locks_out_concurrent_writer_before_reading_guard(self):
+        read_guard = SpotifyTrackingRepository.read_guard
+
+        def try_invalidate_guard(repository, slug):
+            if self.spotify.fetch_recent_tracks.called:
+                with closing(sqlite3.connect(self.engine.url.database, timeout=0)) as competitor:
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
+                        competitor.execute("UPDATE users SET spotify_sync_enabled = 0 WHERE id = ?", (self.user_id,))
+                locked_guard_reads.append(slug)
+            return read_guard(repository, slug)
+
+        locked_guard_reads = []
+        with patch.object(SpotifyTrackingRepository, "read_guard", autospec=True, side_effect=try_invalidate_guard):
+            self.assertEqual(self.run_sync()["tracks_fetched"], 0)
+        self.assertEqual(locked_guard_reads, ["listener"])
+        self.assertTrue(self.snapshot().guard.spotify_sync_enabled)
+
     def test_read_snapshot_does_not_mix_credential_and_progress_versions(self):
         self.restore_progress({"partial": self.partial(self.first)}, cursor=self.first)
         read_guard, release_snapshot = Event(), Event()
         with ThreadPoolExecutor(max_workers=1) as executor, patch.object(
-            SpotifyTrackingRepository, "read_partials",
+            spotify_tracking_state, "read_partials",
             autospec=True, side_effect=self._pause_partials(read_guard, release_snapshot),
         ):
             future = executor.submit(self.snapshot)
@@ -217,13 +237,13 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
         self.assertNotIn("next-credential", repr(latest))
 
     def _pause_partials(self, reached, release):
-        read_partials = SpotifyTrackingRepository.read_partials
+        read_partials = spotify_tracking_state.read_partials
 
-        def pause(repository, user_id):
+        def pause(session, user_id):
             if not reached.is_set():
                 reached.set()
                 self.assertTrue(release.wait(5))
-            return read_partials(repository, user_id)
+            return read_partials(session, user_id)
 
         return pause
 

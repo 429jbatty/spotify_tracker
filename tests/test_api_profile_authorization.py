@@ -15,7 +15,7 @@ from backend.app.main import create_app
 from backend.app.database.models import Album, AlbumCreditFact
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import UserRepository
-from backend.app.services import auth_service
+from backend.app.services import auth_service, spotify_oauth_service
 
 
 class ProfileAuthorizationApiTests(unittest.TestCase):
@@ -324,20 +324,20 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                 SpotifyCredentialsRepository(session).upsert_credentials(user_id=user_id, refresh_token="fixture")
 
             endpoint = "/api/users/owner/spotify"
-            with patch.object(SpotifyCredentialsRepository, "begin_write") as begin_write:
+            with patch.object(spotify_oauth_service, "begin_write") as begin_write:
                 self.assertEqual(client.delete(endpoint).status_code, 401)
                 self.assertEqual(client.delete(endpoint, headers=outsider).status_code, 403)
                 begin_write.assert_not_called()
 
-            begin_write = SpotifyCredentialsRepository.begin_write
+            begin_write = spotify_oauth_service.begin_write
 
-            def revoke_before_lock(repository):
+            def revoke_before_lock(write_session):
                 with sessions() as session:
                     auth_service.unbind_profile_owner(session, user_slug="owner")
                     session.commit()
-                begin_write(repository)
+                begin_write(write_session)
 
-            with patch.object(SpotifyCredentialsRepository, "begin_write", autospec=True, side_effect=revoke_before_lock):
+            with patch.object(spotify_oauth_service, "begin_write", autospec=True, side_effect=revoke_before_lock):
                 self.assertEqual(client.delete(endpoint, headers=headers).status_code, 403)
 
             with sessions() as session:

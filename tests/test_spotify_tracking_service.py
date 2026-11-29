@@ -13,7 +13,6 @@ from backend.app.database.repositories.spotify_credentials_repository import (
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services import spotify_tracking_service
-from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
 from backend.app.services.spotify_tracking.models import TrackingFailed
 
 
@@ -119,7 +118,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
             with patch.dict("os.environ", {"DATABASE_URL": database_url}), \
                  patch.object(spotify_tracking_service, "SpotifyAPI", FakeSpotifyAPI), \
                  patch("album_metadata_service.get_album_metadata", return_value={"artist": "Artist", "name": "Completed Album", "source": "musicbrainz"}), \
-                 patch.object(SpotifyTrackingRepository, "stage_sync_success", side_effect=RuntimeError("failure")), \
+                 patch.object(SpotifyCredentialsRepository, "stage_sync_success", side_effect=RuntimeError("failure")), \
                  patch.object(spotify_tracking_service.logger, "error", side_effect=lambda *a, **kw: contexts.append(get_contextvars().copy())):
                 with self.assertRaises(RuntimeError):
                     spotify_tracking_service.sync_scheduled_profile("friend", open_session=session_factory)

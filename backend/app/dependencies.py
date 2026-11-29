@@ -8,7 +8,7 @@ from backend.app.authorization import AuthorizedProfile
 from backend.app.database.engine import SessionFactory
 from backend.app.database.models import Account
 from backend.app.database.repositories.album_library import AlbumLibrary
-from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
+from backend.app.database.transactions import begin_read
 from backend.app.database.repositories.user_repository import DEFAULT_USER_SLUG
 from backend.app.services import auth_service
 
@@ -41,7 +41,7 @@ AuthenticatedAccount = Annotated[Account, Depends(authenticated_account)]
 
 def _authorized_profile(session: Session, user_slug: str, authorization: str | None) -> AuthorizedProfile:
     # A bound reader shares the authorization snapshot with its resource query.
-    SpotifyTrackingRepository(session).begin_read()
+    begin_read(session)
     return auth_service.require_profile_owner(
         session, user_slug=user_slug, authorization=authorization,
     )

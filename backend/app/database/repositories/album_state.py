@@ -7,6 +7,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from backend.app.database.models import Album, AlbumListen, User, UserAlbum, UserSpotifyCredentials
+from backend.app.database.repositories import spotify_tracking_state
 from backend.app.database.repositories.album_catalog import credit_source_signature
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_library_entries import (
@@ -17,8 +18,7 @@ from backend.app.database.repositories.album_library_entries import (
 )
 from backend.app.database.repositories.album_records import normalize_completed_albums
 from backend.app.database.repositories.credit_repository import CreditRepository
-
-from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
+from backend.app.database.transactions import begin_write
 
 
 class AlbumStateRepository:
@@ -28,29 +28,27 @@ class AlbumStateRepository:
         self._library = AlbumLibrary(session, user)
 
     def load(self) -> dict[str, Any]:
-        tracking = SpotifyTrackingRepository(self.session)
         return {
-            "last_checked": tracking.read_cursor(self.user.id),
-            "albums_in_progress": tracking.read_partials(self.user.id),
+            "last_checked": spotify_tracking_state.read_cursor(self.session, self.user.id),
+            "albums_in_progress": spotify_tracking_state.read_partials(self.session, self.user.id),
             "completed_albums": self._library.list_records(),
             "most_recently_listened": self._most_recently_listened(),
         }
 
     def replace(self, state: dict[str, Any]) -> None:
         """Restore a full profile snapshot and invalidate any in-flight live sync."""
-        tracking = SpotifyTrackingRepository(self.session)
-        tracking.begin_write()
+        begin_write(self.session)
         user_id = self.user.id
         album_ids = self._sync_completed_albums(state.get("completed_albums", {}))
-        tracking.stage_progress(
-            user_id, cursor=state.get("last_checked"), partials=state.get("albums_in_progress", {}),
+        spotify_tracking_state.stage_progress(
+            self.session, user_id, cursor=state.get("last_checked"), partials=state.get("albums_in_progress", {}),
         )
         credentials = self.session.get(UserSpotifyCredentials, user_id, populate_existing=True)
         # Snapshots carry no Spotify account ID. A connected restore attributes
         # its progress to the current connection.
         if credentials is not None:
-            tracking.stage_checkpoint_account(user_id, credentials.spotify_user_id)
-        tracking.stage_generation(user_id)
+            spotify_tracking_state.stage_checkpoint_account(self.session, user_id, credentials.spotify_user_id)
+        spotify_tracking_state.stage_generation(self.session, user_id)
         CreditRepository(self.session).stage_changed_album_credits(album_ids)
         self.session.commit()
 

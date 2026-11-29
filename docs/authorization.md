@@ -42,7 +42,9 @@ authorization still return 422.
 
 The adapters live in [`dependencies.py`](../backend/app/dependencies.py).
 Each uses the configured application session factory and honors test
-overrides.
+overrides. The [SQLite transaction helpers](data-layer.md#transaction-boundaries)
+open the read snapshot and acquire the guarded write lock. The authorization
+service owns the rollback between those steps.
 
 | Operation | Adapter and transaction |
 | --- | --- |

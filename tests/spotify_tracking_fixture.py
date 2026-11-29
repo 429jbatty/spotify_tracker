@@ -13,6 +13,7 @@ from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
 from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.database.transactions import begin_read
 from backend.app.services import spotify_tracking_service
 from tests.database_helpers import create_schema
 
@@ -80,9 +81,8 @@ class SpotifyTrackingFixture(unittest.TestCase):
 
     def snapshot(self, slug="listener"):
         with self.sessions() as session:
-            repository = SpotifyTrackingRepository(session)
-            repository.begin_read()
-            return repository.read_snapshot(slug)
+            begin_read(session)
+            return SpotifyTrackingRepository(session).read_snapshot(slug)
 
     def add_album(self, session, *, title="Record", group=None, user_id=None, source="manual"):
         result = AlbumLibrary(session, session.get(User, user_id or self.user_id)).add_album({

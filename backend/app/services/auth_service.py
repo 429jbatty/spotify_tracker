@@ -19,7 +19,7 @@ from backend.app.config import Settings
 from backend.app.database.models import Account, User
 from backend.app.database.repositories.account_repository import AccountRepository
 from backend.app.database.repositories.user_repository import UserRepository
-from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
+from backend.app.database.transactions import begin_read, begin_write
 
 logger = structlog.get_logger(__name__)
 
@@ -157,7 +157,7 @@ def require_current_profile(session: Session, profile: AuthorizedProfile) -> Use
 
 
 def read_profile_snapshot(session: Session, profile: AuthorizedProfile) -> User:
-    SpotifyTrackingRepository(session).begin_read()
+    begin_read(session)
     return require_current_profile(session, profile)
 
 
@@ -165,7 +165,7 @@ def begin_profile_write(session: Session, profile: AuthorizedProfile) -> User:
     # End the authorization read snapshot before taking the write lock.
     # Call this at the start of the write unit, before staging any changes.
     session.rollback()
-    SpotifyTrackingRepository(session).begin_write()
+    begin_write(session)
     return require_current_profile(session, profile)
 
 

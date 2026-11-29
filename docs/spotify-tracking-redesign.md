@@ -14,24 +14,16 @@ play ledger, queue, lease, or general transaction framework.
 | `services/spotify_tracking_service.py` | Existing public entry points, session factory selection, batch dispatch, and run logging. |
 | `services/spotify_tracking/workflow.py` | Open and end database units of work, validate run guards, and orchestrate prepare and commit. |
 | `services/spotify_tracking/derive.py` and `models.py` | Adapt the current tracking helpers into detached completion intents, prepared results, and typed workflow errors. |
-| `database/repositories/spotify_tracking_repository.py` | Read tracking projections, acquire SQLite locks, and stage tracking writes. |
-| `database/repositories/album_catalog.py` and `album_state.py` | Expose the catalog candidate and create operations tracking needs. Keep restore wired through shared progress and generation writes. |
-| `database/repositories/spotify_credentials_repository.py` | Fence credential replacements and disconnects. Keep OAuth state consumption and credentials in one commit. |
+| `database/transactions.py` | Start or reuse the explicit SQLite read transaction and write lock on the caller's session. |
+| `database/repositories/spotify_tracking_repository.py` | Read the guard and full tracking snapshot. Resolve album identity and stage completed listens under the caller's write lock. |
+| `database/repositories/spotify_tracking_state.py` | Read and stage cursor, partials, checkpoint account, and opaque generation in the caller's transaction. |
+| `database/repositories/album_catalog.py` and `album_state.py` | Expose catalog candidate and create operations. Restore reuses the shared state functions in its existing commit. |
+| `database/repositories/spotify_credentials_repository.py` | Stage tracking success and error status on the checked credential row. Connection changes fence earlier tracking work and commit together with OAuth state consumption. |
 
-Paths are under `backend/app/`. The repository takes an attached `Session`;
-reads return detached projections, and staging methods may flush but never
-commit. Keep shared projections free of circular repository imports.
-
-| Proposed `SpotifyTrackingRepository(session)` method | Contract |
-| --- | --- |
-| `begin_read() -> None`, `begin_write() -> None` | Start explicit SQLite `BEGIN` and `BEGIN IMMEDIATE` respectively, before the first query on a fresh session. |
-| `read_guard(user_slug) -> TrackingGuard \| None` | Read current profile ID, slug, owner account ID, active flag, Spotify grant, credential presence, provider account ID, and generation. Holds no credential secrets. |
-| `read_snapshot(user_slug) -> TrackingSnapshot \| None` | Read the guard, refresh token, stored checkpoint origin, cursor, copied partials, and lightweight membership identities in the same SQLite snapshot. |
-| `stage_generation(user_id) -> None` | Upsert a fresh opaque generation under the write lock. Initialize only when the guarded read found none. |
-| `stage_progress(user_id, *, cursor, partials) -> None` | Set `last_checked` and synchronize only that user's complete partial set. Reuse this staging operation in restore and reset. |
-| `stage_checkpoint_account(user_id, spotify_user_id) -> None` | Record the checkpoint origin, including explicit unknown. |
-| `stage_completed_listen(user_id, *, artist, title, listened_at, metadata, repeat_hint, previous_memberships) -> StagedListen` | Resolve under the write lock using the table below. Return the album ID and whether catalog or membership rows were added. Raise a typed identity conflict on unresolved matches. |
-| `stage_sync_success(user_id, *, synced_at) -> None` and `stage_sync_error(user_id, *, message) -> None` | Stage status on the credential row checked under the same write lock. Success sets the timestamp and clears the error. |
+Paths are under `backend/app/`. Reads return detached projections. The
+workflow passes one session to all checkpoint staging calls and commits them
+together. See [Transaction boundaries](data-layer.md#transaction-boundaries)
+for the complete commit map.
 
 `TrackingSnapshot` and its comparison values contain no ORM instances. Exclude
 secrets from repr, logs, exception details, and API output. Combine its refresh
@@ -69,17 +61,16 @@ checkpoint:
   emit success and return counts
 ```
 
-Explicit `BEGIN` provides a consistent SQLite snapshot; a session context alone
-does not. Guard or identity conflicts roll back the whole checkpoint. Map
-repository identity conflicts to `TrackingConflict`.
+Explicit `BEGIN` provides a consistent SQLite snapshot across the read queries.
+Guard or identity conflicts roll back the whole checkpoint. Repository identity
+conflicts become `TrackingConflict`.
 
-Manual sync passes the authorized profile ID and actor account ID. Verify the
-same profile and owner at read and under the commit lock, along with the Spotify
-grant. Default-user and all-user jobs require an active, sync-enabled profile and
-existing credentials. Keep the existing three `run_tracking_for_*` entry points.
-HTTP requests and batch runs reuse their supplied session factory. A standalone
-single-profile call opens `job_session_factory()` once and reuses it for each
-fresh phase session.
+Manual sync uses detached `AuthorizedProfile` authority. It verifies the same
+profile ID, UUID, and owner at read and under the commit lock, along with the
+Spotify grant. Default-user and all-user jobs require an active, sync-enabled
+profile and usable credentials. The [authorization reference](authorization.md#spotify-execution)
+describes the entry points. Each phase obtains a fresh session from the same
+application or standalone job session factory.
 
 ## Mapping the existing tracking logic
 

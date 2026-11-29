@@ -17,6 +17,7 @@ from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
 )
 from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.database.transactions import begin_write
 from backend.app.services.auth_service import require_owner_account
 from backend.app.services.spotify_access_service import require_spotify_sync_access
 
@@ -44,7 +45,7 @@ def disconnect_profile(session: Session, profile: AuthorizedProfile) -> None:
     """Recheck current profile identity and ownership before disconnecting."""
     session.rollback()
     repository = SpotifyCredentialsRepository(session)
-    repository.begin_write()
+    begin_write(session)
     user = UserRepository(session).find_by_slug(profile.user_slug)
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User not found: {profile.user_slug}")
@@ -82,7 +83,7 @@ def connect_user_from_callback(session, *, code: str, state: str) -> str:
     except SpotifyException as exc:
         raise LookupError(_friendly_spotify_error(exc)) from None
 
-    repository.begin_write()
+    begin_write(session)
     # A disconnect or another successful callback can invalidate this attempt
     # while the provider call is in progress.
     oauth_state, user = _validated_oauth_profile(repository, state_hash)

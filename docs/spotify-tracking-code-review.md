@@ -201,8 +201,8 @@ implementation for group 1. Groups 2 and 3 follow group 1's acceptance review.
 | Order | Work group | What we will do | Comments addressed | Status |
 | --- | --- | --- | --- | --- |
 | 1 | Explicit execution authority | Migrate all applicable routers to shared owner/account dependencies, using session-bound or detached authority as appropriate. Make tracking execution explicit, close post-I/O authorization gaps, and remove obsolete auth plumbing. Preserve public/OAuth policies and final guards. | C1, C3, C11 | Complete; independently reviewed |
-| 2 | Clear transaction ownership | Extract SQLite transaction helpers into database infrastructure. Clarify shared progress, checkpoint-account, and generation operations. Document which tracking-related operations stage and which commit; preserve atomicity without consolidating repositories broadly. | C4, C5 | Pending |
-| 3 | Clear preparation and module layout | Rename preparation and commit functions/modules to reflect their work. Separate fetching, completion calculation, and enrichment where useful. Move root tracking/provider modules and the client configuration dependency into deliberate locations. Isolate upgrade policy and document service/workflow responsibilities. Decide whether the optional snapshot rename improves clarity. | C2, C6, C7, C8, C9, C10, C12; remaining C11 clarity | Pending |
+| 2 | Clear transaction ownership | Extract SQLite transaction helpers into database infrastructure. Clarify shared progress, checkpoint-account, and generation operations. Document which tracking-related operations stage and which commit; preserve atomicity without consolidating repositories broadly. | C4, C5 | Complete; independently reviewed |
+| 3 | Clear preparation and module layout | Clarify tracking preparation, calculation, enrichment, and commit boundaries. Inventory and relocate all root application logic, not just tracking/provider examples. Isolate upgrade policy and document service/workflow responsibilities. Decide whether the optional snapshot rename improves clarity. | C2, C6, C7, C8, C9, C10, C12; remaining C11 clarity | Pending |
 
 ### Group 1 acceptance criteria
 
@@ -222,7 +222,7 @@ the full backend suite (407 tests, one skipped), an independent 47-test focused
 run, and fresh/populated Alembic upgrade and integrity checks. Superseded router
 auth helpers and optional tracking identity APIs were removed. The implemented
 [authorization reference](authorization.md) documents the field-validation
-precedence change from shared dependencies. Groups 2 and 3 remain pending.
+precedence change from shared dependencies.
 
 ### Group 2 acceptance criteria
 
@@ -233,12 +233,75 @@ precedence change from shared dependencies. Groups 2 and 3 remain pending.
   back together, and stale runs cannot overwrite newer work.
 - Credential transitions and restore still invalidate in-flight tracking runs.
 
+### Group 2 implementation boundaries
+
+| Owner | Current responsibility |
+| --- | --- |
+| `database/transactions.py` | Explicit SQLite read snapshots and write-lock acquisition for caller-owned sessions. |
+| `spotify_tracking_state.py` | Shared reads and staging for the cursor, partials, checkpoint account, and generation. |
+| `SpotifyTrackingRepository` | Tracking-specific guard and composite snapshot reads, album identity, and listen staging. |
+| `SpotifyCredentialsRepository` | Credential status staging and existing credential and OAuth state commits. |
+| Tracking workflow | Separate generation initialization, atomic checkpoint, and conditional failure-status commits. |
+| `AlbumStateRepository`, `AlbumLibrary`, and auth and OAuth services | Existing command commits and explicit read releases at their original boundaries. |
+
+The [commit matrix](data-layer.md#transaction-boundaries) records when each
+transaction ends. The observations in C4 and C5 describe the original code.
+
+### Group 2 implementation review
+
+- No blocking findings. Commit/rollback ownership and the album identity,
+  listen staging, and authorization guard rules were verified unchanged.
+- Validation: 93 focused tests passed; the full suite ran 413 tests with one
+  opt-in live-provider test skipped. The independent reviewer passed 47 tests.
+- Real file-backed SQLite checks cover snapshot consistency, deferred write
+  conflicts, lock reacquisition after commit/rollback, staged/flushed work,
+  shared-state rollback and profile isolation, and locking before guard reads.
+- Old transaction/state forwarding methods were removed. Production use of
+  `SpotifyTrackingRepository` is confined to the tracking workflow.
+- No route, schema, migration, or frontend changes. Production Python grew
+  by 43 physical lines, including the two shared modules, against `1deb207`.
+- Group 3 remains pending.
+
+### Group 3 scope and relocation inventory
+
+The [tracking service structure proposal](spotify-tracking-structure-proposal.md)
+maps current responsibilities to a small feature package. It covers tracking
+first; the shared metadata and other root-module work below remains in scope
+for subsequent group-3 slices. The proposal is not yet implemented.
+
+`tracking.py` and `spotify_manager.py` were examples, not the full relocation
+scope. Group 3 covers tracking preparation boundaries and all remaining root
+application logic. Specify exact destination modules in the implementation
+blueprint before moving files.
+
+| Current root module | Intended responsibility and destination |
+| --- | --- |
+| `tracking.py` | Progress and completion rules within the backend tracking feature. |
+| `spotify_manager.py` | Backend Spotify client. |
+| `musicbrainz_client.py` | Backend MusicBrainz client, preserving retries and rate limiting. |
+| `musicbrainz_resolver.py` | Backend metadata matching/search feature. |
+| `album_metadata_service.py` | Backend metadata service. |
+| `metadata_refresh_service.py` | Backend metadata refresh service. |
+| `utils.py` | Split credentials configuration from state load/save helpers. Retire test-only helpers or move their needed behavior into test support instead of preserving a production catch-all module. |
+| `main.py` | Assess separately: it is already a thin job launcher and may remain at the root. Retiring this entry point requires checking operational callers. |
+
+- Update production imports, jobs, maintenance scripts, tests/mock targets,
+  logger-name references, and documentation together.
+- Remove superseded root modules after migrating callers; do not leave
+  forwarding wrappers merely to preserve old imports.
+- Preserve metadata matching, retry/rate-limit, refresh, and persistence behavior
+  during relocation. Moving these modules does not authorize redesigning their
+  algorithms or the separate import/maintenance workflows.
+- Treat root entry points and package markers separately from application logic;
+  placement alone is not a reason to remove them.
+
 ### Group 3 acceptance criteria
 
 - Names and module boundaries reveal which operations perform network calls.
 - Completion calculation can be tested against supplied data without provider
   calls as the separation is introduced.
-- Root-module moves update production, job, script, and test imports.
+- Account for every module in the relocation inventory, with an explicit
+  move/split/removal or retained-entry-point decision and no stale callers.
 - Client creation still happens outside the database read session.
 - Legacy cursor, partial-discard, baseline, and retry behavior remain covered.
 - Existing API count fields and completion rules remain unchanged.

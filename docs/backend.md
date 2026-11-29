@@ -55,6 +55,13 @@ guards against profile replacement. The generation check guards against newer
 checkpoints, restores, and connection changes. Scheduled runs continue to the
 next profile after a failure.
 
+The workflow uses shared SQLite transaction helpers and owns its commits.
+The tracking repository reads guards and snapshots and stages listens.
+The shared tracking-state module stages progress, account, and generation,
+and the credential repository stages sync status in the same session. See
+[Transaction boundaries](data-layer.md#transaction-boundaries) for the
+commit owners for tracking, restore, and credentials.
+
 `POST /api/users/{user_slug}/spotify/sync` waits for the owner-authorized sync and
 returns HTTP 200 with `tracks_fetched`, `completed_albums`, and
 `net_album_count_change`. A stale run or unresolved identity returns HTTP 409.

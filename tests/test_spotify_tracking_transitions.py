@@ -6,14 +6,15 @@ from structlog.testing import capture_logs
 
 from backend.app.authorization import AuthorizedProfile
 from backend.app.database.models import Album, AlbumCreditFact, AlbumListen, User, UserAppState
+from backend.app.database.repositories import spotify_tracking_state
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.credit_repository import CreditRepository
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
-from backend.app.database.repositories.spotify_tracking_repository import (
-    CHECKPOINT_ACCOUNT, TRACKING_GENERATION, SpotifyTrackingRepository,
-)
+from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
+from backend.app.database.repositories.spotify_tracking_state import CHECKPOINT_ACCOUNT, TRACKING_GENERATION
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.schema import initialize_database
+from backend.app.database.transactions import begin_write
 from backend.app.services import spotify_tracking_service
 from backend.app.services.spotify_tracking.models import TrackingConflict, TrackingFailed
 from backend.app.services.spotify_tracking.workflow import run_tracking
@@ -156,9 +157,8 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
     def test_inconsistent_checkpoint_origin_conflicts_before_fetch(self):
         old_generation = self.snapshot().guard.generation
         with self.sessions() as session:
-            repository = SpotifyTrackingRepository(session)
-            repository.begin_write()
-            repository.stage_checkpoint_account(self.user_id, "different-account")
+            begin_write(session)
+            spotify_tracking_state.stage_checkpoint_account(session, self.user_id, "different-account")
             session.commit()
         with self.assertRaises(TrackingConflict):
             self.run_sync()
@@ -292,16 +292,17 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
         for owner, method in (
             (SpotifyTrackingRepository, "stage_completed_listen"),
             (CreditRepository, "stage_changed_album_credits"),
-            (SpotifyTrackingRepository, "stage_progress"),
-            (SpotifyTrackingRepository, "stage_sync_success"),
-            (SpotifyTrackingRepository, "stage_generation"),
+            (spotify_tracking_state, "stage_progress"),
+            (SpotifyCredentialsRepository, "stage_sync_success"),
+            (spotify_tracking_state, "stage_generation"),
         ):
             with self.subTest(method=method):
                 original = getattr(owner, method)
 
-                def stage_then_fail(repository, *args, **kwargs):
-                    original(repository, *args, **kwargs)
-                    repository.session.flush()
+                def stage_then_fail(target, *args, **kwargs):
+                    original(target, *args, **kwargs)
+                    session = target if owner is spotify_tracking_state else target.session
+                    session.flush()
                     raise RuntimeError("failure after flush")
 
                 with patch.object(owner, method, autospec=True, side_effect=stage_then_fail):
@@ -322,7 +323,7 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
             other_id = self.create_connected_user(session, "other")
         self.spotify_client.side_effect = [RuntimeError("provider failed"), self.spotify]
         with patch.dict("os.environ", {"DATABASE_URL": self.database_url}), patch.object(
-            SpotifyTrackingRepository, "stage_sync_error", side_effect=RuntimeError("could not write status"),
+            SpotifyCredentialsRepository, "stage_sync_error", side_effect=RuntimeError("could not write status"),
         ), capture_logs() as events:
             outcomes = spotify_tracking_service.run_tracking_for_all_users()
         self.assertEqual(outcomes["listener"], {"error": str(TrackingFailed())})
