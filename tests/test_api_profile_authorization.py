@@ -12,7 +12,7 @@ from sqlalchemy.orm import sessionmaker
 from backend.app.database.engine import get_engine
 from tests.database_helpers import create_schema
 from backend.app.main import create_app
-from backend.app.database.models import Album, AlbumCreditFact
+from backend.app.database.models import Album, AlbumCreditFact, SpotifyOAuthState
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services import auth_service, spotify_oauth_service
@@ -373,6 +373,45 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
         )
         self.assertEqual(spotify_connect.status_code, 403)
         self.assertEqual(spotify_sync.status_code, 403)
+
+    def test_inactive_enabled_owner_can_view_status_and_disconnect_but_cannot_connect_or_sync(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client = self._client(temp_dir)
+            headers = self._create_profile(client, slug="owner", email="owner@example.test")
+            sessions = client.app.state.session_factory
+            with sessions() as session:
+                owner = UserRepository(session).require_user_by_slug("owner")
+                owner.is_active = False
+                owner.spotify_sync_enabled = True
+                SpotifyCredentialsRepository(session).upsert_credentials(
+                    user_id=owner.id, refresh_token="fixture-token", spotify_user_id="fixture-account",
+                )
+
+            endpoint = "/api/users/owner/spotify"
+            connected = client.get(f"{endpoint}/status", headers=headers)
+            self.assertEqual(connected.status_code, 200)
+            self.assertTrue(connected.json()["connected"])
+            self.assertFalse(connected.json()["spotify_sync_eligible"])
+            self.assertEqual(connected.json()["spotify_user_id"], "fixture-account")
+            with patch.object(spotify_oauth_service, "_oauth") as oauth, patch(
+                "backend.app.services.spotify_tracking.workflow.create_user_spotify_client",
+            ) as spotify:
+                connect = client.post(f"{endpoint}/connect", headers=headers)
+                sync = client.post(f"{endpoint}/sync", headers=headers)
+            self.assertEqual(connect.status_code, 403)
+            self.assertEqual(sync.status_code, 403)
+            self.assertEqual(connect.json(), sync.json())
+            oauth.assert_not_called()
+            spotify.assert_not_called()
+            with sessions() as session:
+                self.assertIsNone(session.scalar(select(SpotifyOAuthState)))
+                self.assertEqual(SpotifyCredentialsRepository(session).users_with_credentials(), [])
+
+            self.assertEqual(client.delete(endpoint, headers=headers).status_code, 204)
+            disconnected = client.get(f"{endpoint}/status", headers=headers)
+            self.assertEqual(disconnected.status_code, 200)
+            self.assertFalse(disconnected.json()["connected"])
+            self.assertFalse(disconnected.json()["spotify_sync_eligible"])
 
     def test_owner_cannot_mutate_albums_outside_profile(self):
         with tempfile.TemporaryDirectory() as temp_dir:

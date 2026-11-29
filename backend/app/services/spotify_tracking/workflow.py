@@ -20,7 +20,7 @@ from backend.app.database.repositories.spotify_tracking_repository import Spotif
 from backend.app.database.transactions import begin_read, begin_write
 from backend.app.persistence_logging import database_error_fields
 from backend.app.services.spotify_access_service import (
-    SPOTIFY_SYNC_UNAVAILABLE_MESSAGE, SpotifySyncAccessUnavailable,
+    is_spotify_sync_eligible, require_spotify_sync_access,
 )
 from backend.app.services.spotify_tracking.models import (
     PreparedTracking, ScheduledTrackingTarget, TrackingConflict, TrackingDisconnected, TrackingFailed,
@@ -115,8 +115,7 @@ def _validate_initial(
         raise TrackingConflict()
     if guard is None:
         raise TrackingProfileNotFound(f"User not found: {target.user_slug}")
-    if not guard.is_active or not guard.spotify_sync_enabled:
-        raise SpotifySyncAccessUnavailable(SPOTIFY_SYNC_UNAVAILABLE_MESSAGE)
+    require_spotify_sync_access(guard)
     if not guard.has_credentials:
         raise TrackingDisconnected("Spotify is not connected for this user.")
     return guard
@@ -131,8 +130,7 @@ def _guard_matches(
         current is not None
         and current.user_id == captured.user_id
         and current.profile_uuid == captured.profile_uuid
-        and current.is_active
-        and current.spotify_sync_enabled
+        and is_spotify_sync_eligible(current)
         and current.has_credentials
         and current.spotify_user_id == captured.spotify_user_id
         and current.generation == captured.generation

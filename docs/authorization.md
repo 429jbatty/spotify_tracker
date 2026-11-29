@@ -15,7 +15,7 @@ and coverage of the 50 registered API routes.
 | Slug | Canonical URL selector for a profile. |
 | Profile ID | Integer key used by database relationships. |
 | Profile UUID | Permanent random identity for one lifetime of a profile. |
-| Spotify eligibility | A separate grant required to connect or sync Spotify. |
+| Spotify eligibility | The profile must be active and have the Spotify sync grant to connect or sync. |
 
 [`AuthorizedProfile`](../backend/app/authorization.py) is immutable. It
 carries the resolved `profile_id`, `profile_uuid`, canonical `user_slug`, and
@@ -80,10 +80,13 @@ service owns the rollback between those steps.
   Review resolves the existing grouping and stages collection, feedback, and
   event changes under one lock. Delete checks the session is terminal.
 - Spotify connect validates current ownership and eligibility under the
-  write lock before storing an owner-bound state. Disconnect keeps the
-  locked 404/403 ownership policy and invalidates pending states. The
-  callback checks current profile UUID, account, state, and eligibility
-  after the token and profile exchanges, then saves credentials under lock.
+  write lock before storing an owner-bound state. Status reports eligibility
+  separately from the credential connection. An owner can disconnect an
+  ineligible profile under the same locked 404/403 ownership policy and
+  invalidate its pending states. The callback checks eligibility before the
+  provider exchange, then checks profile UUID, account, state, and eligibility
+  under the write lock before saving credentials. Connect and callback return
+  403 when the profile is ineligible.
 
 ## Spotify execution
 

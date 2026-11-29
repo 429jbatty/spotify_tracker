@@ -19,7 +19,9 @@ from backend.app.database.repositories.spotify_credentials_repository import (
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_write
 from backend.app.services.auth_service import require_owner_account
-from backend.app.services.spotify_access_service import require_spotify_sync_access
+from backend.app.services.spotify_access_service import (
+    SpotifySyncAccessUnavailable, require_spotify_sync_access,
+)
 
 
 logger = structlog.get_logger(__name__)
@@ -113,11 +115,11 @@ def _validated_oauth_profile(repository, state_hash: str, *, discard_invalid: bo
             repository.discard_oauth_state(oauth_state)
         raise KeyError("Spotify authorization state is invalid or has expired.")
     user = repository.oauth_profile(oauth_state)
-    if user is None or not user.is_active or user.owner_account_id != oauth_state.account_id:
+    if user is None or user.owner_account_id != oauth_state.account_id:
         raise KeyError("Spotify authorization state does not belong to an active profile.")
     try:
         require_spotify_sync_access(user)
-    except PermissionError:
+    except SpotifySyncAccessUnavailable:
         if discard_invalid:
             repository.discard_oauth_state(oauth_state)
         raise

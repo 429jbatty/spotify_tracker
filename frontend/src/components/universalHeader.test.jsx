@@ -49,6 +49,27 @@ describe("UniversalHeader", () => {
     expect(syncSpotifyNow).toHaveBeenCalledWith("listener");
   });
 
+  it("disables sync and keeps disconnect available for an ineligible connection", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <MemoryRouter>
+        <UniversalHeader
+          view="discovery"
+          albums={[]}
+          selectedUser={{ slug: "listener", display_name: "Listener" }}
+          isOwner
+          spotifyStatus={{ connected: true, spotify_sync_eligible: false }}
+        />
+      </MemoryRouter>
+    );
+
+    await user.click(screen.getByRole("button", { name: "Open profile tools" }));
+
+    expect(await screen.findByText("Sync Spotify")).toHaveAttribute("data-disabled");
+    expect(screen.getByText("Disconnect Spotify")).not.toHaveAttribute("data-disabled");
+  });
+
   it("keeps Connect Spotify visible but disabled without sync access", async () => {
     const user = userEvent.setup();
 

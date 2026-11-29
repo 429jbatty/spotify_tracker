@@ -254,7 +254,7 @@ function ProfileToolsMenu({
           <DropdownMenu.Separator className="-mx-1 my-1 h-px bg-border" />
           {spotifyStatus?.connected ? (
             <>
-              <MenuItem onSelect={onSyncSpotify} disabled={isSyncing}>
+              <MenuItem onSelect={onSyncSpotify} disabled={isSyncing || !spotifyStatus.spotify_sync_eligible}>
                 {isSyncing ? "Syncing Spotify…" : "Sync Spotify"}
               </MenuItem>
               <MenuItem onSelect={onDisconnectSpotify}>Disconnect Spotify</MenuItem>

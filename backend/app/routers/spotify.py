@@ -45,15 +45,16 @@ def spotify_status(session: AppSession, profile: OwnedProfile) -> SpotifyStatus:
     """Return the owner's connection and latest sync status for a profile."""
     user = auth_service.require_current_profile(session, profile)
     credentials = SpotifyCredentialsRepository(session).get_for_user(user.id)
+    eligible = spotify_access_service.is_spotify_sync_eligible(user)
     if credentials is None:
         return SpotifyStatus(
             connected=False,
-            spotify_sync_eligible=user.spotify_sync_enabled,
+            spotify_sync_eligible=eligible,
         )
 
     return SpotifyStatus(
         connected=True,
-        spotify_sync_eligible=user.spotify_sync_enabled,
+        spotify_sync_eligible=eligible,
         spotify_user_id=credentials.spotify_user_id,
         connected_at=credentials.connected_at,
         last_successful_sync_at=credentials.last_successful_sync_at,

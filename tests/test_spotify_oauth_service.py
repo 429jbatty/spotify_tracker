@@ -135,9 +135,9 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                 self.assertIsNone(repository.get_for_user(user_id))
                 self.assertIsNotNone(repository.find_oauth_state(state_hash))
 
-    def test_callback_rechecks_ownership_grant_and_state_after_provider_exchange(self):
+    def test_callback_rechecks_ownership_eligibility_and_state_after_provider_exchange(self):
         for change, error in (
-            ("owner", KeyError), ("grant", PermissionError), ("state", KeyError),
+            ("owner", KeyError), ("grant", PermissionError), ("inactive", PermissionError), ("state", KeyError),
         ):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
                 engine = create_schema(f"sqlite:///{Path(directory) / 'tracker.sqlite'}")
@@ -165,6 +165,8 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                                 session.get(User, user_id).owner_account_id = None
                             elif change == "grant":
                                 session.get(User, user_id).spotify_sync_enabled = False
+                            elif change == "inactive":
+                                session.get(User, user_id).is_active = False
                             else:
                                 session.delete(SpotifyCredentialsRepository(session).find_oauth_state(state_hash))
                             session.commit()
