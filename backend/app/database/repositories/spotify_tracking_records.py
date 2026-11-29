@@ -63,11 +63,11 @@ class TrackingSnapshot:
 
 @dataclass(frozen=True)
 class StagedListen:
-    """Report catalog and membership additions for credit projection and sync counts."""
+    """Report credit source changes and membership additions for the checkpoint."""
 
     album_id: int
-    catalog_added: bool
     membership_added: bool
+    credits_changed: bool
 
 
 class TrackingIdentityConflict(Exception):

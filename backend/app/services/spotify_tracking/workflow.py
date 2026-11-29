@@ -156,13 +156,14 @@ def _commit_tracking_result(
 
         membership_count = 0
         deferred = []
-        new_catalog_ids = []
+        credit_album_ids = []
         for intent in prepared.completions:
             completion = intent.completion
             try:
                 staged = repository.stage_completed_listen(
                     guard.user_id, artist=completion.artist, title=completion.title,
                     listened_at=completion.listened_at, metadata=intent.metadata, repeat_hint=intent.repeat_hint,
+                    can_fill_metadata=intent.can_fill_metadata,
                     previous_memberships=snapshot.memberships.values(),
                 )
             except TrackingCatalogAmbiguity:
@@ -170,10 +171,10 @@ def _commit_tracking_result(
                 deferred.append(completion)
                 continue
             membership_count += staged.membership_added
-            if staged.catalog_added:
-                new_catalog_ids.append(staged.album_id)
-        if new_catalog_ids:
-            CreditRepository(session).stage_changed_album_credits(new_catalog_ids)
+            if staged.credits_changed:
+                credit_album_ids.append(staged.album_id)
+        if credit_album_ids:
+            CreditRepository(session).stage_changed_album_credits(credit_album_ids)
 
         spotify_tracking_state.stage_progress(
             session, guard.user_id, cursor=prepared.cursor, partials=prepared.partials,

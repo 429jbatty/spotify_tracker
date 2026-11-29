@@ -1,6 +1,7 @@
 """Read tracking snapshots and append Spotify listens under the SQLite write lock."""
 
 from collections.abc import Collection
+from json import JSONDecodeError
 from typing import Any
 
 from sqlalchemy import select
@@ -10,12 +11,20 @@ from sqlalchemy.orm import Session, load_only
 from backend.app.album_identity import normalized_artist_title_identity, release_group_identity
 from backend.app.database.models import Album, AlbumListen, User, UserSpotifyCredentials
 from backend.app.database.repositories import spotify_tracking_state
-from backend.app.database.repositories.album_catalog import AlbumCatalog, TRACKING_IDENTITY_COLUMNS
+from backend.app.database.repositories.album_catalog import (
+    AlbumCatalog, TRACKING_IDENTITY_COLUMNS, credit_source_signature,
+)
 from backend.app.database.repositories.album_library_entries import ensure_membership, find_membership
 from backend.app.database.repositories.album_records import normalize_album_record
 from backend.app.database.repositories.spotify_tracking_records import (
     StagedListen, TrackingCatalogAmbiguity, TrackingGuard, TrackingIdentityConflict,
     TrackingMembership, TrackingSnapshot,
+)
+
+
+_MUSICBRAINZ_FILL_FIELDS = (
+    "artist_mbid", "release_group_mbid", "release_mbid", "label", "release_year", "release_month", "release_day",
+    "image_url", "remote_image_url", "primary_type", "secondary_types", "genres", "tags", "tracklist",
 )
 
 
@@ -57,7 +66,7 @@ class SpotifyTrackingRepository:
 
     def stage_completed_listen(
         self, user_id: int, *, artist: str, title: str, listened_at: str,
-        metadata: dict[str, Any] | None, repeat_hint: TrackingMembership | None,
+        metadata: dict[str, Any] | None, repeat_hint: TrackingMembership | None, can_fill_metadata: bool,
         previous_memberships: Collection[TrackingMembership],
     ) -> StagedListen:
         """Resolve against current state and append a listen at most once per timestamp."""
@@ -68,12 +77,15 @@ class SpotifyTrackingRepository:
                 repeat_hint.normalized_identity, include_legacy=True,
             )):
                 raise TrackingIdentityConflict
-            catalog_added = membership_added = False
+            membership_added = credits_changed = False
         else:
             album, catalog_added = self._resolve_or_create(
                 catalog, user_id, artist, title, metadata, previous_memberships,
             )
             membership_added = ensure_membership(self.session, user_id, album.id)
+            credits_changed = catalog_added
+            if membership_added and not catalog_added and can_fill_metadata and metadata:
+                credits_changed = self._fill_musicbrainz_metadata(catalog, album, artist, title, metadata)
 
         statement = insert(AlbumListen).values(
             user_id=user_id, album_id=album.id, listened_at=listened_at, source=album.source,
@@ -81,7 +93,34 @@ class SpotifyTrackingRepository:
             index_elements=[AlbumListen.user_id, AlbumListen.album_id, AlbumListen.listened_at]
         )
         self.session.execute(statement)
-        return StagedListen(album.id, catalog_added, membership_added)
+        return StagedListen(album.id, membership_added, credits_changed)
+
+    def _fill_musicbrainz_metadata(
+        self, catalog: AlbumCatalog, album: Album, artist: str, title: str, metadata: dict[str, Any],
+    ) -> bool:
+        identity = normalized_artist_title_identity(album.artist, album.name)
+        if normalized_artist_title_identity(metadata["artist"], metadata["name"]) != identity:
+            return False
+        # Require the Spotify spelling to agree before adopting a release group for a title-only row.
+        if not release_group_identity(album.release_group_mbid) and (
+            normalized_artist_title_identity(artist, title) != identity
+        ):
+            return False
+        for field in ("artist_mbid", "release_group_mbid", "release_mbid"):
+            existing_id = release_group_identity(getattr(album, field))
+            matched_id = release_group_identity(metadata.get(field))
+            if existing_id and matched_id and existing_id != matched_id:
+                return False
+
+        try:
+            previous_credit_source = credit_source_signature(album)
+        except JSONDecodeError:
+            # A listen can still use a verified identity when legacy metadata cannot be safely merged.
+            return False
+        catalog.enrich(album, {field: metadata.get(field) for field in _MUSICBRAINZ_FILL_FIELDS}, only_missing=True)
+        # Later completions in the same transaction must see newly filled release-group IDs.
+        self.session.flush([album])
+        return previous_credit_source != credit_source_signature(album)
 
     def _require_previous_album(self, user_id: int, hint: TrackingMembership) -> Album:
         # A repeat cannot re-create a membership removed or merged during the fetch.

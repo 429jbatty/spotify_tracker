@@ -65,6 +65,11 @@ def prepare_tracking(snapshot: TrackingSnapshot, spotify: SpotifyUserClient) -> 
             metadata_by_title[key] = album_metadata_service.get_album_metadata(artist, title)
         metadata = metadata_by_title.get(key)
         release_group = release_group_identity(metadata.get("release_group_mbid")) if metadata else None
+        can_fill_metadata = bool(
+            release_group and metadata.get("artist") and metadata.get("name")
+            and album_metadata_service.metadata_match_confidence(metadata)
+            >= album_metadata_service.CANONICAL_AUTO_APPLY_CONFIDENCE
+        )
         if release_group:
             completion = replace(completion, musicbrainz_identity={
                 "release_group_mbid": release_group,
@@ -74,7 +79,7 @@ def prepare_tracking(snapshot: TrackingSnapshot, spotify: SpotifyUserClient) -> 
         elif completion.musicbrainz_identity:
             # A lookup miss cannot turn a previously identified album into a name-only match.
             metadata = completion.musicbrainz_identity
-        completions.append(CompletionIntent(completion, metadata, hint))
+        completions.append(CompletionIntent(completion, metadata, hint, can_fill_metadata))
 
     return PreparedTracking(len(tracks), completions, cursor, partials)
 

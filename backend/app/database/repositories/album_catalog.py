@@ -195,8 +195,19 @@ class AlbumCatalog:
         release_group = release_group_identity(record.get("release_group_mbid"))
         return f"{key} [{release_group[:8]}]" if release_group else key
 
-    def enrich(self, album: Album, incoming: dict[str, Any]) -> None:
+    def enrich(self, album: Album, incoming: dict[str, Any], *, only_missing: bool = False) -> None:
         merged = catalog_record(album)
+        if only_missing:
+            # Artwork URLs are a pair. Keep whichever remote artwork is already selected.
+            has_artwork = merged.get("image_url") or merged.get("remote_image_url")
+            incoming = {
+                key: value for key, value in incoming.items()
+                if value not in (None, "", [], {}) and merged.get(key) in (None, "", [], {})
+                and not (has_artwork and key in ("image_url", "remote_image_url"))
+            }
+            if not incoming:
+                return
+            merged = preserve_manual_input_identity(album, merged)
         for key, value in incoming.items():
             if value not in (None, "", [], {}):
                 merged[key] = value

@@ -18,6 +18,7 @@ class CompletionIntent:
     completion: TrackingCompletion
     metadata: dict[str, Any] | None
     repeat_hint: TrackingMembership | None
+    can_fill_metadata: bool
 
 
 @dataclass(frozen=True)

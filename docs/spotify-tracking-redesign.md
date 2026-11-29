@@ -113,7 +113,8 @@ completions for one Spotify album keep their separate listen timestamps.
 Keep individual intents when Spotify album IDs map to one album. Use SQLite
 `ON CONFLICT DO NOTHING` on `(user_id, album_id, listened_at)`. Preserve
 `AlbumListen.source = album.source` and reuse `ensure_membership`. Run
-`CreditRepository.stage_changed_album_credits` for newly created catalog rows.
+`CreditRepository.stage_changed_album_credits` for newly created catalog rows
+and fills that change an existing row’s credit sources.
 
 ## Album identity at the write lock
 
@@ -142,10 +143,17 @@ decoding unrelated metadata.
 | No candidate and the display key is free | Stage a new catalog row using the prepared record. |
 | No candidate and the display key is taken | Use the established `[<release-group prefix>]` suffix if the intent has a known release group and the suffixed key is free. Otherwise defer this completion. |
 
-For a resolved album, ensure membership only for a new-to-profile completion
-and leave all shared fields and existing membership fields intact. Use catalog
-creation only on the new-row path. The tracker never calls catalog enrichment
-on an existing row. Count newly staged memberships that actually commit for
+For a resolved album, ensure membership only for a new-to-profile completion.
+The write lock protects the catalog identity and the current field values. When
+adding a membership to an existing row, Spotify can fill missing fields with a
+fresh, high-confidence MusicBrainz release-group match. The canonical
+artist/title must agree with the shared row. A row without a release group also
+requires agreement with the Spotify artist/title. Conflicting existing MBIDs
+prevent the fill. Keep populated values, the shared key, provenance, existing
+artwork URLs, local artwork, and user feedback. The checkpoint rebuilds changed
+credit facts in the same transaction as the fill and new listen. Repeat hints,
+lookup misses, and saved identity alone skip enrichment. Count newly staged
+memberships that actually commit for
 `net_album_count_change`. Keep `tracks_fetched` as the number of fetched plays
 and `completed_albums` as the number of resolved completion candidates, including
 ones whose exact timestamps already exist. `deferred_completions` counts all
