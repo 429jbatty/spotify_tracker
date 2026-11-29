@@ -131,8 +131,8 @@ class DiagnosticLoggingTests(unittest.TestCase):
         self.assertNotIn('private-slug', repr(events))
 
     def test_spotify_sync_failure_classifies_rate_limit_on_existing_event(self):
-        with patch.object(spotify_tracking_service, '_run_tracking_for_user', side_effect=SpotifyException(429, -1, 'rate limit')), capture_logs() as events:
-            with self.assertRaises(SpotifyException):
+        with patch.object(spotify_tracking_service, 'run_tracking', side_effect=SpotifyException(429, -1, 'rate limit')), capture_logs() as events:
+            with self.assertRaises(spotify_tracking_service.TrackingFailed):
                 spotify_tracking_service.run_tracking_for_user('fixture', open_session=nullcontext)
         self.assertEqual(len(events), 1)
         self.assertEqual((events[0]['event'], events[0]['failure_category'], events[0]['status_code']), ('spotify_sync_failed', 'rate_limited', 429))

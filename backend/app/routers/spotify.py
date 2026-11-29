@@ -16,6 +16,7 @@ from backend.app.services import (
     spotify_access_service,
     spotify_oauth_service,
 )
+from backend.app.services.spotify_tracking.models import TrackingConflict
 from backend.app.services.spotify_tracking_service import run_tracking_for_user
 
 router = APIRouter(tags=["spotify"])
@@ -28,6 +29,16 @@ def connect_spotify(
     user_slug: str,
     authorization: str | None = Header(default=None),
 ) -> SpotifyConnectResponse:
+    """Start Spotify authorization for an eligible profile owned by the caller.
+
+    Args:
+        session: Request-scoped database session for authorization and OAuth state.
+        user_slug: Profile to connect.
+        authorization: Bearer token identifying the profile owner.
+
+    Returns:
+        A response containing the Spotify authorization URL.
+    """
     try:
         user = auth_service.require_profile_owner(
             session,
@@ -55,6 +66,16 @@ def spotify_status(
     user_slug: str,
     authorization: str | None = Header(default=None),
 ) -> SpotifyStatus:
+    """Return the owner's connection and latest sync status for a profile.
+
+    Args:
+        session: Request-scoped database session.
+        user_slug: Profile whose Spotify status is requested.
+        authorization: Bearer token identifying the profile owner.
+
+    Returns:
+        Connection, eligibility, and sync status for the profile.
+    """
     try:
         user = auth_service.require_profile_owner(
             session,
@@ -81,13 +102,27 @@ def spotify_status(
     )
 
 
-@router.post("/users/{user_slug}/spotify/sync", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/users/{user_slug}/spotify/sync", status_code=status.HTTP_200_OK)
 def sync_spotify_now(
     session: AppSession,
     session_factory: AppSessions,
     user_slug: str,
     authorization: str | None = Header(default=None),
 ) -> dict[str, int]:
+    """Run a profile sync and return its counts after the checkpoint commits.
+
+    Authorization uses the request session. Tracking uses fresh sessions from
+    the application factory for its snapshot and guarded checkpoint.
+
+    Args:
+        session: Request-scoped session used to authorize the profile owner.
+        session_factory: Application factory for tracking's database sessions.
+        user_slug: Profile to sync.
+        authorization: Bearer token identifying the profile owner.
+
+    Returns:
+        Counts of fetched tracks, completed albums, and the net album change.
+    """
     try:
         user = auth_service.require_profile_owner(
             session,
@@ -95,8 +130,17 @@ def sync_spotify_now(
             authorization=authorization,
         )
         spotify_access_service.require_spotify_sync_access(user)
-        session.close()  # Release authorization before tracking opens its own session.
-        return run_tracking_for_user(user_slug, open_session=session_factory)
+        # Pass the authorized identities so tracking can recheck ownership at commit.
+        profile_id, actor_account_id = user.id, user.owner_account_id
+        # Release the authorization session. Tracking uses this app's factory
+        # for separate snapshot and checkpoint transactions.
+        session.close()
+        return run_tracking_for_user(
+            user_slug, open_session=session_factory,
+            profile_id=profile_id, actor_account_id=actor_account_id,
+        )
+    except TrackingConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except LookupError as exc:
@@ -111,16 +155,31 @@ def disconnect_spotify(
     user_slug: str,
     authorization: str | None = Header(default=None),
 ) -> None:
-    user = auth_service.require_profile_owner(
-        session,
-        user_slug=user_slug,
-        authorization=authorization,
-    )
-    SpotifyCredentialsRepository(session).delete_for_user(user.id)
+    """Disconnect Spotify and invalidate pending connection attempts.
+
+    Args:
+        session: Request-scoped database session.
+        user_slug: Profile to disconnect.
+        authorization: Bearer token identifying the profile owner.
+    """
+    try:
+        spotify_oauth_service.disconnect_profile(session, user_slug=user_slug, authorization=authorization)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 @router.get("/spotify/callback")
 def spotify_callback(session: AppSession, code: str | None = None, state: str | None = None) -> RedirectResponse:
+    """Complete Spotify authorization and redirect to the frontend profile.
+
+    Args:
+        session: Request-scoped session for validating state and saving credentials.
+        code: Authorization code returned by Spotify.
+        state: OAuth state used to identify and validate the connection request.
+
+    Returns:
+        A redirect response to the frontend after a successful connection.
+    """
     if not code or not state:
         logger.warning("spotify_connection_failed", reason="invalid_request")
         raise HTTPException(

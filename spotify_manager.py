@@ -1,3 +1,6 @@
+from datetime import timezone
+
+from dateutil.parser import isoparse
 from spotipy.oauth2 import SpotifyOAuth
 from spotipy import Spotify
 import structlog
@@ -36,28 +39,22 @@ class SpotifyAPI:
         )
 
     def fetch_recent_tracks(self, after_timestamp=None):
-        """
-        Pull recently played tracks.
-        Filters by last_checked timestamp if provided.
-        """
+        """Read one recent-play page and exclude plays at or before the saved cursor."""
         results = self.sp.current_user_recently_played(limit=50)
 
+        cutoff = isoparse(after_timestamp) if after_timestamp else None
+        if cutoff is not None and cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=timezone.utc)
         items = results["items"]
-        # A full page entirely newer than the watermark may have older, unseen
-        # plays beyond this single page; it does not prove any plays were lost.
-        if len(items) >= 50 and (
-            not after_timestamp
-            or all(item["played_at"] > after_timestamp for item in items)
-        ):
+        recent = [item for item in items if cutoff is None or isoparse(item["played_at"]) > cutoff]
+        # A full page newer than the cursor may leave older plays outside the result.
+        if len(items) >= 50 and len(recent) == len(items):
             structlog.get_logger(__name__).warning(
                 "spotify_recent_plays_page_full", raw_play_count=len(items), page_limit=50
             )
         tracks = []
-        for item in items:
+        for item in recent:
             played_at = item["played_at"]
-
-            if after_timestamp and played_at <= after_timestamp:
-                continue
 
             track = item["track"]
             album = track["album"]

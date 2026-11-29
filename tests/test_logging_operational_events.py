@@ -29,6 +29,21 @@ class OperationalEventsTests(unittest.TestCase):
             self.assertEqual(api.fetch_recent_tracks("2021-01-01T00:00:00Z"), [])
         self.assertEqual(events, [])
 
+    def test_spotify_compares_legacy_cursor_offsets_and_fractional_seconds_by_instant(self):
+        api = object.__new__(SpotifyAPI)
+        api.sp = Mock()
+        track = {"id": "track", "name": "track", "album": {
+            "id": "album", "name": "album", "artists": [{"name": "artist"}],
+        }}
+        api.sp.current_user_recently_played.return_value = {"items": [
+            {"played_at": timestamp, "track": track}
+            for timestamp in ("2020-01-01T00:00:00.000Z", "2020-01-01T00:00:00.010Z")
+        ]}
+        self.assertEqual(
+            [play["played_at"] for play in api.fetch_recent_tracks("2020-01-01T01:00:00+01:00")],
+            ["2020-01-01T00:00:00.010Z"],
+        )
+
     def test_catalog_unavailable_emits_fallback_with_distinct_units(self):
         session = Mock()
         rows = [

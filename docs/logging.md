@@ -47,7 +47,7 @@ personal details where practical, and avoid unbounded lists or whole objects.
 For example:
 
 ```json
-{"timestamp":"2026-01-01T12:00:00Z","level":"info","event":"spotify_sync_completed","user_id":42,"sync_run_id":"example-run","tracks_fetched":12,"albums_completed":1,"duration_ms":842}
+{"timestamp":"2026-01-01T12:00:00Z","level":"info","event":"spotify_sync_completed","user_id":42,"sync_run_id":"example-run","tracks_fetched":12,"completed_albums":1,"duration_ms":842}
 ```
 
 Log meaningful starts, outcomes, failures, and summaries—not every row or
@@ -77,9 +77,12 @@ included in `storing_streaming_events`, and `matching_cached_albums` includes
 grouping and matching. A full 50-item Spotify page whose oldest play is newer than the watermark
 indicates possible—not confirmed—truncation; the initial sync has no watermark.
 `source_rows_reported` reflects the import summary and, for Last.fm, can be
-the source-reported available count rather than the number fetched. Sync failure context includes the phase and whether the
-album-state save completed; it does not claim a failed save could not partially
-commit. Treat historical logs emitted before these changes accordingly.
+the source-reported available count rather than the number fetched. Live
+Spotify sync outcomes include `sync_phase` and `checkpoint_committed`. The
+checkpoint commits listens, progress, and success status in one transaction.
+Unexpected failures include the error type and sanitized diagnostics. Expected
+conflicts are recorded with `failure_category=conflict`. A failed attempt to
+save error status emits `spotify_sync_error_status_write_failed`.
 
 ## Bind context to a unit of work
 

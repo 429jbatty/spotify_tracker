@@ -222,6 +222,43 @@ sqlite3 "$db" ".restore '$backup'"
 sqlite3 "$db" 'PRAGMA integrity_check; PRAGMA foreign_key_check;'
 ```
 
+### One-time Spotify tracking cutover
+
+Quiesce the old tracking writer before deploying the append-only checkpoint
+workflow. The deployment script changes the checkout and optimizes local
+artwork before it restarts the API.
+
+1. Schedule an idle maintenance window. Stop `spotify-tracker-worker.timer`
+   and suspend standalone tracking, imports, maintenance, and direct SQLite writers.
+   Gate all proxy traffic to the API, including OAuth callbacks and import
+   submitters, and stop direct API requests. Keep localhost health checks available.
+2. Check the API journal and `systemctl status spotify-tracker-worker.service`
+   for active work. A legacy sync may finish only when it has exclusive access
+   to writes. Verify admitted API writes and import workers have finished before
+   letting a legacy sync drain. Check each import's terminal worker log
+   (`import_finished` or `import_failed`), since the status row can become
+   terminal before the worker's artwork writes finish. If a legacy sync is
+   already overlapping other work, do not proceed with a normal drain. Stop
+   the overlapping processes and verify the database and affected histories
+   against the latest known-good backup before proceeding. Verify no writers
+   remain, then stop `spotify-tracker-api.service` before changing the checkout.
+3. Back up the configured SQLite file with SQLite's `.backup` command to a
+   path outside the checkout. Substitute that path in the
+   [SQLite backup procedure](data-layer.md#artwork-backfill) and verify the copy
+   with `PRAGMA integrity_check`.
+4. Run the normal deploy with the timer stopped. Verify the checkout revision
+   and that the API serves the local health check successfully. Remove the
+   proxy gate and run `sudo systemctl start spotify-tracker-worker.timer`.
+
+Repeat the quiescence steps and take a separate backup before a code rollback
+or database restore. Restore the on-disk SQLite database while all writers are
+stopped. A rollback restores the full-snapshot writer. Keep its timer and
+manual sync disabled until the compatible upgrade, or run it exclusively while
+all other writers are stopped. Before upgrading again after old binaries have written, delete the
+affected profiles' `spotify_tracking_generation` and `spotify_tracking_account`
+rows from `user_app_state` while all writers are stopped. The first successful
+upgraded sync will then re-establish progress from the current connection.
+
 ## Checks
 
 ```bash

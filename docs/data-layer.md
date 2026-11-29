@@ -18,7 +18,11 @@ deployment, set `DATA_DIR` outside the repo and back it up.
 - `user_albums`: per-user album membership, tags, rating, and notes.
 - `album_listens`: per-user completed album listen timestamps.
 - `albums_in_progress`: per-user partial Spotify listening sessions.
-- `user_app_state`: per-user state values such as `last_checked`.
+- `user_app_state`: per-user state, including the `last_checked` tracking cursor,
+  the opaque `spotify_tracking_generation`, and the `spotify_tracking_account`
+  that owns the cursor and partials. A NULL account value identifies a connection
+  with an unknown provider ID. A missing account row means older progress has
+  no recorded attribution.
 - `user_spotify_credentials`: per-user Spotify refresh tokens and sync status.
 
 ## Ownership
@@ -36,8 +40,13 @@ deployment, set `DATA_DIR` outside the repo and back it up.
   facts in the same transaction.
 - `AlbumStateRepository(session, user)` loads or replaces a profile's complete
   snapshot, including its tracking cursor and in-progress albums. Snapshot
-  reads retrieve memberships and ordered listens in two queries. Import
-  matching reads its own catalog projection without loading listens or feedback.
+  reads retrieve memberships and ordered listens in two queries. Replacement is
+  available for restores and fixtures and rotates the tracking generation.
+  Import matching reads its own catalog projection without loading listens or
+  feedback.
+- `SpotifyTrackingRepository(session)` reads detached tracking projections and
+  stages append-only listens, new catalog rows and memberships, and checkpoint
+  updates in the workflow's transaction.
 - User lookup/creation belongs in `backend/app/database/repositories/user_repository.py`.
 - Spotify credential persistence belongs in
   `backend/app/database/repositories/spotify_credentials_repository.py`.
@@ -98,13 +107,24 @@ their single connection to one session at a time so each transaction is isolated
 Standalone commands may run before the API starts. In
 `backend/app/job_database.py`, `job_session_factory()` initializes the configured
 database once and disposes its engine when the command ends. The Spotify batch
-uses it for profile discovery, a fresh session per profile, and a separate
-session to record an individual sync failure. Single-session commands can use
-`job_session()`.
+uses it for profile discovery and each phase of every profile sync.
+Single-session commands can use `job_session()`.
 
-The Spotify sync HTTP handler opens a short session to authorize the owner and
-passes the same application factory to tracking. Album state and sync status
-are committed separately.
+The Spotify sync HTTP handler authorizes the owner and passes the application
+factory and authorized profile/account IDs to the tracking workflow. Tracking
+closes the read transaction before provider work. A fresh immediate write
+transaction checks the current profile and connection, then commits new listens,
+the cursor, partials, origin, generation, and success status together. Error
+status uses a guarded write after a failed run.
+
+A credential replacement retains progress only when the incoming known Spotify
+ID matches the recorded origin. Disconnect keeps progress and origin and removes
+credential status. Disconnect and credential replacement invalidate outstanding
+OAuth states in the same transaction. For an already-connected profile with no
+origin row, the first successful upgraded sync keeps a valid legacy cursor and
+drops unattributed partials. With no usable cursor, it records the latest play
+from the first fetch (or the fetch start if empty) without deriving listens.
+The generation and origin use the existing app-state table.
 
 ## Repository Rules
 

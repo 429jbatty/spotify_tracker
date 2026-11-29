@@ -1,12 +1,19 @@
-from sqlalchemy import select
+"""Persist Spotify credentials and invalidate stale tracking and OAuth work."""
+
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from backend.app.database.models import SpotifyOAuthState, User, UserSpotifyCredentials
+from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
 
 
 class SpotifyCredentialsRepository:
     def __init__(self, session: Session):
         self.session = session
+        self._tracking = SpotifyTrackingRepository(session)
+
+    def begin_write(self) -> None:
+        self._tracking.begin_write()
 
     def get_for_user(self, user_id: int) -> UserSpotifyCredentials | None:
         return self.session.get(UserSpotifyCredentials, user_id)
@@ -48,11 +55,12 @@ class SpotifyCredentialsRepository:
         self, *, state: SpotifyOAuthState, refresh_token: str, spotify_user_id: str | None,
         scope: str | None, connected_at: str,
     ) -> None:
+        """Commit credentials and clear pending states after a locked callback recheck."""
+        self.begin_write()
         self._update_credentials(
             user_id=state.user_id, refresh_token=refresh_token, spotify_user_id=spotify_user_id,
             scope=scope, connected_at=connected_at,
         )
-        self.session.delete(state)
         self.session.commit()
 
     def upsert_credentials(
@@ -64,6 +72,7 @@ class SpotifyCredentialsRepository:
         scope: str | None = None,
         connected_at: str | None = None,
     ) -> UserSpotifyCredentials:
+        self.begin_write()
         credentials = self._update_credentials(
             user_id=user_id, refresh_token=refresh_token, spotify_user_id=spotify_user_id,
             scope=scope, connected_at=connected_at,
@@ -80,13 +89,25 @@ class SpotifyCredentialsRepository:
         scope: str | None = None,
         connected_at: str | None = None,
     ) -> UserSpotifyCredentials:
-        credentials = self.get_for_user(user_id)
+        """Stage a connection change together with any progress reset it requires."""
+        spotify_user_id = spotify_user_id or None
+        account = self._tracking.read_checkpoint_account(user_id)
+        credentials = self.session.get(UserSpotifyCredentials, user_id, populate_existing=True)
         if credentials is None:
             credentials = UserSpotifyCredentials(
                 user_id=user_id,
                 refresh_token=refresh_token,
             )
             self.session.add(credentials)
+
+        # Only a known match can reuse the old account's cursor and partials.
+        # Completed listens belong to the profile and survive the transition.
+        if not account.is_recorded or spotify_user_id is None or account.spotify_user_id != spotify_user_id:
+            self._tracking.stage_progress(user_id, cursor=None, partials={})
+            self._tracking.stage_checkpoint_account(user_id, spotify_user_id)
+            credentials.last_successful_sync_at = None
+        self._tracking.stage_generation(user_id)
+        self._discard_pending_states(user_id)
 
         credentials.refresh_token = refresh_token
         credentials.spotify_user_id = spotify_user_id
@@ -96,22 +117,14 @@ class SpotifyCredentialsRepository:
         return credentials
 
     def delete_for_user(self, user_id: int) -> None:
-        credentials = self.get_for_user(user_id)
+        """Retain listening progress and cancel pending callbacks even without credentials."""
+        self.begin_write()
+        credentials = self.session.get(UserSpotifyCredentials, user_id, populate_existing=True)
         if credentials is not None:
             self.session.delete(credentials)
-            self.session.commit()
-
-    def record_sync_success(self, *, user_id: int, synced_at: str) -> None:
-        credentials = self.get_for_user(user_id)
-        if credentials is None:
-            return
-        credentials.last_successful_sync_at = synced_at
-        credentials.last_sync_error = None
+            self._tracking.stage_generation(user_id)
+        self._discard_pending_states(user_id)
         self.session.commit()
 
-    def record_sync_error(self, *, user_id: int, error: str) -> None:
-        credentials = self.get_for_user(user_id)
-        if credentials is None:
-            return
-        credentials.last_sync_error = error
-        self.session.commit()
+    def _discard_pending_states(self, user_id: int) -> None:
+        self.session.execute(delete(SpotifyOAuthState).where(SpotifyOAuthState.user_id == user_id))

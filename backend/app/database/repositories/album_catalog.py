@@ -1,9 +1,10 @@
 """Shared album identity, metadata, artwork and physical album cleanup."""
 
+from collections import defaultdict
 from typing import Any
 
-from sqlalchemy import delete, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.orm import Session, aliased, load_only
 
 from backend.app.album_identity import normalized_artist_title_identity, release_group_identity
 from backend.app.database.models import Album, AlbumCreditFact, AlbumListen, UserAlbum
@@ -16,11 +17,15 @@ from backend.app.database.repositories.album_records import (
     stored_metadata,
 )
 
+from backend.app.database.repositories.spotify_tracking_records import TrackingMembership
+
 
 _ARTWORK_COLUMNS = (
     Album.id, Album.album_key, Album.artist, Album.name, Album.release_group_mbid,
     Album.release_mbid, Album.image_url, Album.remote_image_url, Album.local_image_path,
 )
+
+TRACKING_IDENTITY_COLUMNS = (Album.id, Album.artist, Album.name, Album.release_group_mbid, Album.source)
 
 
 class AlbumCatalog:
@@ -37,7 +42,7 @@ class AlbumCatalog:
         return album
 
     def require_by_key(self, key: str, *, refresh: bool = False) -> Album:
-        album = self._find_by_key(key, refresh=refresh)
+        album = self.find_by_key(key, refresh=refresh)
         if album is None:
             raise KeyError(f"Album key not found: {key}")
         return album
@@ -49,7 +54,7 @@ class AlbumCatalog:
             return self.require_by_key(key)
 
         if artist and title:
-            album = self._find_by_key(album_display_key(artist, title))
+            album = self.find_by_key(album_display_key(artist, title))
             if album is not None:
                 return album
 
@@ -66,28 +71,33 @@ class AlbumCatalog:
             raise KeyError("No matching album found.")
         raise ValueError("Multiple matching albums found. Provide both artist and album exactly.")
 
-    def _find_by_key(self, key: str, *, refresh: bool = False) -> Album | None:
+    def find_by_key(self, key: str, *, refresh: bool = False) -> Album | None:
         query = select(Album).where(Album.album_key == key)
         return self.session.scalars(query.execution_options(populate_existing=refresh)).first()
 
-    def resolve_identity(self, record: dict[str, Any]) -> Album | None:
-        """Resolve a derived record while respecting conflicting release groups."""
+    def id_for_key(self, key: str) -> int | None:
+        return self.session.scalar(select(Album.id).where(Album.album_key == key))
+
+    def resolve_identity(self, record: dict[str, Any], *, match_ungrouped: bool = True) -> Album | None:
+        """Resolve a derived record, preferring its release group over a title match.
+
+        With a known release group, strict restore matching can stop after an
+        exact lookup misses. Live tracking inspects all compatible candidates.
+        """
         release_group = release_group_identity(record.get("release_group_mbid"))
         pending = [album for album in self.session.new if isinstance(album, Album)]
         if release_group:
             for album in pending:
                 if release_group_identity(album.release_group_mbid) == release_group:
                     return album
-            album = self.session.scalars(
-                select(Album).where(func.lower(Album.release_group_mbid) == release_group)
-            ).first()
-            if album is not None:
-                return album
+            matches = self.release_group_candidates(release_group)
+            if matches:
+                return matches[0]
+            if not match_ungrouped:
+                return None
 
         identity = _normalized_identity(record)
-        candidates = list(self.session.scalars(
-            select(Album).where(Album.normalized_identity == identity)
-        ))
+        candidates = self.normalized_candidates(identity)
         candidates.extend(album for album in pending if album.normalized_identity == identity)
         for album in candidates:
             candidate_release_group = release_group_identity(album.release_group_mbid)
@@ -95,15 +105,79 @@ class AlbumCatalog:
                 return album
         return None
 
+    def release_group_candidates(self, release_group: str, *, identity_only: bool = False) -> list[Album]:
+        # Match padded legacy IDs and let tracking avoid decoding unrelated JSON.
+        stored_group = func.lower(func.trim(Album.release_group_mbid, " \t\r\n\v\f"))
+        query = select(Album).where(stored_group == release_group)
+        if identity_only:
+            query = query.options(load_only(*TRACKING_IDENTITY_COLUMNS))
+        return list(self.session.scalars(query))
+
+    def normalized_candidates(self, identity: str, *, include_legacy: bool = False) -> list[Album]:
+        """Find name matches and optionally derive identities for older rows."""
+        predicate = Album.normalized_identity == identity
+        if include_legacy:
+            legacy_ids = self._legacy_album_ids_by_identity().get(identity)
+            if legacy_ids:
+                predicate |= Album.id.in_(legacy_ids)
+        query = select(Album).where(predicate)
+        if include_legacy:
+            query = query.options(load_only(*TRACKING_IDENTITY_COLUMNS))
+        return list(self.session.scalars(query))
+
+    def tracking_memberships(self, user_id: int) -> dict[str, TrackingMembership]:
+        """Capture every membership for rechecks and mark safe enrichment shortcuts."""
+        competing_album = aliased(Album)
+        has_competitor = select(competing_album.id).where(
+            competing_album.id != Album.id,
+            competing_album.normalized_identity == Album.normalized_identity,
+            competing_album.normalized_identity != "",
+        ).exists()
+        records = self.session.execute(
+            select(
+                Album.id, Album.album_key, Album.artist, Album.name, Album.normalized_identity,
+                Album.release_group_mbid, has_competitor,
+            ).join(UserAlbum).where(UserAlbum.user_id == user_id)
+        ).all()
+        legacy_ids = self._legacy_album_ids_by_identity()
+        memberships = {}
+        for album_id, key, artist, title, stored_identity, release_group, competing in records:
+            identity = normalized_artist_title_identity(artist, title)
+            ambiguous = competing or bool(legacy_ids.get(identity, set()) - {album_id})
+            if not ambiguous and not stored_identity and self.session.scalar(
+                select(competing_album.id).where(competing_album.normalized_identity == identity).limit(1)
+            ) is not None:
+                ambiguous = True
+            memberships[key] = TrackingMembership(
+                album_id, identity, release_group_identity(release_group),
+                can_skip_enrichment=not ambiguous and (not stored_identity or stored_identity == identity),
+            )
+        return memberships
+
+    def _legacy_album_ids_by_identity(self) -> dict[str, set[int]]:
+        rows = self.session.execute(
+            select(Album.id, Album.artist, Album.name)
+            .where(or_(Album.normalized_identity.is_(None), Album.normalized_identity == ""))
+        )
+        by_identity = defaultdict(set)
+        for album_id, artist, title in rows:
+            by_identity[normalized_artist_title_identity(artist, title)].add(album_id)
+        return by_identity
+
+    def stage_create(self, record: dict[str, Any], *, key: str) -> Album:
+        """Stage a new row at an already selected display key and obtain its ID."""
+        album = Album()
+        self.session.add(album)
+        self._apply_checked_record(album, record, key)
+        self.session.flush()
+        return album
+
     def enrich_or_create(
         self, record: dict[str, Any], resolved_album: Album | None, *, key: str,
     ) -> Album:
         """Stage enrichment or insert an album and obtain its ID."""
         if resolved_album is None:
-            key = self._new_key(record, key)
-            album = Album()
-            self.session.add(album)
-            self._apply_checked_record(album, record, key)
+            return self.stage_create(record, key=self._new_key(record, key))
         else:
             album = resolved_album
             if album.id is None:
@@ -116,7 +190,7 @@ class AlbumCatalog:
         return album
 
     def _new_key(self, record: dict[str, Any], key: str) -> str:
-        if self._find_by_key(key) is None:
+        if self.find_by_key(key) is None:
             return key
         release_group = release_group_identity(record.get("release_group_mbid"))
         return f"{key} [{release_group[:8]}]" if release_group else key
@@ -134,15 +208,16 @@ class AlbumCatalog:
         if incoming.get("image_url"):
             merged["image_url"] = incoming["image_url"]
             merged["remote_image_url"] = incoming.get("remote_image_url") or incoming["image_url"]
-        self.replace_record(album, merged)
+        _, normalized = normalize_album_record(merged)
+        self._apply_checked_record(album, normalized, album.album_key)
 
     def replace_record(self, album: Album, record: dict[str, Any]) -> None:
         key, normalized = normalize_album_record(record)
         self._apply_checked_record(album, normalized, key)
 
     def _apply_checked_record(self, album: Album, record: dict[str, Any], key: str) -> None:
-        existing = self._find_by_key(key)
-        if existing is not None and existing.id != album.id:
+        existing_id = self.id_for_key(key)
+        if existing_id is not None and existing_id != album.id:
             raise ValueError(f"Album key already exists: {key}")
         apply_catalog_fields(album, record, key)
 

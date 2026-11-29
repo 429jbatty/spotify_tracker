@@ -54,10 +54,10 @@ class StructuredLoggingTests(unittest.TestCase):
             from backend.app.logging_config import configure_logging
             from backend.app.services.spotify_tracking_service import run_tracking_for_user
             configure_logging()
-            def fail(_slug, _session):
+            def fail(_slug, _session, _spotify_client, **_):
                 bind_contextvars(user_id=42)
                 raise RuntimeError('offline')
-            with patch('backend.app.services.spotify_tracking_service._run_tracking_for_user', side_effect=fail):
+            with patch('backend.app.services.spotify_tracking_service.run_tracking', side_effect=fail):
                 try: run_tracking_for_user('test')
                 except RuntimeError: pass
             logging.getLogger('test').info('outside_sync')

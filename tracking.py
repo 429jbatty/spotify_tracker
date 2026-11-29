@@ -1,14 +1,15 @@
-from spotify_manager import SpotifyAPI
-import album_metadata_service as meta
+"""Turn Spotify tracks into album progress and completion candidates."""
+
 import logging
+from datetime import datetime, timedelta, timezone
+
 from dateutil import parser
 
-logger = logging.getLogger(__name__)
-
-from datetime import datetime, timezone, timedelta
+from spotify_manager import SpotifyAPI
 
 
 def cleanup_stale_albums(state, max_age_hours=48):
+    """Expire partials by when their last track played."""
     cutoff = datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
     logging.info(f"Cleaning up albums not listened to since {cutoff.isoformat()}")
 
@@ -32,9 +33,7 @@ def cleanup_stale_albums(state, max_age_hours=48):
 
 
 def update_album_progress(state, sp: SpotifyAPI, tracks):
-    """
-    Updates albums_in_progress with newly played tracks.
-    """
+    """Apply plays in time order and count distinct tracks toward completion."""
 
     for t in sorted(tracks, key=lambda track: parser.isoparse(track["played_at"])):
         album_id = t["album_id"]
@@ -43,7 +42,7 @@ def update_album_progress(state, sp: SpotifyAPI, tracks):
             del state["albums_in_progress"][album_id]
 
         if album_id not in state["albums_in_progress"]:
-            # Fetch album metadata once
+            # A new partial needs the album type and track count from Spotify.
             album_meta = sp.fetch_album_metadata(album_id)
             if album_meta["album_type"] != "album":
                 continue
@@ -69,6 +68,7 @@ def update_album_progress(state, sp: SpotifyAPI, tracks):
 
 
 def check_album_completion(state, threshold: float):
+    """Find unlogged albums whose distinct tracks meet the completion ratio."""
 
     if (threshold > 1) or (threshold < 0.01):
         raise ValueError("threshold must be between 0 and 1")
@@ -90,57 +90,3 @@ def check_album_completion(state, threshold: float):
         completed.append(album_id)
 
     return completed
-
-
-def log_completed_album(state, album_id):
-
-    # get album data
-    album_logged_data = state["albums_in_progress"][album_id]
-    artist = album_logged_data["artist"]
-    album_name = album_logged_data["album_name"]
-    key = f"{artist} - {album_name}"
-    listen_datetime = album_logged_data["last_played"]
-
-    if key not in state["completed_albums"]:
-        album_metadata = meta.get_album_metadata(artist, album_name)
-        album_metadata["listen_history"] = [listen_datetime]
-        album_metadata["entry_source"] = "spotify_sync"
-        logging.info(f"New album logged: {artist} - {album_name}")
-        entry = {key: album_metadata}
-
-    else:
-        state["completed_albums"][key].setdefault("listen_history", []).append(
-            listen_datetime
-        )
-        logging.info(f"Subsequent listen logged: {artist} - {album_name}")
-        entry = {key: state["completed_albums"][key]}
-
-    return entry
-
-
-def get_most_recently_listened(state: dict, num=10) -> list[str]:
-    albums = state.get("completed_albums", {})
-
-    def parse_utc(ts):
-        dt = parser.isoparse(ts)
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-
-    album_to_most_recent_listen = {}
-    for key, album_data in albums.items():
-        try:
-            history = album_data.get("listen_history", [])
-            if history:
-                most_recent_listen = max(parse_utc(dt) for dt in history)
-                album_to_most_recent_listen[key] = most_recent_listen
-        except Exception as e:
-            logging.warning(f"Error parsing listen history for {key}: {e}")
-            continue
-
-    # get most recent num albums
-    sorted_albums = sorted(
-        album_to_most_recent_listen.items(),
-        key=lambda x: x[1],
-        reverse=True,
-    )[:num]
-
-    return [key for key, _ in sorted_albums]

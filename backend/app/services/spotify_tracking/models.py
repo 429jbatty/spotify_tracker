@@ -1,0 +1,49 @@
+"""Values and expected errors for a live Spotify tracking run."""
+
+from dataclasses import dataclass
+from typing import Any
+
+from backend.app.database.repositories.spotify_tracking_records import TrackingMembership
+
+
+@dataclass(frozen=True)
+class CompletionIntent:
+    """One completed Spotify album with the evidence needed to resolve it."""
+
+    artist: str
+    title: str
+    listened_at: str
+    metadata: dict[str, Any] | None
+    repeat_hint: TrackingMembership | None
+
+
+@dataclass(frozen=True)
+class PreparedTracking:
+    """Proposed cursor, remaining partials, and listens from the provider phase."""
+
+    tracks_fetched: int
+    completions: list[CompletionIntent]
+    cursor: str | None
+    partials: dict[str, Any]
+
+
+class TrackingConflict(Exception):
+    """The checkpoint was rejected because state was stale or identity was uncertain."""
+
+    def __init__(self):
+        super().__init__("Spotify sync state changed. Please try again.")
+
+
+class TrackingProfileNotFound(KeyError):
+    """The requested profile does not exist."""
+
+
+class TrackingDisconnected(LookupError):
+    """The profile does not have usable Spotify credentials."""
+
+
+class TrackingFailed(RuntimeError):
+    """An unexpected tracking failure with an application-controlled message."""
+
+    def __init__(self):
+        super().__init__("Spotify sync failed. Please try again.")

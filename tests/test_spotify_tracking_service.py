@@ -13,6 +13,8 @@ from backend.app.database.repositories.spotify_credentials_repository import (
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services import spotify_tracking_service
+from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
+from backend.app.services.spotify_tracking.models import TrackingFailed
 
 
 class FakeSpotifyAPI:
@@ -66,14 +68,14 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
             ):
                 results = spotify_tracking_service.run_tracking_for_all_users()
 
-            self.assertEqual(results["first"], {"error": "offline"})
+            self.assertEqual(results["first"], {"error": str(TrackingFailed())})
             self.assertEqual(results["second"]["tracks_fetched"], 0)
             with sessions() as session:
                 users = UserRepository(session)
                 credentials = SpotifyCredentialsRepository(session)
                 first = credentials.get_for_user(users.require_user_by_slug("first").id)
                 second = credentials.get_for_user(users.require_user_by_slug("second").id)
-                self.assertEqual(first.last_sync_error, "offline")
+                self.assertEqual(first.last_sync_error, str(TrackingFailed()))
                 self.assertIsNone(first.last_successful_sync_at)
                 self.assertIsNone(second.last_sync_error)
                 self.assertIsNotNone(second.last_successful_sync_at)
@@ -95,13 +97,13 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
             contexts = []
             with patch.dict("os.environ", {"DATABASE_URL": database_url}), \
                  patch.object(spotify_tracking_service, "SpotifyAPI", side_effect=RuntimeError("offline")), \
-                 patch.object(spotify_tracking_service.logger, "exception", side_effect=lambda *a, **kw: contexts.append(get_contextvars().copy())):
+                 patch.object(spotify_tracking_service.logger, "error", side_effect=lambda *a, **kw: contexts.append(get_contextvars().copy())):
                 with self.assertRaises(RuntimeError):
                     spotify_tracking_service.run_tracking_for_user("friend")
             self.assertEqual(contexts[0]["sync_phase"], "initialize_spotify_client")
-            self.assertFalse(contexts[0]["album_state_saved"])
+            self.assertFalse(contexts[0]["checkpoint_committed"])
 
-    def test_sync_failure_reports_phase_after_state_is_saved(self):
+    def test_sync_failure_reports_phase_and_rolls_back_state(self):
         from structlog.contextvars import get_contextvars
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -116,16 +118,17 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
             contexts = []
             with patch.dict("os.environ", {"DATABASE_URL": database_url}), \
                  patch.object(spotify_tracking_service, "SpotifyAPI", FakeSpotifyAPI), \
-                 patch("tracking.meta.get_album_metadata", return_value={"artist": "Artist", "name": "Completed Album", "source": "musicbrainz"}), \
-                 patch.object(SpotifyCredentialsRepository, "record_sync_success", side_effect=RuntimeError("failure")), \
-                 patch.object(spotify_tracking_service.logger, "exception", side_effect=lambda *a, **kw: contexts.append(get_contextvars().copy())):
+                 patch("album_metadata_service.get_album_metadata", return_value={"artist": "Artist", "name": "Completed Album", "source": "musicbrainz"}), \
+                 patch.object(SpotifyTrackingRepository, "stage_sync_success", side_effect=RuntimeError("failure")), \
+                 patch.object(spotify_tracking_service.logger, "error", side_effect=lambda *a, **kw: contexts.append(get_contextvars().copy())):
                 with self.assertRaises(RuntimeError):
                     spotify_tracking_service.run_tracking_for_user("friend")
-            self.assertEqual(contexts[0]["sync_phase"], "record_sync_success")
-            self.assertTrue(contexts[0]["album_state_saved"])
+            self.assertEqual(contexts[0]["sync_phase"], "stage_sync_success")
+            self.assertFalse(contexts[0]["checkpoint_committed"])
             with session_factory() as session:
                 state = AlbumStateRepository(session, UserRepository(session).require_user_by_slug("friend")).load()
-                self.assertIn("Artist - Completed Album", state["completed_albums"])
+                self.assertEqual(state["completed_albums"], {})
+                self.assertIsNone(state["last_checked"])
 
     def test_run_tracking_for_user_updates_user_scoped_state(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -151,7 +154,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
             with patch.dict("os.environ", {"DATABASE_URL": database_url}):
                 with patch.object(spotify_tracking_service, "SpotifyAPI", FakeSpotifyAPI):
                     with patch(
-                        "tracking.meta.get_album_metadata",
+                        "album_metadata_service.get_album_metadata",
                         return_value={
                             "artist": "Artist",
                             "name": "Completed Album",

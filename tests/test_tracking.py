@@ -1,5 +1,4 @@
 import unittest
-from unittest.mock import patch
 
 import tracking
 
@@ -69,37 +68,6 @@ class TrackingTests(unittest.TestCase):
 
         self.assertEqual(album["played_tracks"], ["new-track-1"])
         self.assertNotIn("completion_logged", album)
-
-    def test_subsequent_listen_appends_without_refetching_metadata(self):
-        state = {
-            "albums_in_progress": {
-                "album-1": {
-                    "album_name": "Album",
-                    "artist": "Artist",
-                    "total_tracks": 2,
-                    "played_tracks": ["track-1", "track-2"],
-                    "first_played": "2026-04-17T10:00:00.000Z",
-                    "last_played": "2026-04-17T10:05:00.000Z",
-                }
-            },
-            "completed_albums": {
-                "Artist - Album": {
-                    "artist": "Artist",
-                    "name": "Album",
-                    "listen_history": ["2026-04-16T10:05:00.000Z"],
-                    "source": "musicbrainz",
-                }
-            },
-        }
-
-        with patch("tracking.meta.get_album_metadata") as get_album_metadata:
-            entry = tracking.log_completed_album(state, "album-1")
-
-        self.assertEqual(
-            entry["Artist - Album"]["listen_history"],
-            ["2026-04-16T10:05:00.000Z", "2026-04-17T10:05:00.000Z"],
-        )
-        get_album_metadata.assert_not_called()
 
 
 if __name__ == "__main__":

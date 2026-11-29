@@ -1,8 +1,10 @@
 """Normalize album input and format persisted catalog records."""
 
+from collections import defaultdict
 import json
 from typing import Any
 
+from backend.app.album_identity import release_group_identity
 from backend.app.user_tags import normalize_user_tags
 
 
@@ -43,17 +45,32 @@ def normalize_album_record(
     }
 
 
-def normalize_completed_albums(completed_albums: dict[str, Any]) -> dict[str, Any]:
+def normalize_completed_albums(completed_albums: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """Group restore records by display name and known release group.
+
+    An ungrouped record adopts the sole known group for its name. That fallback
+    can merge separate snapshot entries and lose the ungrouped membership.
+    """
+    records = [normalize_album_record(record, key) for key, record in completed_albums.items()]
+    groups = defaultdict(set)
+    for key, record in records:
+        if group := release_group_identity(record.get("release_group_mbid")):
+            groups[key].add(group)
+
     normalized = {}
-    for key, record in completed_albums.items():
-        display_key, record = normalize_album_record(record, key)
-        existing = normalized.get(display_key)
+    for key, record in records:
+        group = release_group_identity(record.get("release_group_mbid"))
+        if group is None and len(groups[key]) == 1:
+            group = next(iter(groups[key]))
+        existing = normalized.get((key, group))
         if existing is not None:
             record["listen_history"] = list(dict.fromkeys([
                 *existing["listen_history"], *record["listen_history"],
             ]))
-        normalized[display_key] = record
-    return normalized
+            if not record.get("release_group_mbid") and existing.get("release_group_mbid"):
+                record["release_group_mbid"] = existing["release_group_mbid"]
+        normalized[key, group] = record
+    return [(key, record) for (key, _group), record in normalized.items()]
 
 
 def normalize_entry_source(value: str | None) -> str:

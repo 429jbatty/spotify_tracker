@@ -13,7 +13,7 @@ from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
 )
 from backend.app.database.repositories.user_repository import UserRepository
-from backend.app.database.models import SpotifyOAuthState
+from backend.app.database.models import SpotifyOAuthState, User
 from backend.app.services import auth_service
 from backend.app.services import spotify_oauth_service
 
@@ -135,6 +135,51 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                 self.assertIsNone(repository.get_for_user(user_id))
                 self.assertIsNotNone(repository.find_oauth_state(state_hash))
 
+    def test_callback_rechecks_ownership_grant_and_state_after_provider_exchange(self):
+        for change, error in (
+            ("owner", KeyError), ("grant", PermissionError), ("state", KeyError),
+        ):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                engine = create_schema(f"sqlite:///{Path(directory) / 'tracker.sqlite'}")
+                self.addCleanup(engine.dispose)
+                sessions = sessionmaker(bind=engine, autoflush=False)
+                state_hash = spotify_oauth_service._state_hash("callback-state")
+                with sessions() as session:
+                    account = auth_service.create_account(
+                        session, email="owner@example.test", password="fixture-password",
+                    )
+                    user = UserRepository(session).create_user(
+                        slug="listener", display_name="Listener", owner_account_id=account.id,
+                    )
+                    user_id = user.id
+                    user.spotify_sync_enabled = True
+                    SpotifyCredentialsRepository(session).create_oauth_state(
+                        user_id=user_id, account_id=account.id, state_hash=state_hash,
+                        created_at=datetime.now(timezone.utc).isoformat(),
+                    )
+
+                class ChangedWhileFetching(FakeSpotify):
+                    def current_user(self):
+                        with sessions() as session:
+                            if change == "owner":
+                                session.get(User, user_id).owner_account_id = None
+                            elif change == "grant":
+                                session.get(User, user_id).spotify_sync_enabled = False
+                            else:
+                                session.delete(SpotifyCredentialsRepository(session).find_oauth_state(state_hash))
+                            session.commit()
+                        return super().current_user()
+
+                with sessions() as session, patch.object(
+                    spotify_oauth_service, "_oauth", return_value=FakeOAuth(),
+                ), patch.object(spotify_oauth_service, "Spotify", ChangedWhileFetching):
+                    with self.assertRaises(error):
+                        spotify_oauth_service.connect_user_from_callback(
+                            session, code="callback-code", state="callback-state",
+                        )
+                with sessions() as session:
+                    self.assertIsNone(SpotifyCredentialsRepository(session).get_for_user(user_id))
+
     def test_callback_rejects_ineligible_profile_without_calling_spotify(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
@@ -180,6 +225,60 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                 self.assertIsNone(
                     SpotifyCredentialsRepository(session).get_for_user(user_id)
                 )
+
+    def test_pending_callback_cannot_undo_disconnect_or_a_completed_connection(self):
+        for operation in ("disconnect with credentials", "disconnect without credentials", "newer callback"):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as directory:
+                engine = create_schema(f"sqlite:///{Path(directory) / 'tracker.sqlite'}")
+                self.addCleanup(engine.dispose)
+                sessions = sessionmaker(bind=engine, autoflush=False)
+                with sessions() as session:
+                    account = auth_service.create_account(session, email="owner@example.test", password="fixture")
+                    authorization = f"Bearer {auth_service.create_session(session, account=account)}"
+                    user = UserRepository(session).create_user(
+                        slug="listener", display_name="Listener", owner_account_id=account.id,
+                    )
+                    user_id = user.id
+                    user.spotify_sync_enabled = True
+                    repository = SpotifyCredentialsRepository(session)
+                    if operation == "disconnect with credentials":
+                        repository.upsert_credentials(user_id=user_id, refresh_token="prior-token")
+                    for state in ("old-state", "new-state"):
+                        repository.create_oauth_state(
+                            user_id=user_id, account_id=account.id,
+                            state_hash=spotify_oauth_service._state_hash(state),
+                            created_at=datetime.now(timezone.utc).isoformat(),
+                        )
+
+                class DelayedCallback(FakeSpotify):
+                    def current_user(self):
+                        with sessions() as session:
+                            if operation == "newer callback":
+                                with patch.object(spotify_oauth_service, "Spotify", FakeSpotify):
+                                    spotify_oauth_service.connect_user_from_callback(
+                                        session, code="new-code", state="new-state",
+                                    )
+                            else:
+                                spotify_oauth_service.disconnect_profile(
+                                    session, user_slug="listener", authorization=authorization,
+                                )
+                        return {"id": "stale-account"}
+
+                with sessions() as session, patch.object(
+                    spotify_oauth_service, "_oauth", return_value=FakeOAuth(),
+                ), patch.object(spotify_oauth_service, "Spotify", DelayedCallback):
+                    with self.assertRaises(KeyError):
+                        spotify_oauth_service.connect_user_from_callback(
+                            session, code="old-code", state="old-state",
+                        )
+                with sessions() as session:
+                    repository = SpotifyCredentialsRepository(session)
+                    credentials = repository.get_for_user(user_id)
+                    if operation == "newer callback":
+                        self.assertEqual(credentials.spotify_user_id, "spotify-user-id")
+                    else:
+                        self.assertIsNone(credentials)
+                    self.assertIsNone(repository.find_oauth_state(spotify_oauth_service._state_hash("old-state")))
 
     def test_callback_returns_friendly_error_for_unregistered_spotify_user(self):
         with tempfile.TemporaryDirectory() as temp_dir:
