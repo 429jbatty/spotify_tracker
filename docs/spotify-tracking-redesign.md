@@ -50,10 +50,7 @@ checkpoint uses all captured memberships, including competing editions.
 read:
   fresh session, BEGIN
   read the entire detached snapshot, then validate profile, caller, and connection
-  if generation exists, close and return snapshot
-  otherwise close, open a fresh session, BEGIN IMMEDIATE
-  re-read and validate caller and connection, initialize generation if absent
-  commit initialization only, close, and repeat the whole read
+  close the session and return the snapshot, retaining an absent generation as the initial version
 
 prepare (no database session):
   fetch Spotify plays using the snapshot's effective cursor
@@ -170,12 +167,14 @@ preserves each existing catalog key, including its suffix.
 | `spotify_tracking_deferred_completions` | JSON list of Spotify completion evidence awaiting a safe match. Absent when there are no deferred completions. |
 | `spotify_tracking_account` | Spotify account ID for the checkpoint. A row with NULL means the current connection's ID is unknown. An absent row means there is no recorded attribution, as on an untouched legacy profile. |
 
-The existing `(user_id, key)` constraint protects initialization. Generate a new
-value for every successful checkpoint, even a no-track checkpoint, and for
-`connect_profile`, `upsert_credentials`, and an actual disconnect. Acquire the
-write lock before reading state that controls these writes. Rotate the generation
-in the same transaction as their effects. Profile deletion also deletes these
-rows. A stale run is rejected even if SQLite reuses the profile ID.
+An absent generation is a valid initial version. Under the write lock, the
+first successful checkpoint stores a new generation, fencing any other run
+that read the absent version. Every successful checkpoint, even a no-track
+checkpoint, and every `connect_profile`, `upsert_credentials`, or actual
+disconnect rotates the generation in the same transaction as its other writes.
+A failed sync may record error status without advancing the generation.
+Profile deletion removes the state rows. The profile UUID fences stale runs
+when SQLite reuses a profile ID.
 
 | Operation and account state | Cursor, partials, and deferred completions | Checkpoint account and status |
 | --- | --- | --- |
@@ -183,7 +182,7 @@ rows. A stale run is rejected even if SQLite reuses the profile ID.
 | Connect or replace with a different known ID | Clear progress atomically. | Set new origin. Clear successful-sync timestamp and prior error. |
 | Connect or replace with an unknown incoming or previous ID, including NULL or a missing row | Clear progress atomically. | Set incoming ID or explicit NULL. Clear successful-sync timestamp and prior error. |
 | Disconnect | Retain progress. | Retain origin independently and remove credential row and its status. |
-| First upgraded sync with credentials but an absent origin row | Keep a valid legacy cursor and discard unattributed partials and deferred completions. With no valid cursor, record the newest play from the initial fetch (or the fetch start if empty) without deriving historical listens. Apply the progress only when the checkpoint commits. | Record the current account or explicit NULL. Initializing the generation alone leaves progress and origin intact. |
+| First upgraded sync with credentials but an absent origin row | Keep a valid legacy cursor and discard unattributed partials and deferred completions. With no valid cursor, record the newest play from the initial fetch (or the fetch start if empty) without deriving historical listens. Apply the progress only when the checkpoint commits. | Record the current account or explicit NULL in the successful checkpoint. |
 | Continued sync on a credential with an explicit NULL origin | Reuse progress within that connection. A replacement of unknown credentials follows the reset rule above. | Retain explicit NULL until known credentials are installed. |
 
 Completed listens and membership survive every connection transition.
@@ -230,9 +229,9 @@ sessions, deterministic barriers, and mocked Spotify and MusicBrainz adapters.
   removal, merge, enriched aliases, same-name release groups, and concurrent
   catalog creation. Verify the album-state read keeps both same-name groups and
   their histories.
-- Arrange two runs with the same generation to checkpoint in reverse order.
-  Cover stale checkpoints, empty results, separate users, and reads spanning
-  attempted concurrent writes.
+- Arrange two runs with the same generation, including an absent one, to
+  checkpoint in reverse order. Cover stale checkpoints, empty results, separate
+  users, and reads spanning attempted concurrent writes.
 - Revoke manual ownership or Spotify eligibility during provider work, replace
   credentials, disconnect and reconnect, and delete and recreate a profile.
   Verify old work cannot write. Exercise all account transitions and repeated

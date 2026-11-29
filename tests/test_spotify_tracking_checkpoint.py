@@ -4,10 +4,10 @@ import sqlite3
 from threading import Event
 from unittest.mock import Mock, patch
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from structlog.testing import capture_logs
 
-from backend.app.database.models import Album, AlbumListen, ImportedListeningEvent, ImportSession, User
+from backend.app.database.models import Album, AlbumListen, ImportedListeningEvent, ImportSession, User, UserAppState
 from backend.app.database.repositories import spotify_tracking_state
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
@@ -159,9 +159,13 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
             listen = session.scalar(select(AlbumListen).where(AlbumListen.user_id == self.user_id))
             self.assertEqual(listen.source, "manual")
 
-    def test_newer_sync_wins_even_with_empty_fetch_and_other_user_is_independent(self):
+    def test_first_checkpoint_wins_when_two_syncs_start_without_a_generation(self):
         with self.sessions() as session:
             other_id = self.create_connected_user(session, "other")
+            session.execute(delete(UserAppState).where(
+                UserAppState.user_id == self.user_id, UserAppState.key == spotify_tracking_state.TRACKING_GENERATION,
+            ))
+            session.commit()
         first_fetch_started, release_first_fetch = Event(), Event()
         slow = Mock()
         slow.fetch_album_facts.return_value = {"album_type": "album", "total_tracks": 1}
@@ -172,22 +176,29 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
             return [self.play(self.first)]
 
         slow.fetch_recent_tracks.side_effect = wait_for_newer_sync
+
+        def fetch_empty(_cursor):
+            self.assertIsNone(self.snapshot().guard.generation)
+            return []
+
         faster = Mock()
-        faster.fetch_recent_tracks.return_value = []
+        faster.fetch_recent_tracks.side_effect = fetch_empty
         self.spotify_client.side_effect = [slow, faster, faster]
-        old_generation = self.snapshot().guard.generation
+        self.assertIsNone(self.snapshot().guard.generation)
         with ThreadPoolExecutor(max_workers=1) as executor:
             older = executor.submit(self.run_sync)
             try:
                 self.assertTrue(first_fetch_started.wait(5))
                 self.assertEqual(self.run_sync("other")["tracks_fetched"], 0)
-                self.assertEqual(self.snapshot().guard.generation, old_generation)
+                self.assertIsNone(self.snapshot().guard.generation)
                 self.assertEqual(self.run_sync()["tracks_fetched"], 0)
+                winning_generation = self.snapshot().guard.generation
+                self.assertIsNotNone(winning_generation)
             finally:
                 release_first_fetch.set()
             with self.assertRaises(TrackingConflict):
                 older.result(timeout=5)
-        self.assertNotEqual(self.snapshot().guard.generation, old_generation)
+        self.assertEqual(self.snapshot().guard.generation, winning_generation)
         self.assertEqual(self.state()["completed_albums"], {})
         self.assertEqual(self.state(other_id)["completed_albums"], {})
         with self.sessions() as session:

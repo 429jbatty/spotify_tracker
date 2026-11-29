@@ -137,7 +137,7 @@ methods leave session and transaction completion to the caller.
 
 | Unit | Who ends the transaction |
 | --- | --- |
-| Tracking read and generation initialization | The workflow closes the read transaction before provider calls. If needed, it initializes the generation in a separate guarded write, commits only that initialization, and rereads with a fresh session. |
+| Tracking read | The workflow reads one consistent snapshot and closes the read transaction before provider calls. An absent generation is a valid initial version. |
 | Tracking checkpoint | The workflow checks guards under the write lock and commits listens, catalog, membership, credits, progress, checkpoint account, success status, and generation once. |
 | Tracking failure status | The workflow opens a fresh locked transaction and commits the error only if the captured guard and checkpoint account still match. |
 | Credential and OAuth state commands | `create_oauth_state`, `discard_oauth_state`, `connect_profile`, `upsert_credentials`, and `delete_for_user` each own their existing commit. |
@@ -151,7 +151,8 @@ OAuth states in the same transaction. For an already-connected profile with no
 origin row, the first successful upgraded sync keeps a valid legacy cursor and
 drops unattributed partials. With no usable cursor, it records the latest play
 from the first fetch (or the fetch start if empty) without deriving listens.
-The generation and origin use the existing app-state table.
+The generation and origin use the existing app-state table. Only successful
+checkpoints and connection changes write a generation.
 
 ## Repository Rules
 

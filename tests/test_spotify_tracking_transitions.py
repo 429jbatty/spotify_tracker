@@ -105,7 +105,8 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
         with self.assertRaises(TrackingFailed):
             self.run_sync()
         first_attempt = self.snapshot()
-        self.assertIsNotNone(first_attempt.guard.generation)
+        self.assertIsNone(first_attempt.guard.generation)
+        self.assertEqual(self.credentials().last_sync_error, str(TrackingFailed()))
         self.assertFalse(first_attempt.account.is_recorded)
         self.assertEqual((first_attempt.cursor, first_attempt.partials), (
             self.third, {"partial": self.partial(self.third, total_tracks=2)},
@@ -121,7 +122,7 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
         self.assertEqual(self.run_sync()["completed_albums"], 0)
         self.spotify.fetch_recent_tracks.assert_called_with(self.third)
         checkpointed = self.snapshot()
-        self.assertNotEqual(checkpointed.guard.generation, first_attempt.guard.generation)
+        self.assertIsNotNone(checkpointed.guard.generation)
         self.assertEqual(checkpointed.account.spotify_user_id, "provider-a")
         self.assertEqual((checkpointed.cursor, checkpointed.partials), (self.third, {}))
         self.assertEqual(self.state()["completed_albums"]["Artist - Record"]["listen_history"], [self.old, self.second])

@@ -64,33 +64,18 @@ def _load_snapshot(
     open_session: OpenSession, target: AuthorizedProfile | ScheduledTrackingTarget,
 ) -> TrackingSnapshot:
     """Read credentials, progress, and membership identities consistently."""
-    user_slug = target.user_slug
-    while True:
-        with open_session() as session:
-            repository = SpotifyTrackingRepository(session)
-            begin_read(session)
-            snapshot = repository.read_snapshot(user_slug)
-            if snapshot is not None:
-                bind_contextvars(user_id=snapshot.guard.user_id)
-            guard = _validate_initial(snapshot.guard if snapshot is not None else None, target)
-            if not snapshot.refresh_token:
-                raise TrackingDisconnected("Spotify refresh token is missing.")
-            if snapshot.account.is_recorded and snapshot.account.spotify_user_id != guard.spotify_user_id:
-                raise TrackingConflict()
-            if guard.generation is not None:
-                return snapshot
-
-        # Older profiles may lack a generation. Initialize it under the write
-        # lock, then read the full snapshot again in a fresh transaction.
-        with open_session() as session:
-            repository = SpotifyTrackingRepository(session)
-            begin_write(session)
-            current = _validate_initial(repository.read_guard(user_slug), target)
-            if current.user_id != guard.user_id or current.profile_uuid != guard.profile_uuid:
-                raise TrackingConflict()
-            if current.generation is None:
-                spotify_tracking_state.stage_generation(session, current.user_id)
-                session.commit()
+    with open_session() as session:
+        repository = SpotifyTrackingRepository(session)
+        begin_read(session)
+        snapshot = repository.read_snapshot(target.user_slug)
+        if snapshot is not None:
+            bind_contextvars(user_id=snapshot.guard.user_id)
+        guard = _validate_initial(snapshot.guard if snapshot is not None else None, target)
+        if not snapshot.refresh_token:
+            raise TrackingDisconnected("Spotify refresh token is missing.")
+        if snapshot.account.is_recorded and snapshot.account.spotify_user_id != guard.spotify_user_id:
+            raise TrackingConflict()
+        return snapshot
 
 
 def _is_authorized(
