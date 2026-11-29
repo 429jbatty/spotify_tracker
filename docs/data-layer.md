@@ -87,6 +87,13 @@ permanent [profile UUID](authorization.md#schema-upgrade). A future rebuild of
 `users` must preserve each UUID, retain its unique and non-null constraints, and
 recreate the `users_profile_uuid_immutable` trigger.
 
+Revision `0003` discards tracking partials marked complete and removes their
+`completion_logged` column. Unfinished partials, listen history, memberships,
+the cursor, and checkpoint account attribution are preserved. Downgrade adds
+back a nullable column and cannot recover the discarded rows. Snapshot restore
+also discards old completed partials and strips false or null markers from
+unfinished ones before reconciling progress.
+
 Apply the reviewed migration to a populated, disposable database before
 deploying it.
 

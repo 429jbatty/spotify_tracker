@@ -7,10 +7,10 @@ from unittest.mock import patch
 from sqlalchemy import select, text
 
 import metadata_refresh_service as refresh
-import utils
 from backend.app.album_identity import normalized_artist_title_identity
 from backend.app.database.models import Album
 from backend.app.job_database import job_session
+from tests.database_helpers import load_default_album_state, restore_default_album_state
 
 
 def state_with_album():
@@ -42,7 +42,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
     def test_refresh_album_preserves_listen_history_and_replaces_metadata(self):
         state = state_with_album()
 
-        utils.save_state(state)
+        restore_default_album_state(state)
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
             return_value={
@@ -58,7 +58,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
                 album="Old Title",
             )
 
-        album = utils.load_state()["completed_albums"]["Artist - Old Title"]
+        album = load_default_album_state()["completed_albums"]["Artist - Old Title"]
 
         get_album_metadata.assert_called_once_with(
             "Artist",
@@ -80,7 +80,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
             }
         )
 
-        utils.save_state(state)
+        restore_default_album_state(state)
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
             return_value={
@@ -97,7 +97,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
                 album="Old Title",
             )
 
-        album = utils.load_state()["completed_albums"]["Artist - Old Title"]
+        album = load_default_album_state()["completed_albums"]["Artist - Old Title"]
 
         self.assertEqual(result.status, "refreshed_with_warnings")
         self.assertEqual(album["label"], "Existing Label")
@@ -115,7 +115,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
             }
         )
 
-        utils.save_state(state)
+        restore_default_album_state(state)
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
             return_value={
@@ -130,7 +130,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
                 album="Old Title",
             )
 
-        album = utils.load_state()["completed_albums"]["Artist - Old Title"]
+        album = load_default_album_state()["completed_albums"]["Artist - Old Title"]
 
         self.assertEqual(album["image_url"], "/media/artwork/existing.jpg")
         self.assertEqual(album["remote_image_url"], "https://example.test/new.jpg")
@@ -139,7 +139,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
     def test_refresh_album_updates_key_when_canonical_metadata_changes(self):
         state = state_with_album()
 
-        utils.save_state(state)
+        restore_default_album_state(state)
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
             return_value={
@@ -152,7 +152,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
                 key="Artist - Old Title",
             )
 
-        state = utils.load_state()
+        state = load_default_album_state()
         self.assertEqual(result.key, "Artist - Canonical Title")
         self.assertNotIn("Artist - Old Title", state["completed_albums"])
         self.assertIn("Artist - Canonical Title", state["completed_albums"])
@@ -186,7 +186,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
                 "source": "musicbrainz",
             }
 
-        utils.save_state(state)
+        restore_default_album_state(state)
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
             side_effect=fake_metadata,
@@ -201,7 +201,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
     def test_refresh_all_skips_low_confidence_metadata_without_overwriting(self):
         state = state_with_album()
 
-        utils.save_state(state)
+        restore_default_album_state(state)
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
             return_value={
@@ -214,7 +214,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         ):
             results = refresh.refresh_all_albums_and_save()
 
-        album = utils.load_state()["completed_albums"]["Artist - Old Title"]
+        album = load_default_album_state()["completed_albums"]["Artist - Old Title"]
 
         self.assertEqual(len(results), 1)
         self.assertFalse(results[0].refreshed)
@@ -224,7 +224,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         self.assertEqual(album["release_year"], 1999)
 
     def test_refresh_album_and_save_uses_direct_sqlite_update(self):
-        utils.save_state(state_with_album())
+        restore_default_album_state(state_with_album())
 
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
@@ -243,7 +243,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         ):
             result = refresh.refresh_album_and_save(key="Artist - Old Title")
 
-        loaded = utils.load_state()
+        loaded = load_default_album_state()
 
         self.assertEqual(result.key, "Artist - Canonical Title")
         self.assertNotIn("Artist - Old Title", loaded["completed_albums"])
@@ -257,7 +257,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         )
 
     def test_key_refresh_rejects_a_concurrent_rename_during_remote_lookup(self):
-        utils.save_state(state_with_album())
+        restore_default_album_state(state_with_album())
 
         def rename_during_lookup(*_args, **_kwargs):
             with job_session(initialize=False) as other_session:
@@ -287,7 +287,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
             with self.assertRaisesRegex(KeyError, "Album key not found: Artist - Old Title"):
                 refresh.refresh_album_and_save(artist="artist", album="old title")
 
-        completed = utils.load_state()["completed_albums"]
+        completed = load_default_album_state()["completed_albums"]
         self.assertEqual(list(completed), ["Artist - Concurrent Title"])
         self.assertEqual(completed["Artist - Concurrent Title"]["release_year"], 1999)
         self.assertEqual(
@@ -299,7 +299,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         state = state_with_album()
         key = "Artist - Old Title"
         state["completed_albums"][key]["_manual_input_identity"] = "original"
-        utils.save_state(state)
+        restore_default_album_state(state)
 
         def update_identity_during_lookup(*_args, **_kwargs):
             with job_session(initialize=False) as other_session:
@@ -339,7 +339,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
                 "source": "musicbrainz",
             }
 
-        utils.save_state(state)
+        restore_default_album_state(state)
 
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
@@ -353,7 +353,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         ):
             results = refresh.refresh_all_albums_and_save()
 
-        loaded = utils.load_state()
+        loaded = load_default_album_state()
 
         self.assertEqual([result.refreshed for result in results], [True, True])
         self.assertIn("Artist - Old Title Refreshed", loaded["completed_albums"])

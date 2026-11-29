@@ -47,7 +47,7 @@ def read_partials(session: Session, user_id: int) -> dict[str, Any]:
     )
     partials = {}
     for album in albums:
-        record = {
+        partials[album.spotify_album_id] = {
             "album_name": album.album_name,
             "artist": album.artist,
             "total_tracks": album.total_tracks,
@@ -55,9 +55,6 @@ def read_partials(session: Session, user_id: int) -> dict[str, Any]:
             "first_played": album.first_played,
             "last_played": album.last_played,
         }
-        if album.completion_logged is not None:
-            record["completion_logged"] = album.completion_logged
-        partials[album.spotify_album_id] = record
     return partials
 
 
@@ -95,8 +92,6 @@ def stage_progress(session: Session, user_id: int, *, cursor: str | None, partia
         ))
 
     for spotify_album_id, record in partials.items():
-        if not isinstance(record, dict):
-            continue
         album = existing.get(spotify_album_id)
         if album is None:
             album = AlbumInProgress(user_id=user_id, spotify_album_id=spotify_album_id)
@@ -107,4 +102,3 @@ def stage_progress(session: Session, user_id: int, *, cursor: str | None, partia
         album.played_tracks = record.get("played_tracks") or []
         album.first_played = record.get("first_played")
         album.last_played = record.get("last_played")
-        album.completion_logged = record.get("completion_logged")

@@ -17,7 +17,7 @@ from backend.app.services import (
     spotify_oauth_service,
 )
 from backend.app.services.spotify_tracking.models import TrackingConflict
-from backend.app.services.spotify_tracking_service import sync_owned_profile
+from backend.app.services.spotify_tracking.entrypoints import sync_owned_profile
 
 router = APIRouter(tags=["spotify"])
 logger = structlog.get_logger(__name__)

@@ -24,7 +24,6 @@ def sample_album_state():
                 "played_tracks": ["track-1", "track-2"],
                 "first_played": "2026-04-18T15:00:00.000Z",
                 "last_played": "2026-04-18T15:08:00.000Z",
-                "completion_logged": False,
             }
         },
         "completed_albums": {
@@ -101,6 +100,31 @@ class AlbumStateRepositoryTests(unittest.TestCase):
         self.assertIsNone(album["rating"])
         self.assertIsNone(album["notes"])
         self.assertEqual(loaded["most_recently_listened"][0], "Artist - Finished Album")
+
+
+    def test_restore_discards_logged_partials_and_strips_old_flags_from_unfinished_ones(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session_factory = self._session_factory(temp_dir)
+            with session_factory() as session:
+                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
+                state = sample_album_state()
+                partial = state["albums_in_progress"]["spotify-album-id"]
+                state["albums_in_progress"]["logged"] = partial.copy()
+                repository.replace(state)
+                self.assertIn("logged", repository.load()["albums_in_progress"])
+
+                state["albums_in_progress"] = {
+                    "logged": {**partial, "completion_logged": True},
+                    "spotify-album-id": {**partial, "completion_logged": False},
+                    "legacy-null": {**partial, "completion_logged": None},
+                }
+                repository.replace(state)
+                restored = repository.load()
+
+        self.assertEqual(restored["albums_in_progress"], {"spotify-album-id": partial, "legacy-null": partial})
+        self.assertEqual(restored["last_checked"], state["last_checked"])
+        self.assertEqual(restored["completed_albums"]["Artist - Finished Album"]["listen_history"],
+                         state["completed_albums"]["Artist - Finished Album"]["listen_history"])
 
     def test_import_is_idempotent_for_albums_and_listens(self):
         with tempfile.TemporaryDirectory() as temp_dir:

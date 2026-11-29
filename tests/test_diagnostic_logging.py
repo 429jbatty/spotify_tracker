@@ -19,9 +19,11 @@ import album_metadata_service
 
 from backend.app.authorization import AuthorizedProfile
 from backend.app.schemas import ManualAlbumCreate
-from backend.app.services import auth_service, lastfm_import_client, manual_album_service, metadata_refresh_logging, spotify_tracking_service
+from backend.app.services import auth_service, lastfm_import_client, manual_album_service, metadata_refresh_logging
 from backend.app.routers import auth, spotify
 from backend.app.services.artwork_cache_service import ArtworkCacheService
+from backend.app.services.spotify_tracking import entrypoints
+from backend.app.services.spotify_tracking.models import TrackingFailed
 
 
 class DiagnosticLoggingTests(unittest.TestCase):
@@ -142,9 +144,9 @@ class DiagnosticLoggingTests(unittest.TestCase):
         self.assertNotIn('private-slug', repr(events))
 
     def test_spotify_sync_failure_classifies_rate_limit_on_existing_event(self):
-        with patch.object(spotify_tracking_service, 'run_tracking', side_effect=SpotifyException(429, -1, 'rate limit')), capture_logs() as events:
-            with self.assertRaises(spotify_tracking_service.TrackingFailed):
-                spotify_tracking_service.sync_scheduled_profile('fixture', open_session=nullcontext)
+        with patch.object(entrypoints, 'run_tracking', side_effect=SpotifyException(429, -1, 'rate limit')), capture_logs() as events:
+            with self.assertRaises(TrackingFailed):
+                entrypoints.sync_scheduled_profile('fixture', open_session=nullcontext)
         self.assertEqual(len(events), 1)
         self.assertEqual((events[0]['event'], events[0]['failure_category'], events[0]['status_code']), ('spotify_sync_failed', 'rate_limited', 429))
 

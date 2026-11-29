@@ -14,7 +14,7 @@ from backend.app.database.repositories.spotify_credentials_repository import Spo
 from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_read
-from backend.app.services import spotify_tracking_service
+from backend.app.services.spotify_tracking import entrypoints, workflow
 from tests.database_helpers import create_schema
 
 
@@ -40,10 +40,10 @@ class SpotifyTrackingFixture(unittest.TestCase):
             self.user_id = self.create_connected_user(session, "listener", self.actor_id)
             user = session.get(User, self.user_id)
             self.profile = AuthorizedProfile(user.id, user.profile_uuid, user.slug, self.actor_id)
-        self.spotify_client = stack.enter_context(patch.object(spotify_tracking_service, "SpotifyAPI"))
+        self.spotify_client = stack.enter_context(patch.object(workflow, "create_user_spotify_client"))
         self.metadata = stack.enter_context(patch("album_metadata_service.get_album_metadata", return_value={}))
         self.spotify = self.spotify_client.return_value
-        self.spotify.fetch_album_metadata.return_value = {"album_type": "album", "total_tracks": 1}
+        self.spotify.fetch_album_facts.return_value = {"album_type": "album", "total_tracks": 1}
         self.spotify.fetch_recent_tracks.return_value = []
 
     def create_connected_user(self, session, slug, owner_account_id=None):
@@ -59,8 +59,8 @@ class SpotifyTrackingFixture(unittest.TestCase):
 
     def run_sync(self, slug="listener", *, manual=False):
         if manual:
-            return spotify_tracking_service.sync_owned_profile(self.profile, open_session=self.sessions)
-        return spotify_tracking_service.sync_scheduled_profile(slug, open_session=self.sessions)
+            return entrypoints.sync_owned_profile(self.profile, open_session=self.sessions)
+        return entrypoints.sync_scheduled_profile(slug, open_session=self.sessions)
 
     def play(self, timestamp, *, spotify_album_id="record", title="Record", track_id="track"):
         return {

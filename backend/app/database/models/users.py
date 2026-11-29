@@ -127,7 +127,6 @@ class AlbumInProgress(Base):
     played_tracks: Mapped[list[str]] = mapped_column(JSON, default=list)
     first_played: Mapped[str] = mapped_column(String)
     last_played: Mapped[str] = mapped_column(String)
-    completion_logged: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     user: Mapped[User] = relationship(back_populates="albums_in_progress")
 

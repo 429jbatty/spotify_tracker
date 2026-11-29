@@ -260,7 +260,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                 "backend.app.job_database.initialize_database",
                 side_effect=AssertionError("unexpected schema setup"),
             ), patch(
-                "backend.app.services.spotify_tracking_service.SpotifyAPI"
+                "backend.app.services.spotify_tracking.workflow.create_user_spotify_client"
             ) as spotify:
                 spotify.return_value.fetch_recent_tracks.return_value = []
                 response = client.post("/api/users/owner/spotify/sync", headers=headers)
@@ -297,7 +297,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                     )
                 return []
 
-            with patch("backend.app.services.spotify_tracking_service.SpotifyAPI") as spotify:
+            with patch("backend.app.services.spotify_tracking.workflow.create_user_spotify_client") as spotify:
                 spotify.return_value.fetch_recent_tracks.side_effect = replace_during_fetch
                 endpoint = "/api/users/owner/spotify/sync"
                 self.assertEqual(client.post(endpoint, headers=outsider_headers).status_code, 403)

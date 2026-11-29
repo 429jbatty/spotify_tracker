@@ -6,6 +6,11 @@ from typing import Any
 from backend.app.database.repositories.spotify_tracking_records import TrackingMembership
 
 
+@dataclass(frozen=True, slots=True)
+class ScheduledTrackingTarget:
+    user_slug: str
+
+
 @dataclass(frozen=True)
 class CompletionIntent:
     """One completed Spotify album with the evidence needed to resolve it."""

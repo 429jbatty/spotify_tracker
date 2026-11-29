@@ -3,6 +3,9 @@
 Reviewed November 28, 2026, against the current code, including uncommitted
 changes, in `spotify_tracker-router-boundaries`.
 
+The initial assessment below records the review baseline. See the action groups
+for implementation status.
+
 The review comments point to three related improvements: explicit execution
 authority, clear transaction ownership, and clearer preparation boundaries.
 Keep the core workflow: read consistent state, close the session, perform
@@ -202,7 +205,7 @@ implementation for group 1. Groups 2 and 3 follow group 1's acceptance review.
 | --- | --- | --- | --- | --- |
 | 1 | Explicit execution authority | Migrate all applicable routers to shared owner/account dependencies, using session-bound or detached authority as appropriate. Make tracking execution explicit, close post-I/O authorization gaps, and remove obsolete auth plumbing. Preserve public/OAuth policies and final guards. | C1, C3, C11 | Complete; independently reviewed |
 | 2 | Clear transaction ownership | Extract SQLite transaction helpers into database infrastructure. Clarify shared progress, checkpoint-account, and generation operations. Document which tracking-related operations stage and which commit; preserve atomicity without consolidating repositories broadly. | C4, C5 | Complete; independently reviewed |
-| 3 | Clear preparation and module layout | Clarify tracking preparation, calculation, enrichment, and commit boundaries. Inventory and relocate all root application logic, not just tracking/provider examples. Isolate upgrade policy and document service/workflow responsibilities. Decide whether the optional snapshot rename improves clarity. | C2, C6, C7, C8, C9, C10, C12; remaining C11 clarity | Pending |
+| 3 | Clear preparation and module layout | Implement the agreed tracking plan, retiring replaced modules and completed-partial state. Shared metadata/root relocation remains a separate later slice. | C2, C6, C7, C8, C9, C10, C12; remaining C11 clarity | Tracking implemented. Shared metadata and MusicBrainz relocation remain open. |
 
 ### Group 1 acceptance criteria
 
@@ -260,30 +263,36 @@ transaction ends. The observations in C4 and C5 describe the original code.
   `SpotifyTrackingRepository` is confined to the tracking workflow.
 - No route, schema, migration, or frontend changes. Production Python grew
   by 43 physical lines, including the two shared modules, against `1deb207`.
-- Group 3 remains pending.
 
 ### Group 3 scope and relocation inventory
 
-The [tracking service structure proposal](spotify-tracking-structure-proposal.md)
-maps current responsibilities to a small feature package. It covers tracking
-first; the shared metadata and other root-module work below remains in scope
-for subsequent group-3 slices. The proposal is not yet implemented.
+The [tracking implementation plan](spotify-tracking-structure-proposal.md) owns
+the agreed boundaries, explicit requirements, removals, intentional behavior
+changes, and acceptance criteria for the completed tracking slice. Its decisions
+supersede the initial assessment where they conflict. The [short implementation
+prompt](spotify-tracking-implementation-prompt.md) records the handoff.
 
-`tracking.py` and `spotify_manager.py` were examples, not the full relocation
-scope. Group 3 covers tracking preparation boundaries and all remaining root
-application logic. Specify exact destination modules in the implementation
-blueprint before moving files.
+The isolated backend suite ran 421 tests on Python 3.10.6 with one opt-in live
+provider test skipped. An independent review approved the implementation after
+a test fixture portability fix and passed 19 focused tests. Ordinary runtime
+Python shrank by 80 physical lines from the PR 59 baseline. Revision `0003`
+adds 18 migration lines.
+
+The inventory below records the original group-3 scope. The tracking slice
+moved its calculations and the user Spotify adapter, removed `utils.py`, and
+kept `main.py` as the job launcher. Shared metadata and MusicBrainz relocation
+remain later work.
 
 | Current root module | Intended responsibility and destination |
 | --- | --- |
-| `tracking.py` | Progress and completion rules within the backend tracking feature. |
-| `spotify_manager.py` | Backend Spotify client. |
+| Former `tracking.py` | Superseded by supplied-data rules in the tracking package. |
+| Former `spotify_manager.py` | Superseded by the user-token adapter in `backend/app/clients/spotify_user.py`. |
 | `musicbrainz_client.py` | Backend MusicBrainz client, preserving retries and rate limiting. |
 | `musicbrainz_resolver.py` | Backend metadata matching/search feature. |
 | `album_metadata_service.py` | Backend metadata service. |
 | `metadata_refresh_service.py` | Backend metadata refresh service. |
-| `utils.py` | Split credentials configuration from state load/save helpers. Retire test-only helpers or move their needed behavior into test support instead of preserving a production catch-all module. |
-| `main.py` | Assess separately: it is already a thin job launcher and may remain at the root. Retiring this entry point requires checking operational callers. |
+| Former `utils.py` | Credentials moved into application settings. Snapshot fixture helpers use repositories from test support. |
+| `main.py` | Remains the thin default-user tracking job launcher. |
 
 - Update production imports, jobs, maintenance scripts, tests/mock targets,
   logger-name references, and documentation together.
@@ -295,16 +304,20 @@ blueprint before moving files.
 - Treat root entry points and package markers separately from application logic;
   placement alone is not a reason to remove them.
 
-### Group 3 acceptance criteria
+### Tracking slice acceptance
 
 - Names and module boundaries reveal which operations perform network calls.
-- Completion calculation can be tested against supplied data without provider
-  calls as the separation is introduced.
-- Account for every module in the relocation inventory, with an explicit
-  move/split/removal or retained-entry-point decision and no stale callers.
+- Completion calculation uses supplied data without hidden provider/clock calls.
+- Remove superseded tracking modules, credentials scaffolding, state wrappers,
+  and completed-partial flags as specified in the implementation plan. Do not
+  expand this task to finish the broader relocation backlog.
 - Client creation still happens outside the database read session.
 - Legacy cursor, partial-discard, baseline, and retry behavior remain covered.
 - Existing API count fields and completion rules remain unchanged.
+- Rewrite or remove tests that protect obsolete behavior, including retaining
+  already-completed partials. Preserve the plan's explicit integrity requirements.
+- Report actual mechanisms eliminated separately from code moved. The plan's
+  simplification criteria govern completion, not the old test count or filenames.
 
 ## Validation baseline
 

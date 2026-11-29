@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 from structlog.testing import capture_logs
 
-from spotify_manager import SpotifyAPI
+from backend.app.clients.spotify_user import SpotifyUserClient
 from backend.app.services.imports.candidate_results import log_candidate_outcomes
 from backend.app.services.imports.progress import empty_summary
 from backend.app.services.imports.spotify_source import resolve_spotify_catalog_for_import
@@ -13,12 +13,12 @@ from backend.app.services.spotify_catalog_service import SpotifyCatalogUnavailab
 
 class OperationalEventsTests(unittest.TestCase):
     def test_full_spotify_page_warns_only_when_watermark_is_outside_page(self):
-        api = object.__new__(SpotifyAPI)
-        api.sp = Mock()
+        provider = Mock()
+        api = SpotifyUserClient(provider)
         item = {"played_at": "2020-01-01T00:00:00Z", "track": {
             "id": "track", "name": "track", "album": {"id": "album", "name": "album", "artists": [{"name": "artist"}]},
         }}
-        api.sp.current_user_recently_played.return_value = {"items": [item] * 50}
+        provider.current_user_recently_played.return_value = {"items": [item] * 50}
         with capture_logs() as events:
             tracks = api.fetch_recent_tracks("2019-01-01T00:00:00Z")
         self.assertEqual(len(tracks), 50)
@@ -30,12 +30,12 @@ class OperationalEventsTests(unittest.TestCase):
         self.assertEqual(events, [])
 
     def test_spotify_compares_legacy_cursor_offsets_and_fractional_seconds_by_instant(self):
-        api = object.__new__(SpotifyAPI)
-        api.sp = Mock()
+        provider = Mock()
+        api = SpotifyUserClient(provider)
         track = {"id": "track", "name": "track", "album": {
             "id": "album", "name": "album", "artists": [{"name": "artist"}],
         }}
-        api.sp.current_user_recently_played.return_value = {"items": [
+        provider.current_user_recently_played.return_value = {"items": [
             {"played_at": timestamp, "track": track}
             for timestamp in ("2020-01-01T00:00:00.000Z", "2020-01-01T00:00:00.010Z")
         ]}

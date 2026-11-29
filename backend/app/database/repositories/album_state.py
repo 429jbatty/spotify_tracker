@@ -40,8 +40,15 @@ class AlbumStateRepository:
         begin_write(self.session)
         user_id = self.user.id
         album_ids = self._sync_completed_albums(state.get("completed_albums", {}))
+        # Old snapshots can include completed partials. Drop them before
+        # staging so any persisted row with that key is removed too.
+        partials = {
+            album_id: {key: value for key, value in record.items() if key != "completion_logged"}
+            for album_id, record in state.get("albums_in_progress", {}).items()
+            if isinstance(record, dict) and not record.get("completion_logged")
+        }
         spotify_tracking_state.stage_progress(
-            self.session, user_id, cursor=state.get("last_checked"), partials=state.get("albums_in_progress", {}),
+            self.session, user_id, cursor=state.get("last_checked"), partials=partials,
         )
         credentials = self.session.get(UserSpotifyCredentials, user_id, populate_existing=True)
         # Snapshots carry no Spotify account ID. A connected restore attributes

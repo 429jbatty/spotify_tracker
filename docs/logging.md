@@ -74,8 +74,9 @@ rows, so do not report it as a pure duplicate count. Candidate-outcome events an
 identify when candidate counts cover only a resumed or repaired subset. Timers must bracket
 actual work: `preparing_spotify_history` covers file preparation, JSON parsing is
 included in `storing_streaming_events`, and `matching_cached_albums` includes
-grouping and matching. A full 50-item Spotify page whose oldest play is newer than the watermark
-indicates possible—not confirmed—truncation; the initial sync has no watermark.
+grouping and matching. The user Spotify client emits `spotify_recent_plays_page_full`
+when all 50 fetched plays pass the watermark filter or the run has no watermark.
+This indicates possible truncation.
 `source_rows_reported` reflects the import summary and, for Last.fm, can be
 the source-reported available count rather than the number fetched. Live
 Spotify sync outcomes include `sync_phase` and `checkpoint_committed`. The

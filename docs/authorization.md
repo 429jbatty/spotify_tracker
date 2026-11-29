@@ -87,7 +87,7 @@ service owns the rollback between those steps.
 
 ## Spotify execution
 
-[`sync_owned_profile`](../backend/app/services/spotify_tracking_service.py)
+[`sync_owned_profile`](../backend/app/services/spotify_tracking/entrypoints.py)
 accepts `AuthorizedProfile`. `sync_scheduled_profile` accepts a trusted
 job's slug and constructs a private `_ScheduledTrackingTarget` without an
 actor. Each requires a session factory. The default and batch job entry

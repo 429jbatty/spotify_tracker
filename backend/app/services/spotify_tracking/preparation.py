@@ -1,0 +1,72 @@
+"""Fetch and enrich the supplied inputs for a live Spotify checkpoint."""
+
+from datetime import datetime, timezone
+from typing import Any
+
+from dateutil.parser import isoparse
+from structlog.contextvars import bind_contextvars
+
+import album_metadata_service
+from backend.app.album_completion import ALBUM_COMPLETION_THRESHOLD
+from backend.app.album_identity import normalized_artist_title_identity
+from backend.app.clients.spotify_user import SpotifyUserClient
+from backend.app.database.repositories.album_records import album_display_key
+from backend.app.database.repositories.spotify_tracking_records import TrackingSnapshot
+from backend.app.services.spotify_tracking.completion import active_partials, calculate_progress
+from backend.app.services.spotify_tracking.models import CompletionIntent, PreparedTracking
+
+
+def prepare_tracking(snapshot: TrackingSnapshot, spotify: SpotifyUserClient) -> PreparedTracking:
+    """Fetch plays, calculate detached progress, and enrich completion candidates."""
+    cursor, saved_partials, baseline = _starting_progress(snapshot)
+    if baseline:
+        started_at = datetime.now(timezone.utc).isoformat()
+
+    bind_contextvars(sync_phase="fetch_recent_tracks")
+    tracks = spotify.fetch_recent_tracks(cursor)
+    if baseline:
+        # This page establishes a cutoff without inventing past listens.
+        cursor = max((track["played_at"] for track in tracks), key=isoparse, default=started_at)
+        return PreparedTracking(len(tracks), [], cursor, {})
+
+    bind_contextvars(sync_phase="derive_listens")
+    active = active_partials(saved_partials, now=datetime.now(timezone.utc))
+    ordered = sorted(tracks, key=lambda play: isoparse(play["played_at"]))
+    if ordered:
+        cursor = ordered[-1]["played_at"]
+
+    facts = {}
+    for play in ordered:
+        album_id = play["album_id"]
+        if album_id not in active and album_id not in facts:
+            facts[album_id] = spotify.fetch_album_facts(album_id)
+    partials, completed = calculate_progress(active, ordered, facts, threshold=ALBUM_COMPLETION_THRESHOLD)
+
+    completions = []
+    for partial in completed:
+        artist, title = partial["artist"], partial["album_name"]
+        # The write phase verifies that the membership and identity survived the fetch.
+        hint = snapshot.memberships.get(album_display_key(artist, title))
+        if hint and (not hint.can_skip_enrichment
+                     or hint.normalized_identity != normalized_artist_title_identity(artist, title)):
+            hint = None
+        metadata = None if hint else album_metadata_service.get_album_metadata(artist, title)
+        completions.append(CompletionIntent(artist, title, partial["last_played"], metadata, hint))
+
+    return PreparedTracking(len(tracks), completions, cursor, partials)
+
+
+def _starting_progress(snapshot: TrackingSnapshot) -> tuple[str | None, dict[str, Any], bool]:
+    if snapshot.account.is_recorded:
+        return snapshot.cursor, snapshot.partials, False
+
+    # A valid legacy cursor prevents replay, but unattributed partials cannot
+    # be combined with plays from the current Spotify account.
+    cursor = snapshot.cursor
+    if cursor:
+        try:
+            if isoparse(cursor).utcoffset() is not None:
+                return cursor, {}, False
+        except ValueError:
+            pass
+    return None, {}, True

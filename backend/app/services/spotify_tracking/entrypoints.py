@@ -10,7 +10,6 @@ from requests.exceptions import Timeout as RequestsTimeout
 from spotipy.exceptions import SpotifyException
 from structlog.contextvars import bound_contextvars
 
-import utils as util
 from backend.app.authorization import AuthorizedProfile
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import DEFAULT_USER_SLUG
@@ -18,10 +17,9 @@ from backend.app.job_database import job_session_factory
 from backend.app.persistence_logging import database_error_fields
 from backend.app.services.spotify_access_service import SpotifySyncAccessUnavailable
 from backend.app.services.spotify_tracking.models import (
-    TrackingConflict, TrackingDisconnected, TrackingFailed, TrackingProfileNotFound,
+    ScheduledTrackingTarget, TrackingConflict, TrackingDisconnected, TrackingFailed, TrackingProfileNotFound,
 )
-from backend.app.services.spotify_tracking.workflow import OpenSession, _ScheduledTrackingTarget, run_tracking
-from spotify_manager import SpotifyAPI
+from backend.app.services.spotify_tracking.workflow import OpenSession, run_tracking
 
 
 logger = structlog.get_logger(__name__)
@@ -64,18 +62,18 @@ def sync_scheduled_profile(user_slug: str, *, open_session: OpenSession) -> dict
     """Sync an eligible profile selected by a trusted job."""
     if not isinstance(user_slug, str):
         raise TypeError("Scheduled Spotify sync requires a profile slug.")
-    return _sync(_ScheduledTrackingTarget(user_slug), open_session)
+    return _sync(ScheduledTrackingTarget(user_slug), open_session)
 
 
 def _sync(
-    target: AuthorizedProfile | _ScheduledTrackingTarget, open_session: OpenSession,
+    target: AuthorizedProfile | ScheduledTrackingTarget, open_session: OpenSession,
 ) -> dict[str, int]:
     started = time.perf_counter()
     with bound_contextvars(
         sync_run_id=uuid.uuid4().hex, user_id=None, sync_phase="initialize", checkpoint_committed=False,
     ):
         try:
-            result = run_tracking(target, open_session, _spotify_client)
+            result = run_tracking(target, open_session)
         except _EXPECTED_ERRORS as exc:
             logger.info(
                 "spotify_sync_failed", duration_ms=_duration_ms(started),
@@ -87,12 +85,6 @@ def _sync(
             raise TrackingFailed() from None
         logger.info("spotify_sync_completed", duration_ms=_duration_ms(started), **result)
         return result
-
-
-def _spotify_client(refresh_token: str) -> SpotifyAPI:
-    credentials = util.get_local_credentials()
-    credentials["refresh_token"] = refresh_token
-    return SpotifyAPI(credentials)
 
 
 def _log_unexpected_failure(started: float, exc: Exception) -> None:

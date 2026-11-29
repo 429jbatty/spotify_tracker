@@ -164,7 +164,7 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
             other_id = self.create_connected_user(session, "other")
         first_fetch_started, release_first_fetch = Event(), Event()
         slow = Mock()
-        slow.fetch_album_metadata.return_value = {"album_type": "album", "total_tracks": 1}
+        slow.fetch_album_facts.return_value = {"album_type": "album", "total_tracks": 1}
 
         def wait_for_newer_sync(_cursor):
             first_fetch_started.set()
@@ -280,6 +280,23 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
             self.assertIsNotNone(credentials.last_successful_sync_at)
             self.assertIsNone(credentials.last_sync_error)
 
+    def test_album_fact_failure_does_not_commit_progress_or_completions(self):
+        self.restore_progress({"partial": self.partial(self.first)}, cursor=self.first)
+        before = self.snapshot()
+        self.spotify.fetch_recent_tracks.return_value = [self.play(self.second)]
+        self.spotify.fetch_album_facts.side_effect = RuntimeError("provider unavailable")
+
+        with self.assertRaises(TrackingFailed):
+            self.run_sync()
+
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.state()["completed_albums"], {})
+        self.metadata.assert_not_called()
+        with self.sessions() as session:
+            credentials = SpotifyCredentialsRepository(session).get_for_user(self.user_id)
+            self.assertIsNone(credentials.last_successful_sync_at)
+            self.assertEqual(credentials.last_sync_error, str(TrackingFailed()))
+
     def test_duplicate_timestamps_preserve_distinct_listens_and_candidate_count(self):
         plays = [
             self.play(self.first, spotify_album_id="edition-one"),
@@ -320,12 +337,13 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
         })
         state = self.state()
         self.assertEqual(state["last_checked"], self.first)
-        self.assertEqual(set(state["albums_in_progress"]), {"just-under", "already-logged"})
+        self.assertEqual(set(state["albums_in_progress"]), {"just-under"})
+        self.assertEqual(set(state["completed_albums"]), {"Artist - Threshold"})
         self.assertEqual(state["completed_albums"]["Artist - Threshold"]["listen_history"], [self.second])
-        self.spotify.fetch_album_metadata.assert_not_called()
+        self.spotify.fetch_album_facts.assert_not_called()
 
     def test_single_is_excluded_and_a_duplicate_track_does_not_complete_an_album(self):
-        self.spotify.fetch_album_metadata.side_effect = lambda album_id: {
+        self.spotify.fetch_album_facts.side_effect = lambda album_id: {
             "album_type": "single" if album_id == "single" else "album",
             "total_tracks": 2,
         }

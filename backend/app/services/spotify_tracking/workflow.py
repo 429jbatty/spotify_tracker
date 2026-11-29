@@ -2,7 +2,6 @@
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
@@ -10,6 +9,7 @@ import structlog
 from structlog.contextvars import bind_contextvars
 
 from backend.app.authorization import AuthorizedProfile
+from backend.app.clients.spotify_user import create_user_spotify_client
 from backend.app.database.repositories import spotify_tracking_state
 from backend.app.database.repositories.credit_repository import CreditRepository
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
@@ -22,31 +22,23 @@ from backend.app.persistence_logging import database_error_fields
 from backend.app.services.spotify_access_service import (
     SPOTIFY_SYNC_UNAVAILABLE_MESSAGE, SpotifySyncAccessUnavailable,
 )
-from backend.app.services.spotify_tracking.derive import prepare_tracking
 from backend.app.services.spotify_tracking.models import (
-    PreparedTracking, TrackingConflict, TrackingDisconnected, TrackingFailed,
+    PreparedTracking, ScheduledTrackingTarget, TrackingConflict, TrackingDisconnected, TrackingFailed,
     TrackingProfileNotFound,
 )
-from spotify_manager import SpotifyAPI
+from backend.app.services.spotify_tracking.preparation import prepare_tracking
 
 
 OpenSession = Callable[[], AbstractContextManager[Session]]
-SpotifyClient = Callable[[str], SpotifyAPI]
 logger = structlog.get_logger(__name__)
 
 
-@dataclass(frozen=True, slots=True)
-class _ScheduledTrackingTarget:
-    user_slug: str
-
-
 def run_tracking(
-    target: AuthorizedProfile | _ScheduledTrackingTarget,
+    target: AuthorizedProfile | ScheduledTrackingTarget,
     open_session: OpenSession,
-    spotify_client: SpotifyClient,
 ) -> dict[str, int]:
     """Read a snapshot, prepare outside the database session, then checkpoint."""
-    if not isinstance(target, (AuthorizedProfile, _ScheduledTrackingTarget)):
+    if not isinstance(target, (AuthorizedProfile, ScheduledTrackingTarget)):
         raise TypeError("Spotify tracking requires an owner context or scheduled target.")
     bind_contextvars(sync_phase="read_snapshot")
     snapshot = _load_snapshot(open_session, target)
@@ -56,9 +48,9 @@ def run_tracking(
 
     try:
         bind_contextvars(sync_phase="initialize_spotify_client")
-        prepared = prepare_tracking(snapshot, spotify_client(snapshot.refresh_token))
+        prepared = prepare_tracking(snapshot, create_user_spotify_client(snapshot.refresh_token))
         bind_contextvars(sync_phase="checkpoint")
-        return _checkpoint(open_session, snapshot, prepared, target)
+        return _commit_tracking_result(open_session, snapshot, prepared, target)
     except TrackingIdentityConflict:
         # Ambiguity also rolls back the whole checkpoint. The current API
         # reports the same conflict for persistent ambiguity and a stale run.
@@ -71,7 +63,7 @@ def run_tracking(
 
 
 def _load_snapshot(
-    open_session: OpenSession, target: AuthorizedProfile | _ScheduledTrackingTarget,
+    open_session: OpenSession, target: AuthorizedProfile | ScheduledTrackingTarget,
 ) -> TrackingSnapshot:
     """Read credentials, progress, and membership identities consistently."""
     user_slug = target.user_slug
@@ -104,7 +96,7 @@ def _load_snapshot(
 
 
 def _is_authorized(
-    guard: TrackingGuard | None, target: AuthorizedProfile | _ScheduledTrackingTarget,
+    guard: TrackingGuard | None, target: AuthorizedProfile | ScheduledTrackingTarget,
 ) -> bool:
     if isinstance(target, AuthorizedProfile):
         return (
@@ -113,13 +105,13 @@ def _is_authorized(
             and guard.profile_uuid == target.profile_uuid
             and guard.owner_account_id == target.actor_account_id
         )
-    if isinstance(target, _ScheduledTrackingTarget):
+    if isinstance(target, ScheduledTrackingTarget):
         return True
     raise TypeError("Spotify tracking requires an owner context or scheduled target.")
 
 
 def _validate_initial(
-    guard: TrackingGuard | None, target: AuthorizedProfile | _ScheduledTrackingTarget,
+    guard: TrackingGuard | None, target: AuthorizedProfile | ScheduledTrackingTarget,
 ) -> TrackingGuard:
     if not _is_authorized(guard, target):
         raise TrackingConflict()
@@ -134,7 +126,7 @@ def _validate_initial(
 
 def _guard_matches(
     current: TrackingGuard | None, captured: TrackingGuard,
-    target: AuthorizedProfile | _ScheduledTrackingTarget,
+    target: AuthorizedProfile | ScheduledTrackingTarget,
 ) -> bool:
     """Recheck eligibility and captured profile and connection identities."""
     return (
@@ -150,9 +142,9 @@ def _guard_matches(
     )
 
 
-def _checkpoint(
+def _commit_tracking_result(
     open_session: OpenSession, snapshot: TrackingSnapshot, prepared: PreparedTracking,
-    target: AuthorizedProfile | _ScheduledTrackingTarget,
+    target: AuthorizedProfile | ScheduledTrackingTarget,
 ) -> dict[str, int]:
     """Revalidate under the write lock and commit listens, progress, and status together."""
     guard = snapshot.guard
@@ -198,7 +190,7 @@ def _checkpoint(
 
 def _record_failure(
     open_session: OpenSession, snapshot: TrackingSnapshot,
-    target: AuthorizedProfile | _ScheduledTrackingTarget,
+    target: AuthorizedProfile | ScheduledTrackingTarget,
 ) -> None:
     """Record an unexpected failure while the run still owns its checkpoint version."""
     guard = snapshot.guard

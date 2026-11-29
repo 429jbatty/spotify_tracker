@@ -1,5 +1,10 @@
 # Spotify tracking workflow redesign
 
+This describes the checkpoint foundation and current execution path.
+The [tracking implementation plan](spotify-tracking-structure-proposal.md)
+records the follow-up decisions for preparation, module ownership, and removal
+of completed partial state.
+
 Replace live Spotify tracking's full-library snapshot write with one workflow
 that appends new listens and checkpoints tracking state. Route manual sync and
 both standalone jobs through it. Preserve the completion threshold, 48-hour
@@ -11,9 +16,12 @@ play ledger, queue, lease, or general transaction framework.
 
 | Location | Responsibility |
 | --- | --- |
-| `services/spotify_tracking_service.py` | Existing public entry points, session factory selection, batch dispatch, and run logging. |
-| `services/spotify_tracking/workflow.py` | Open and end database units of work, validate run guards, and orchestrate prepare and commit. |
-| `services/spotify_tracking/derive.py` and `models.py` | Adapt the current tracking helpers into detached completion intents, prepared results, and typed workflow errors. |
+| `services/spotify_tracking/entrypoints.py` | Manual and scheduled entry points, standalone database lifetime, batch dispatch, and run outcomes. |
+| `services/spotify_tracking/workflow.py` | Open and end database transactions, validate run guards, and orchestrate preparation and commit. |
+| `services/spotify_tracking/preparation.py` | Resolve starting progress, fetch plays and needed album facts, and enrich calculated completion candidates. |
+| `services/spotify_tracking/completion.py` | Expire old partials and calculate progress and completions from supplied data. |
+| `services/spotify_tracking/models.py` | Detached completion intents, prepared results, scheduled targets, and workflow errors. |
+| `clients/spotify_user.py` | Refresh the profile credential and normalize recent plays and album facts. |
 | `database/transactions.py` | Start or reuse the explicit SQLite read transaction and write lock on the caller's session. |
 | `database/repositories/spotify_tracking_repository.py` | Read the guard and full tracking snapshot. Resolve album identity and stage completed listens under the caller's write lock. |
 | `database/repositories/spotify_tracking_state.py` | Read and stage cursor, partials, checkpoint account, and opaque generation in the caller's transaction. |
@@ -47,8 +55,8 @@ read:
 
 prepare (no database session):
   fetch Spotify plays using the snapshot's effective cursor
-  run existing tracking rules against a mutable copy of the effective partials
-  produce completion intents, next cursor, remaining partials, and counts
+  expire stale partials and fetch facts once for each album without surviving progress
+  calculate from the whole batch, then enrich candidates and produce the checkpoint result
 
 checkpoint:
   fresh session, BEGIN IMMEDIATE
@@ -72,16 +80,26 @@ profile and usable credentials. The [authorization reference](authorization.md#s
 describes the entry points. Each phase obtains a fresh session from the same
 application or standalone job session factory.
 
-## Mapping the existing tracking logic
+## Progress and completion
 
-| Existing helper or behavior | Live workflow |
-| --- | --- |
-| `SpotifyAPI.fetch_recent_tracks(last_checked)` | Keep the single-page limit and full-page diagnostic. Compare timestamps as instants so legacy offsets and fractional seconds cannot replay older plays. Advance to the latest fetched play on a nonempty fetch and normally retain the cursor on an empty fetch. |
-| `tracking.cleanup_stale_albums` | Reuse before processing plays, with the existing 48-hour cutoff. Run it on empty fetches as well. |
-| `tracking.update_album_progress` | Reuse play ordering, unique track IDs, Spotify album-type check, completion flag behavior, and timestamps. |
-| `tracking.check_album_completion` | Reuse `ALBUM_COMPLETION_THRESHOLD`. Continue checking the remaining partials on an empty fetch. Use each completion's `last_played` and remove its partial. |
-| `tracking.log_completed_album` | Replace its mutation of the completed-library dictionary with intent creation. An unambiguous exact-key membership hint for the Spotify artist/title skips repeat enrichment. Otherwise call the existing canonical MusicBrainz adapter. An empty match still creates a fallback using the Spotify artist/title, `entry_source=spotify_sync`, and `source=unknown`. Preserve provider-error behavior. |
-| Full-library merge, `tracking.get_most_recently_listened`, `AlbumStateRepository.replace` | Retire these calls from live tracking. Keep restore replacement and the album-state read projection, which computes recent albums from persisted listens. |
+The user Spotify client reads one page and compares the saved cursor and
+provider timestamps by instant. A nonempty page advances to the newest play.
+An empty page retains the cursor except when establishing a new baseline.
+The client emits the full-page diagnostic for potentially missed plays.
+
+Preparation discards partials last played before the 48-hour cutoff. It sorts
+plays by time and requests facts once per played Spotify album ID that lacks
+surviving progress. The rules count distinct tracks and admit new partials
+only for Spotify albums. They apply the full batch before checking the shared
+completion threshold, and still check partials on an empty fetch. Completion
+uses the partial's `last_played` and removes it from returned progress.
+
+Preparation uses an unambiguous exact-key membership hint to skip repeat
+enrichment. Otherwise it calls the shared MusicBrainz metadata service. An
+empty match creates a fallback with Spotify artist/title, `entry_source=spotify_sync`,
+and `source=unknown`. Provider failures reach the sanitized workflow boundary.
+`AlbumStateRepository.replace` is used for full snapshot restores. The album
+state read projection computes recent albums from persisted listens.
 
 Keep individual intents when Spotify album IDs map to one album. Use SQLite
 `ON CONFLICT DO NOTHING` on `(user_id, album_id, listened_at)`. Preserve
@@ -145,8 +163,9 @@ Profile deletion deletes these rows; a missing or new token rejects a stale run
 even if SQLite reuses the profile ID. Treat restore as a same-profile,
 same-account operation because its payload has no source account. Use
 the connected credential's account ID, including explicit NULL if the ID is
-unknown. If disconnected, retain the stored origin. Apply the restored cursor
-and partials as given.
+unknown. If disconnected, retain the stored origin. Restore the cursor and
+unfinished partials. Discard completed partials from old snapshots before
+reconciling progress.
 
 | Operation and account state | Cursor and partials | Checkpoint account and status |
 | --- | --- | --- |
@@ -182,9 +201,9 @@ commit. Update assertions that refer to `album_state_saved`.
 
 ## Upgrade and cutover
 
-Generation and origin rows need no schema change. Validate lazy initialization
-and first-run behavior on a populated pre-change database. Update
-`docs/data-layer.md`, `docs/backend.md`, and the deployment runbook.
+Generation and origin use existing app-state rows. Revision `0003` retires
+the legacy partial marker. See the [migration guide](data-layer.md#schema-migrations)
+for the data removed by that revision and its downgrade limits.
 
 Use the [one-time cutover runbook](deployment.md#one-time-spotify-tracking-cutover)
 to gate all API traffic, suspend standalone writers, verify import workers have

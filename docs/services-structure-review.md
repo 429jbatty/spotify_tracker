@@ -1,10 +1,11 @@
 # Services structure review
 
-**Status: proposal, not implemented.** Independent review of all 38 application
+**Status: service destination map proposed; redesign principles agreed.**
+The original review covered all 38 application
 modules under `backend/app/services/` (41 Python files including package markers).
 This is a destination map for future workflow work, not authorization for an
 app-wide move. The [tracking proposal](spotify-tracking-structure-proposal.md)
-remains the first implementation slice.
+records the completed first slice. The remaining destinations are proposals.
 
 ## Verdict
 
@@ -17,6 +18,39 @@ remains the first implementation slice.
   an explicit owner, such as metadata or database infrastructure.
 - Folder moves improve ownership and navigation; mixed responsibilities still
   need deliberate function boundaries and tests.
+
+## Workflow redesign principles
+
+Redesign one complete workflow at a time, including its callers, persistence,
+failure handling, and retirement of the old execution path. Settle the workflow's
+product and data-integrity requirements before implementation. Keep its concrete
+decisions in one feature plan; other documents link to that plan.
+
+- Give each responsibility one clear owner. Expose provider calls, transaction
+  boundaries, and other side effects. A direct function and an existing data
+  structure are preferable to another interface or framework without a concrete need.
+- Replace and remove: migrate callers, delete superseded implementations and
+  forwarding facades, and remove state no longer needed. Moving code into new
+  files is organization; it does not by itself reduce complexity.
+- Tests protect intended requirements, not every historical behavior. Rewrite or
+  delete tests tied to obsolete interfaces, representations, or incidental
+  behavior. Do not preserve production code solely to satisfy such tests. Cover
+  the intended replacement; investigate failures before deciding what to change.
+- Make persisted-data transitions explicit. Prefer migration or normalization at
+  an input boundary to carrying old representations through every runtime layer.
+  Retain compatibility only for an identified supported state and purpose.
+- Keep the task bounded. Necessary shared-caller updates are included; redesigning
+  neighboring workflows is separate work. A destination map does not authorize
+  creating every proposed package or moving every module at once.
+- Evaluate the final execution path and the concepts a maintainer must understand.
+  Report relocated code, eliminated mechanisms, and introduced mechanisms
+  separately. For a cleanup with little new capability, expect normal runtime
+  code to stay roughly flat or shrink; explain material growth. Keep migrations,
+  tests, and documentation separate from runtime counts. Do not sacrifice
+  readability or integrity checks to hit a line quota.
+
+Completion requires both meaningful validation and a simpler supported design.
+Passing old tests or deleting old filenames alone is insufficient.
 
 ## Eventual structure
 
@@ -74,7 +108,7 @@ backend/app/
 
 | Area | Evidence and implication |
 | --- | --- |
-| Tracking | `spotify_tracking/derive.py::prepare_tracking` mixes legacy policy, fetching, completion rules, and enrichment. Separate supplied-data completion rules from orchestration; renaming alone does not resolve this. |
+| Tracking | The original `derive.py` mixed legacy policy, fetching, completion rules, and enrichment. The tracking slice now separates provider work in `preparation.py` from supplied-data rules in `completion.py`. |
 | Connections | `credit_intelligence_service.py` is 1,364 lines covering query orchestration, contributor aggregation, pathfinding, and payload formatting. Decompose within the feature. Queries already use repositories; no additional persistence rewrite is implied. |
 | Artwork | `ArtworkStaticFiles` is FastAPI HTTP infrastructure. Cache code also mixes image/file operations with catalog batch maintenance. Relocation and responsibility extraction are separate tasks. |
 | Spotify | User-token tracking, OAuth connection lifecycle, and application-credential catalog lookup serve different use cases. Do not combine them solely because they use Spotify. |
@@ -90,9 +124,9 @@ to the same folder unless they start with `backend/app/`.
 
 | Current modules | Proposed home or decision |
 | --- | --- |
-| `spotify_tracking_service.py` | `spotify_tracking/entrypoints.py` |
-| `spotify_tracking/workflow.py`, `spotify_tracking/models.py` | Keep; clarify commit naming and scheduled-target ownership |
-| `spotify_tracking/derive.py` | `spotify_tracking/preparation.py`; extract provider-free rules into `completion.py` |
+| Former `spotify_tracking_service.py` | Moved to `spotify_tracking/entrypoints.py`. |
+| `spotify_tracking/workflow.py`, `spotify_tracking/models.py` | Retained. The workflow owns the commit and models owns the scheduled target. |
+| Former `spotify_tracking/derive.py` | Replaced by `spotify_tracking/preparation.py` and provider-free rules in `completion.py`. |
 | `spotify_access_service.py` | Keep the small shared live-sync eligibility policy |
 | `spotify_oauth_service.py` | Keep the distinct connection workflow for now |
 | `spotify_catalog_service.py` | Eventually `backend/app/clients/spotify_catalog.py`; retain application credentials |
@@ -139,13 +173,14 @@ The mapping accounts for all 38 non-marker modules.
 ## Decisions and implementation order
 
 - No architectural blocker was found in the tracking-first proposal.
-- Settle its per-run album-fact request deduplication behavior before implementation.
-- Implement tracking first, then shared metadata/root relocation within group 3.
+- The [tracking plan](spotify-tracking-structure-proposal.md) covers the
+  implemented per-run fact deduplication and completed-state retirement.
+- Shared metadata and MusicBrainz relocation remain later work.
 - Independently review Connections, artwork, imports, and auth as their workflows
   are touched. This broad review does not add those redesigns to group 3.
 - Keep mechanical moves separately reviewable from behavior-sensitive extractions.
-  Preserve routes, policies, matching rules, provider errors/retries, logging,
-  progress recovery, and commit boundaries; update every caller and mock target.
+  Preserve the explicit requirements of each workflow plan; update callers and
+  mock targets, and intentionally revise tests when supported behavior changes.
 
-The reviewer inspected code and callers only. No tests, migrations, provider
-calls, or application edits were performed for this review.
+This map records the completed tracking work and the proposed destinations for
+the remaining workflows.

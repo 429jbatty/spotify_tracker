@@ -53,12 +53,12 @@ class StructuredLoggingTests(unittest.TestCase):
             from unittest.mock import patch
             from structlog.contextvars import bind_contextvars
             from backend.app.logging_config import configure_logging
-            from backend.app.services.spotify_tracking_service import sync_scheduled_profile
+            from backend.app.services.spotify_tracking.entrypoints import sync_scheduled_profile
             configure_logging()
-            def fail(_target, _session, _spotify_client):
+            def fail(_target, _session):
                 bind_contextvars(user_id=42)
                 raise RuntimeError('offline')
-            with patch('backend.app.services.spotify_tracking_service.run_tracking', side_effect=fail):
+            with patch('backend.app.services.spotify_tracking.entrypoints.run_tracking', side_effect=fail):
                 try: sync_scheduled_profile('test', open_session=nullcontext)
                 except RuntimeError: pass
             logging.getLogger('test').info('outside_sync')

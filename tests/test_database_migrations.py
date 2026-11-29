@@ -5,13 +5,14 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from textwrap import dedent
 from unittest.mock import patch
 from uuid import UUID
 
 from alembic import command
+from alembic.operations import Operations
 from alembic.util import CommandError
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
@@ -40,7 +41,7 @@ class DatabaseMigrationTests(unittest.TestCase):
 
         self.assertEqual(self._schema_signature(self.engine), self._schema_signature(original))
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0002")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0003")
             self.assertEqual(connection.scalar(text("SELECT display_name FROM users WHERE slug = 'jacob'")), "Jacob")
             self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
@@ -171,6 +172,83 @@ class DatabaseMigrationTests(unittest.TestCase):
         initialize_database(self.engine)
         self.assertEqual(len(set(self._profile_uuids().values())), 2)
 
+
+    def _populate_completed_partials(self):
+        self._populate_baseline()
+        with patch.dict(os.environ, {"DATABASE_URL": self.url}):
+            command.upgrade(alembic_config(), "0002")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(
+                """
+                INSERT INTO albums_in_progress (
+                    id, user_id, spotify_album_id, album_name, artist, total_tracks, played_tracks,
+                    first_played, last_played, completion_logged
+                ) VALUES
+                    (11, 5, 'logged', 'Finished', 'Artist', 1, '["a"]', 'start', 'end', 1),
+                    (12, 5, 'unfinished', 'Unfinished', 'Artist', 2, '["a"]', 'start', 'end', 0),
+                    (13, 6, 'logged', 'Another partial', 'Artist', 2, '["a"]', 'start', 'end', NULL)
+                """
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO user_app_state (user_id, key, value) "
+                "VALUES (5, 'spotify_tracking_account', 'provider-a'), (6, 'spotify_tracking_account', NULL)"
+            )
+
+    def test_completed_partial_migration_keeps_unfinished_progress_and_history(self):
+        self._populate_completed_partials()
+        initialize_database(self.engine)
+        initialize_database(self.engine)
+
+        with self.engine.connect() as connection:
+            columns = {column["name"] for column in inspect(connection).get_columns("albums_in_progress")}
+            self.assertNotIn("completion_logged", columns)
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT id, user_id, spotify_album_id, played_tracks, first_played, last_played "
+                "FROM albums_in_progress ORDER BY id"
+            ).all(), [(12, 5, "unfinished", '["a"]', "start", "end"), (13, 6, "logged", '["a"]', "start", "end")])
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT user_id, key, value FROM user_app_state ORDER BY user_id, key"
+            ).all(), [(5, "spotify_tracking_account", "provider-a"), (6, "last_checked", "cursor"),
+                      (6, "spotify_tracking_account", None)])
+            self.assertEqual(connection.exec_driver_sql("SELECT user_id, album_id, your_tags FROM user_albums").all(),
+                             [(5, 10, '["test"]')])
+            self.assertEqual(connection.exec_driver_sql("SELECT id, user_id, album_id FROM album_listens").all(),
+                             [(50, 5, 10)])
+            self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
+
+        with patch.dict(os.environ, {"DATABASE_URL": self.url}):
+            command.downgrade(alembic_config(), "0002")
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT id, completion_logged FROM albums_in_progress ORDER BY id"
+            ).all(), [(12, None), (13, None)])
+
+    def test_failed_completed_partial_migration_restores_old_rows_and_schema(self):
+        self._populate_completed_partials()
+        original_batch = Operations.batch_alter_table
+
+        @contextmanager
+        def fail_after_batch(operations, table_name, *args, **kwargs):
+            with original_batch(operations, table_name, *args, **kwargs) as batch:
+                yield batch
+            raise RuntimeError("Simulated failure after dropping completion marker")
+
+        with patch.object(Operations, "batch_alter_table", fail_after_batch):
+            with self.assertRaisesRegex(RuntimeError, "Simulated failure after dropping completion marker"):
+                initialize_database(self.engine)
+
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0002")
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT id, completion_logged FROM albums_in_progress ORDER BY id"
+            ).all(), [(11, 1), (12, 0), (13, None)])
+            self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
+
+        initialize_database(self.engine)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql("SELECT id FROM albums_in_progress ORDER BY id").all(),
+                             [(12,), (13,)])
+
     def test_empty_version_table_does_not_bypass_legacy_guard(self):
         with self.engine.begin() as connection:
             connection.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)")
@@ -182,7 +260,7 @@ class DatabaseMigrationTests(unittest.TestCase):
         config = alembic_config()
         revisions = Path(config.get_main_option("script_location")) / "versions"
         config.set_main_option("version_locations", os.pathsep.join([str(revisions), str(self.directory)]))
-        (self.directory / "0003_test_revision.py").write_text(dedent(body))
+        (self.directory / "0004_test_revision.py").write_text(dedent(body))
         return patch("backend.app.database.migration_runtime.alembic_config", return_value=config)
 
     def test_later_batch_revision_preserves_listens_constraints_and_foreign_keys(self):
@@ -201,8 +279,8 @@ class DatabaseMigrationTests(unittest.TestCase):
             from alembic import op
             import sqlalchemy as sa
 
-            revision = "0003"
-            down_revision = "0002"
+            revision = "0004"
+            down_revision = "0003"
 
             def upgrade():
                 with op.batch_alter_table("album_listens", recreate="always") as batch:
@@ -213,7 +291,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             initialize_database(self.engine)
 
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0003")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
             self.assertEqual(
                 connection.execute(text("SELECT id, album_id, listened_at, source, provenance FROM album_listens")).all(),
                 [(50, 10, "2026-01-01", "manual", "manual")],
@@ -234,8 +312,8 @@ class DatabaseMigrationTests(unittest.TestCase):
             from alembic import op
             import sqlalchemy as sa
 
-            revision = "0003"
-            down_revision = "0002"
+            revision = "0004"
+            down_revision = "0003"
 
             def upgrade():
                 op.create_table("partial_upgrade", sa.Column("id", sa.Integer(), primary_key=True))
@@ -247,7 +325,7 @@ class DatabaseMigrationTests(unittest.TestCase):
         initialize_database(self.engine)
         self.assertFalse(inspect(self.engine).has_table("partial_upgrade"))
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0002")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0003")
 
     def test_migration_cannot_commit_invalid_foreign_keys(self):
         self._populate_baseline()
@@ -255,8 +333,8 @@ class DatabaseMigrationTests(unittest.TestCase):
         with self._add_test_revision("""
             from alembic import op
 
-            revision = "0003"
-            down_revision = "0002"
+            revision = "0004"
+            down_revision = "0003"
 
             def upgrade():
                 op.execute("UPDATE album_listens SET user_id = 999 WHERE id = 50")
@@ -265,7 +343,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 initialize_database(self.engine)
 
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0002")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0003")
             self.assertEqual(connection.scalar(text("SELECT user_id FROM album_listens WHERE id = 50")), 5)
             self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
 
@@ -299,7 +377,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 child.stdout.close()
 
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0002")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0003")
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 1)
 
     def test_file_lock_times_out_before_starting_sqlite_initialization(self):
@@ -321,5 +399,5 @@ class DatabaseMigrationTests(unittest.TestCase):
             first.result(timeout=5)
             second.result(timeout=5)
         with engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0002")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0003")
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 1)

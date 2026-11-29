@@ -93,7 +93,6 @@ class AlbumInProgress(BaseModel):
     played_tracks: list[str]
     first_played: str
     last_played: str
-    completion_logged: bool | None = None
 
 
 class AlbumState(BaseModel):

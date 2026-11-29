@@ -15,7 +15,7 @@ from backend.app.database.repositories.spotify_tracking_state import CHECKPOINT_
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.schema import initialize_database
 from backend.app.database.transactions import begin_write
-from backend.app.services import spotify_tracking_service
+from backend.app.services.spotify_tracking import entrypoints
 from backend.app.services.spotify_tracking.models import TrackingConflict, TrackingFailed
 from backend.app.services.spotify_tracking.workflow import run_tracking
 from tests.spotify_tracking_fixture import SpotifyTrackingFixture
@@ -114,7 +114,7 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
         self.assertEqual(self.snapshot().guard.generation, first_attempt.guard.generation)
 
         recent = [self.play(self.first), self.play(self.second, track_id="other"), self.play(self.third)]
-        self.spotify.fetch_album_metadata.return_value = {"album_type": "album", "total_tracks": 2}
+        self.spotify.fetch_album_facts.return_value = {"album_type": "album", "total_tracks": 2}
         self.spotify.fetch_recent_tracks.side_effect = lambda cursor: [
             play for play in recent if cursor is None or play["played_at"] > cursor
         ]
@@ -139,7 +139,7 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
                 self.assertEqual(self.run_sync()["completed_albums"], 0)
                 self.assertEqual((self.snapshot().cursor, self.snapshot().partials), (self.first, {}))
                 self.assertEqual(self.state()["completed_albums"], {})
-        self.spotify.fetch_album_metadata.assert_not_called()
+        self.spotify.fetch_album_facts.assert_not_called()
 
     def test_empty_legacy_fetch_still_sets_a_cursor_for_the_next_run(self):
         with self.sessions() as session:
@@ -218,11 +218,11 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
     def test_invalid_tracking_contexts_are_rejected_before_opening_sessions(self):
         sessions = Mock()
         with self.assertRaises(TypeError):
-            spotify_tracking_service.sync_owned_profile("listener", open_session=sessions)
+            entrypoints.sync_owned_profile("listener", open_session=sessions)
         with self.assertRaises(TypeError):
-            spotify_tracking_service.sync_scheduled_profile(self.profile, open_session=sessions)
+            entrypoints.sync_scheduled_profile(self.profile, open_session=sessions)
         with self.assertRaises(TypeError):
-            run_tracking(object(), sessions, self.spotify_client)
+            run_tracking(object(), sessions)
         with self.assertRaises(TypeError):
             AuthorizedProfile(self.user_id, self.profile.profile_uuid, "listener", None)
         sessions.assert_not_called()
@@ -287,7 +287,7 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
             "source": "musicbrainz",
             "tracklist": [{"title": "Track", "credits": [["Producer", "producer"]]}],
         }
-        self.spotify.fetch_album_metadata.return_value = {"album_type": "album", "total_tracks": 1}
+        self.spotify.fetch_album_facts.return_value = {"album_type": "album", "total_tracks": 1}
 
         for owner, method in (
             (SpotifyTrackingRepository, "stage_completed_listen"),
@@ -325,7 +325,7 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
         with patch.dict("os.environ", {"DATABASE_URL": self.database_url}), patch.object(
             SpotifyCredentialsRepository, "stage_sync_error", side_effect=RuntimeError("could not write status"),
         ), capture_logs() as events:
-            outcomes = spotify_tracking_service.run_tracking_for_all_users()
+            outcomes = entrypoints.run_tracking_for_all_users()
         self.assertEqual(outcomes["listener"], {"error": str(TrackingFailed())})
         self.assertEqual(outcomes["other"]["tracks_fetched"], 0)
         self.assertTrue(any(event["event"] == "spotify_sync_error_status_write_failed" for event in events))
@@ -345,6 +345,6 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
         with patch.dict("os.environ", {"DATABASE_URL": self.database_url}), patch(
             "backend.app.database.engine.create_engine", wraps=create_engine,
         ) as engines:
-            self.assertEqual(spotify_tracking_service.run_tracking_for_default_user()["completed_albums"], 1)
+            self.assertEqual(entrypoints.run_tracking_for_default_user()["completed_albums"], 1)
         self.assertEqual(engines.call_count, 1)
         self.assertEqual(self.state(user_id)["completed_albums"]["Artist - Record"]["listen_history"], [self.first])

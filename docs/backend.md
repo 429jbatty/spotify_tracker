@@ -48,9 +48,13 @@ scheduled tracking entry points.
 ## Spotify live tracking
 
 Manual sync, `make track`, and `make track-all` use the same workflow in
-`backend/app/services/spotify_tracking/`. It reads a consistent tracking
-snapshot, prepares completion candidates outside SQLite, and appends listens
-in the same transaction that saves progress and sync status. The profile UUID
+`backend/app/services/spotify_tracking/`. `entrypoints.py` handles dispatch and
+outcomes. `workflow.py` reads a consistent tracking snapshot, calls
+`preparation.py` outside SQLite, then appends listens in the transaction that
+saves progress and sync status. Preparation fetches Spotify plays and album
+facts through `backend/app/clients/spotify_user.py`, runs the supplied-data
+rules in `completion.py`, and enriches completion candidates using shared
+MusicBrainz metadata matching. The profile UUID
 guards against profile replacement. The generation check guards against newer
 checkpoints, restores, and connection changes. Scheduled runs continue to the
 next profile after a failure.
@@ -97,7 +101,7 @@ The rebuild reads both tuple credits and enriched credit objects.
 - Do not bypass import review behavior when a source session is plausible but
   below confidence thresholds.
 - Keep schema initialization idempotent because app startup calls it.
-- Treat `tracking.py`, `album_metadata_service.py`, and
+- Treat `album_metadata_service.py` and
   `metadata_refresh_service.py` as active backend modules, not archival files.
 - Add tests for route behavior, service behavior, repository persistence, and
   schema changes when changing those surfaces.
