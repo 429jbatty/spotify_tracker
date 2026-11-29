@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.engine import get_engine
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, seed_album_state
 from backend.app.database.models import (
     Album,
     AlbumCreditFact,
@@ -30,7 +30,6 @@ from backend.app.database.models import (
     User,
 )
 from backend.app.database.repositories.album_library import AlbumLibrary
-from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.job_database import job_session
 from backend.app.services import auth_service, import_service, spotify_catalog_service
@@ -114,14 +113,14 @@ class ApiImportTests(unittest.TestCase):
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
         with session_factory() as session:
-            repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
-            AlbumStateRepository(session, repository.user).replace(state or sample_album_state())
+            user = UserRepository(session).ensure_default_user()
+            seed_album_state(session, user, state or sample_album_state())
             account = auth_service.create_account(
                 session,
                 email="owner@example.com",
                 password="correct-horse-battery-staple",
             )
-            repository.user.owner_account_id = account.id
+            user.owner_account_id = account.id
             token = auth_service.create_session(session, account=account)
             session.commit()
 
@@ -168,7 +167,8 @@ class ApiImportTests(unittest.TestCase):
 
             with session_factory() as session:
                 repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
-                AlbumStateRepository(session, repository.user).replace(
+                seed_album_state(
+                    session, repository.user,
                     {
                         "last_checked": None,
                         "albums_in_progress": {},

@@ -7,9 +7,8 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, seed_album_state
 from backend.app.main import create_app
-from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services import auth_service
 
@@ -49,8 +48,7 @@ class MultiUserAlbumStateTests(unittest.TestCase):
         engine = create_schema(database_url)
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
         with session_factory() as session:
-            repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-            repository.replace(sample_album_state())
+            seed_album_state(session, UserRepository(session).ensure_default_user(), sample_album_state())
 
         patcher = patch.dict(
             "os.environ",

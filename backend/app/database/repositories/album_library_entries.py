@@ -1,4 +1,4 @@
-"""Staged membership and listen operations shared by library and snapshot writes."""
+"""Staged membership and listen operations shared by library and tracking writes."""
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -41,14 +41,10 @@ def stage_listen_if_new(session: Session, user_id: int, album: Album, timestamp:
     """Check persisted timestamps before staging a listen."""
     if find_listen(session, user_id, album.id, timestamp) is not None:
         return False
-    stage_listen(session, user_id, album, timestamp)
-    return True
-
-
-def stage_listen(session: Session, user_id: int, album: Album, timestamp: str) -> None:
     session.add(AlbumListen(
         user_id=user_id, album_id=album.id, listened_at=timestamp, source=album.source,
     ))
+    return True
 
 
 def delete_memberships_and_listens(session: Session, user_id: int, album_ids: list[int]) -> None:

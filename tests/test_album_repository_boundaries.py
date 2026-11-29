@@ -360,40 +360,6 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
             row = session.scalars(select(ImportedListeningEvent)).one()
             self.assertEqual((row.match_status, row.album_id), ("duplicate_listen", None))
 
-    def test_snapshot_replaces_then_extends_history_for_shared_input_identity(self):
-        with self.sessions() as session:
-            user = UserRepository(session).ensure_default_user()
-            library = AlbumLibrary(session, user)
-            result = library.add_album(
-                {"artist": "Artist", "name": "Canonical", "release_group_mbid": "group"},
-                listen_date="2026-01-01",
-            )
-            album_id = result.change.album_id
-            self.assertEqual(result.change.listens_added, ("2026-01-01",))
-            library.set_feedback(album_id, rating=8, notes="Keep feedback")
-            snapshot = AlbumStateRepository(session, user)
-            snapshot.replace({
-                "completed_albums": {
-                    "Artist - Canonical": {
-                        "release_group_mbid": "group",
-                        "listen_history": ["2026-02-01", "2026-02-01"],
-                    },
-                    "Artist - Alternate": {
-                        "release_group_mbid": "group",
-                        "listen_history": ["2026-02-01", "2026-03-01"],
-                    },
-                },
-            })
-
-        with self.sessions() as session:
-            user = UserRepository(session).ensure_default_user()
-            completed = AlbumStateRepository(session, user).load()["completed_albums"]
-            self.assertEqual(list(completed), ["Artist - Canonical"])
-            record = completed["Artist - Canonical"]
-            self.assertEqual(record["id"], album_id)
-            self.assertEqual(record["listen_history"], ["2026-02-01", "2026-03-01"])
-            self.assertEqual((record["rating"], record["notes"]), (8, "Keep feedback"))
-
     def test_bulk_reads_keep_profile_data_order_and_constant_statement_counts(self):
         with self.sessions() as session:
             users = UserRepository(session)

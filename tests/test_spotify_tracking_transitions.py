@@ -39,7 +39,7 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
     def test_replacements_reset_progress_unless_the_known_origin_matches(self):
         self.spotify.fetch_recent_tracks.return_value = [self.play(self.first)]
         self.run_sync()
-        self.restore_progress({"partial": self.partial(self.first)}, cursor=self.first)
+        self.seed_progress({"partial": self.partial(self.first)}, cursor=self.first)
         current = self.snapshot()
         successful_sync = self.credentials().last_successful_sync_at
         self.spotify.fetch_recent_tracks.side_effect = RuntimeError("provider-secret")
@@ -63,7 +63,7 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
         self.disconnect()
         self.assertEqual(self.snapshot().guard.generation, disconnected.guard.generation)
 
-        self.restore_progress({"partial": self.partial(self.second)}, cursor=self.second)
+        self.seed_progress({"partial": self.partial(self.second)}, cursor=self.second)
         self.assertEqual(self.snapshot().account, disconnected.account)
         self.replace_credentials("provider-a")
         self.assertEqual(self.snapshot().cursor, self.second)
@@ -71,7 +71,7 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
 
         for account_id in ("provider-b", None, None, "provider-a"):
             with self.subTest(account_id=account_id):
-                self.restore_progress({"partial": self.partial(self.third)}, cursor=self.third)
+                self.seed_progress({"partial": self.partial(self.third)}, cursor=self.third)
                 self.replace_credentials(account_id)
                 reset = self.snapshot()
                 self.assertTrue(reset.account.is_recorded)
@@ -81,7 +81,7 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
 
     def test_same_unknown_connection_reuses_progress(self):
         self.replace_credentials(None)
-        self.restore_progress({"partial": self.partial(self.first)}, cursor=self.first)
+        self.seed_progress({"partial": self.partial(self.first)}, cursor=self.first)
         self.assertTrue(self.snapshot().account.is_recorded)
         self.assertIsNone(self.snapshot().account.spotify_user_id)
         self.assertEqual(self.run_sync()["completed_albums"], 1)
@@ -90,7 +90,7 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
         self.assertEqual(self.state()["last_checked"], self.first)
 
     def test_legacy_checkpoint_keeps_cursor_without_replaying_or_completing_old_partials(self):
-        self.restore_progress({"partial": self.partial(self.third, total_tracks=2)}, cursor=self.third)
+        self.seed_progress({"partial": self.partial(self.third, total_tracks=2)}, cursor=self.third)
         with self.sessions() as session:
             album_id = self.add_album(session)
             AlbumLibrary(session, session.get(User, self.user_id)).add_listen(album_id, self.second)
@@ -129,7 +129,7 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
     def test_legacy_missing_or_invalid_cursor_only_establishes_baseline(self):
         for cursor in (None, "invalid"):
             with self.subTest(cursor=cursor):
-                self.restore_progress({"partial": self.partial(self.first)}, cursor=cursor)
+                self.seed_progress({"partial": self.partial(self.first)}, cursor=cursor)
                 with self.sessions() as session:
                     session.execute(delete(UserAppState).where(
                         UserAppState.user_id == self.user_id, UserAppState.key == CHECKPOINT_ACCOUNT,
@@ -280,7 +280,7 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
         self.assertIsNone(self.credentials().last_sync_error)
 
     def test_staged_listens_credits_progress_and_status_roll_back_on_failure(self):
-        self.restore_progress({"older-partial": self.partial(self.first, total_tracks=10)}, cursor=self.first)
+        self.seed_progress({"older-partial": self.partial(self.first, total_tracks=10)}, cursor=self.first)
         before = self.snapshot()
         self.spotify.fetch_recent_tracks.return_value = [self.play(self.second)]
         self.metadata.return_value = {

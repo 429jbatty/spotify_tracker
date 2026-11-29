@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, seed_album_state
 from backend.app.database.models import Album, UserAlbum
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.repositories.album_library import AlbumLibrary
@@ -95,8 +95,8 @@ class DedupeAlbumsScriptTests(unittest.TestCase):
         engine = create_schema(database_url)
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
         with session_factory() as session:
-            repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
-            AlbumStateRepository(session, repository.user).replace(state or duplicate_state())
+            user = UserRepository(session).ensure_default_user()
+            seed_album_state(session, user, state or duplicate_state())
         return session_factory
 
     def test_find_duplicate_groups_reports_safe_and_review_groups(self):

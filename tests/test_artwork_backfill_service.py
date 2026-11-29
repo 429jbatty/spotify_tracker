@@ -5,10 +5,9 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, seed_album_state
 from backend.app.database.models import Album
 from backend.app.database.repositories.album_catalog import AlbumCatalog
-from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services.artwork_backfill_service import ArtworkBackfillService
 
@@ -58,8 +57,7 @@ class ArtworkBackfillServiceTests(unittest.TestCase):
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
         session = session_factory()
         user = UserRepository(session).ensure_default_user()
-        repository = AlbumStateRepository(session, user)
-        repository.replace(state or album_state())
+        seed_album_state(session, user, state or album_state())
         return session, AlbumCatalog(session)
 
     def test_dry_run_finds_artwork_without_writing(self):

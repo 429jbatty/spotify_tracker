@@ -10,7 +10,7 @@ import metadata_refresh_service as refresh
 from backend.app.album_identity import normalized_artist_title_identity
 from backend.app.database.models import Album
 from backend.app.job_database import job_session
-from tests.database_helpers import load_default_album_state, restore_default_album_state
+from tests.database_helpers import load_default_album_state, seed_default_album_state
 
 
 def state_with_album():
@@ -42,7 +42,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
     def test_refresh_album_preserves_listen_history_and_replaces_metadata(self):
         state = state_with_album()
 
-        restore_default_album_state(state)
+        seed_default_album_state(state)
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
             return_value={
@@ -80,7 +80,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
             }
         )
 
-        restore_default_album_state(state)
+        seed_default_album_state(state)
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
             return_value={
@@ -115,7 +115,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
             }
         )
 
-        restore_default_album_state(state)
+        seed_default_album_state(state)
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
             return_value={
@@ -139,7 +139,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
     def test_refresh_album_updates_key_when_canonical_metadata_changes(self):
         state = state_with_album()
 
-        restore_default_album_state(state)
+        seed_default_album_state(state)
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
             return_value={
@@ -186,7 +186,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
                 "source": "musicbrainz",
             }
 
-        restore_default_album_state(state)
+        seed_default_album_state(state)
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
             side_effect=fake_metadata,
@@ -201,7 +201,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
     def test_refresh_all_skips_low_confidence_metadata_without_overwriting(self):
         state = state_with_album()
 
-        restore_default_album_state(state)
+        seed_default_album_state(state)
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
             return_value={
@@ -224,7 +224,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         self.assertEqual(album["release_year"], 1999)
 
     def test_refresh_album_and_save_uses_direct_sqlite_update(self):
-        restore_default_album_state(state_with_album())
+        seed_default_album_state(state_with_album())
 
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
@@ -237,9 +237,6 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         ), patch(
             "backend.app.database.repositories.album_state.AlbumStateRepository.load",
             side_effect=AssertionError("load_state should not be called"),
-        ), patch(
-            "backend.app.database.repositories.album_state.AlbumStateRepository.replace",
-            side_effect=AssertionError("save_state should not be called"),
         ):
             result = refresh.refresh_album_and_save(key="Artist - Old Title")
 
@@ -257,7 +254,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         )
 
     def test_key_refresh_rejects_a_concurrent_rename_during_remote_lookup(self):
-        restore_default_album_state(state_with_album())
+        seed_default_album_state(state_with_album())
 
         def rename_during_lookup(*_args, **_kwargs):
             with job_session(initialize=False) as other_session:
@@ -299,7 +296,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         state = state_with_album()
         key = "Artist - Old Title"
         state["completed_albums"][key]["_manual_input_identity"] = "original"
-        restore_default_album_state(state)
+        seed_default_album_state(state)
 
         def update_identity_during_lookup(*_args, **_kwargs):
             with job_session(initialize=False) as other_session:
@@ -339,7 +336,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
                 "source": "musicbrainz",
             }
 
-        restore_default_album_state(state)
+        seed_default_album_state(state)
 
         with patch(
             "metadata_refresh_service.metadata_service.get_album_metadata",
@@ -347,9 +344,6 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         ), patch(
             "backend.app.database.repositories.album_state.AlbumStateRepository.load",
             side_effect=AssertionError("load_state should not be called"),
-        ), patch(
-            "backend.app.database.repositories.album_state.AlbumStateRepository.replace",
-            side_effect=AssertionError("save_state should not be called"),
         ):
             results = refresh.refresh_all_albums_and_save()
 

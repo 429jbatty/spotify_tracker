@@ -252,9 +252,9 @@ artwork before it restarts the API.
 
 Repeat the quiescence steps and take a separate backup before a code rollback
 or database restore. Restore the on-disk SQLite database while all writers are
-stopped. A rollback restores the full-snapshot writer. Keep its timer and
-manual sync disabled until the compatible upgrade, or run it exclusively while
-all other writers are stopped. Before upgrading again after old binaries have written, delete the
+stopped. If rolling back to code from before the cutover, keep the legacy
+writer’s timer and manual sync disabled until the compatible upgrade, or run
+it exclusively while all other writers are stopped. Before upgrading again after old binaries have written, delete the
 affected profiles' `spotify_tracking_generation` and `spotify_tracking_account`
 rows from `user_app_state` while all writers are stopped. The first successful
 upgraded sync will then re-establish progress from the current connection.

@@ -9,8 +9,8 @@ Replace live Spotify tracking's full-library snapshot write with one workflow
 that appends new listens and checkpoints tracking state. Route manual sync and
 both standalone jobs through it. Preserve the completion threshold, 48-hour
 stale rule, Spotify album eligibility, MusicBrainz matching, and frontend album
-state. Keep snapshot replacement for restores and fixtures. This slice adds no
-play ledger, queue, lease, or general transaction framework.
+state. Profile exports are a read view. Restore from a SQLite backup with all
+writers stopped using the [deployment recovery procedure](deployment.md#recover-a-failed-deployment).
 
 ## Files and repository contracts
 
@@ -25,7 +25,8 @@ play ledger, queue, lease, or general transaction framework.
 | `database/transactions.py` | Start or reuse the explicit SQLite read transaction and write lock on the caller's session. |
 | `database/repositories/spotify_tracking_repository.py` | Read the guard and full tracking snapshot. Resolve album identity and stage completed listens under the caller's write lock. |
 | `database/repositories/spotify_tracking_state.py` | Read and stage cursor, partials, deferred completions, checkpoint account, and opaque generation in the caller's transaction. |
-| `database/repositories/album_catalog.py` and `album_state.py` | Expose catalog candidate and create operations. Restore reuses the shared state functions in its existing commit. |
+| `database/repositories/album_catalog.py` | Resolve catalog candidates and stage album creation or metadata fills. |
+| `database/repositories/album_state.py` | Read a profile’s album state for the API and export. |
 | `database/repositories/spotify_credentials_repository.py` | Stage tracking success and error status on the checked credential row. Connection changes fence earlier tracking work and commit together with OAuth state consumption. |
 
 Paths are under `backend/app/`. Reads return detached projections. The
@@ -99,8 +100,7 @@ Preparation uses an unambiguous exact-key membership hint to skip repeat
 enrichment. Otherwise it calls the shared MusicBrainz metadata service once per
 source artist/title per sync. An empty match can create a fallback with Spotify
 artist/title, `entry_source=spotify_sync`, and `source=unknown`. Provider failures reach the sanitized workflow boundary.
-`AlbumStateRepository.replace` is used for full snapshot restores. The album
-state read projection computes recent albums from persisted listens.
+The album-state read projection computes recent albums from persisted listens.
 
 The checkpoint retains Spotify album ID, source artist/title, and listen time
 when the catalog offers no safe match. These listens already reached the
@@ -157,10 +157,9 @@ memberships that actually commit for
 `net_album_count_change`. Keep `tracks_fetched` as the number of fetched plays
 and `completed_albums` as the number of resolved completion candidates, including
 ones whose exact timestamps already exist. `deferred_completions` counts all
-completions still awaiting a safe catalog match after the checkpoint. Snapshot
-restore groups histories by display name and explicit release-group identity to
-preserve distinct editions.
-Enrichment preserves each existing catalog key, including its suffix.
+completions still awaiting a safe catalog match after the checkpoint. Album-state
+reads retain distinct releases and histories by their stored keys. Enrichment
+preserves each existing catalog key, including its suffix.
 
 ## Generation and account transitions
 
@@ -173,20 +172,10 @@ Enrichment preserves each existing catalog key, including its suffix.
 
 The existing `(user_id, key)` constraint protects initialization. Generate a new
 value for every successful checkpoint, even a no-track checkpoint, and for
-`connect_profile`, `upsert_credentials`, an actual disconnect, and
-`AlbumStateRepository.replace`. Lock before reading state that controls these
-writes and rotate the generation in the same transaction as their effects.
-Restore and credential writers already holding the write lock reuse that
-transaction. Other callers start an immediate transaction before reading the
-state they will modify.
-Profile deletion deletes these rows; a missing or new token rejects a stale run
-even if SQLite reuses the profile ID. Treat restore as a same-profile,
-same-account operation because its payload has no source account. Use
-the connected credential's account ID, including explicit NULL if the ID is
-unknown. If disconnected, retain the stored origin. Restore the cursor and
-unfinished partials. Discard completed partials from old snapshots before
-reconciling progress. A full snapshot restore replaces progress and clears
-deferred completions from the previous checkpoint.
+`connect_profile`, `upsert_credentials`, and an actual disconnect. Acquire the
+write lock before reading state that controls these writes. Rotate the generation
+in the same transaction as their effects. Profile deletion also deletes these
+rows. A stale run is rejected even if SQLite reuses the profile ID.
 
 | Operation and account state | Cursor, partials, and deferred completions | Checkpoint account and status |
 | --- | --- | --- |
@@ -239,10 +228,11 @@ sessions, deterministic barriers, and mocked Spotify and MusicBrainz adapters.
 - Write an album, listen, feedback, shared metadata, and an import during paused
   provider work. Verify the checkpoint preserves them. Exercise repeat rename,
   removal, merge, enriched aliases, same-name release groups, and concurrent
-  catalog creation. Round-trip the same-name groups through snapshot restore.
+  catalog creation. Verify the album-state read keeps both same-name groups and
+  their histories.
 - Arrange two runs with the same generation to checkpoint in reverse order.
-  Cover stale snapshot restoration, empty results, separate users, and reads
-  spanning attempted concurrent writes.
+  Cover stale checkpoints, empty results, separate users, and reads spanning
+  attempted concurrent writes.
 - Revoke manual ownership or Spotify eligibility during provider work, replace
   credentials, disconnect and reconnect, and delete and recreate a profile.
   Verify old work cannot write. Exercise all account transitions and repeated

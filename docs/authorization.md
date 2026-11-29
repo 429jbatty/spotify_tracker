@@ -121,8 +121,7 @@ Both modes compare the captured profile ID, UUID, Spotify account, checkpoint
 account, credentials, and generation. Manual tracking checks that the
 initiating account still owns the profile. Checkpoint and failure-status
 writes both validate under the same lock that protects their effects.
-Credential changes, restore, and successful checkpoints retain their
-existing generation updates.
+Credential changes and successful checkpoints rotate the tracking generation.
 
 ## Schema upgrade
 

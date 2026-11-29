@@ -10,7 +10,6 @@ from structlog.testing import capture_logs
 from backend.app.database.models import Album, AlbumListen, ImportedListeningEvent, ImportSession, User
 from backend.app.database.repositories import spotify_tracking_state
 from backend.app.database.repositories.album_library import AlbumLibrary
-from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
 from backend.app.database.repositories.user_repository import UserRepository
@@ -212,7 +211,7 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
         self.assertTrue(self.snapshot().guard.spotify_sync_enabled)
 
     def test_read_snapshot_does_not_mix_credential_and_progress_versions(self):
-        self.restore_progress({"partial": self.partial(self.first)}, cursor=self.first)
+        self.seed_progress({"partial": self.partial(self.first)}, cursor=self.first)
         read_guard, release_snapshot = Event(), Event()
         with ThreadPoolExecutor(max_workers=1) as executor, patch.object(
             spotify_tracking_state, "read_partials",
@@ -248,20 +247,6 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
 
         return pause
 
-    def test_restore_while_fetching_fences_checkpoint(self):
-        def restore(_cursor):
-            self.restore_progress({"partial": self.partial(self.second)}, cursor=self.second)
-            return [self.play(self.third)]
-
-        self.spotify.fetch_recent_tracks.side_effect = restore
-        with self.assertRaises(TrackingConflict):
-            self.run_sync()
-        state = self.state()
-        self.assertEqual((state["last_checked"], state["albums_in_progress"]), (
-            self.second, {"partial": self.partial(self.second)},
-        ))
-        self.assertEqual(state["completed_albums"], {})
-
     def test_later_writes_survive_a_stale_error(self):
         def fetch(_cursor):
             self.spotify.fetch_recent_tracks.side_effect = None
@@ -282,7 +267,7 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
             self.assertIsNone(credentials.last_sync_error)
 
     def test_album_fact_failure_does_not_commit_progress_or_completions(self):
-        self.restore_progress({"partial": self.partial(self.first)}, cursor=self.first)
+        self.seed_progress({"partial": self.partial(self.first)}, cursor=self.first)
         before = self.snapshot()
         self.spotify.fetch_recent_tracks.return_value = [self.play(self.second)]
         self.spotify.fetch_album_facts.side_effect = RuntimeError("provider unavailable")
@@ -321,16 +306,12 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
         ])
 
     def test_empty_fetch_completes_eligible_partials_and_removes_stale_ones(self):
-        self.restore_progress({
+        self.seed_progress({
             "stale": self.partial(self.old, title="Stale"),
             "just-under": self.partial(self.first, title="Below Threshold", total_tracks=2),
             "complete": {
                 **self.partial(self.second, title="Threshold", total_tracks=10),
                 "played_tracks": [f"track-{i}" for i in range(9)],
-            },
-            "already-logged": {
-                **self.partial(self.first, title="Already Logged"),
-                "completion_logged": True,
             },
         }, cursor=self.first)
         self.assertEqual(self.run_sync(), {
@@ -390,7 +371,7 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
         self.assertEqual(self.state()["completed_albums"], {})
         self.assertIsNone(self.state()["last_checked"])
 
-    def test_snapshot_round_trip_keeps_same_name_release_groups_and_histories(self):
+    def test_album_state_reads_keep_same_name_release_groups_and_histories(self):
         with self.sessions() as session:
             self.add_album(session, group="first-group")
         self.spotify.fetch_recent_tracks.return_value = [self.play(self.first, title="Record (Second Edition)")]
@@ -398,15 +379,11 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
             "artist": "Artist", "name": "Record", "release_group_mbid": "second-group",
         }
         self.run_sync()
-        before = self.state()
+        records = self.state()["completed_albums"]
         self.assertEqual({
             record["release_group_mbid"]: record["listen_history"]
-            for record in before["completed_albums"].values()
+            for record in records.values()
         }, {"first-group": [self.old], "second-group": [self.first]})
-
-        with self.sessions() as session:
-            AlbumStateRepository(session, session.get(User, self.user_id)).replace(before)
-        self.assertEqual(self.state()["completed_albums"], before["completed_albums"])
 
     def test_exact_group_wins_over_an_unchanged_ungrouped_membership(self):
         with self.sessions() as session:

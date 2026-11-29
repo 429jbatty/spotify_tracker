@@ -39,17 +39,17 @@ deployment, set `DATA_DIR` outside the repo and back it up.
 - `AlbumLibrary(session, user)` owns a profile's collection, listens and
   annotations. Library commands that change shared metadata rebuild credit
   facts in the same transaction.
-- `AlbumStateRepository(session, user)` loads or replaces a profile's complete
-  snapshot, including its tracking cursor and in-progress albums. Snapshot
-  reads retrieve memberships and ordered listens in two queries. Replacement is
-  available for restores and fixtures and rotates the tracking generation.
+- `AlbumStateRepository(session, user)` reads a profile's album state for the
+  API and export, including its tracking cursor and in-progress albums. The
+  library projection reads memberships and ordered listens in two queries.
   Import matching reads its own catalog projection without loading listens or
   feedback.
 - `SpotifyTrackingRepository(session)` reads the composite tracking snapshot
   and guard. It resolves album identity and stages listens, new catalog rows,
   and memberships in the workflow's transaction.
 - `spotify_tracking_state.py` shares cursor, partials, deferred completions,
-  checkpoint account, and generation persistence across tracking, restore, and credential commands.
+  checkpoint account, and generation persistence across tracking and credential
+  commands.
 - `SpotifyCredentialsRepository(session)` owns credentials, OAuth states, and
   staging sync status on the credential row.
 - User lookup and creation belong in `backend/app/database/repositories/user_repository.py`.
@@ -90,9 +90,7 @@ recreate the `users_profile_uuid_immutable` trigger.
 Revision `0003` discards tracking partials marked complete and removes their
 `completion_logged` column. Unfinished partials, listen history, memberships,
 the cursor, and checkpoint account attribution are preserved. Downgrade adds
-back a nullable column and cannot recover the discarded rows. Snapshot restore
-also discards old completed partials and strips false or null markers from
-unfinished ones before reconciling progress.
+back a nullable column and cannot recover the discarded rows.
 
 Apply the reviewed migration to a populated, disposable database before
 deploying it.
@@ -142,7 +140,6 @@ methods leave session and transaction completion to the caller.
 | Tracking read and generation initialization | The workflow closes the read transaction before provider calls. If needed, it initializes the generation in a separate guarded write, commits only that initialization, and rereads with a fresh session. |
 | Tracking checkpoint | The workflow checks guards under the write lock and commits listens, catalog, membership, credits, progress, checkpoint account, success status, and generation once. |
 | Tracking failure status | The workflow opens a fresh locked transaction and commits the error only if the captured guard and checkpoint account still match. |
-| Snapshot restore | `AlbumStateRepository.replace` commits the restored collection, progress, checkpoint account, generation, and credit changes once. |
 | Credential and OAuth state commands | `create_oauth_state`, `discard_oauth_state`, `connect_profile`, `upsert_credentials`, and `delete_for_user` each own their existing commit. |
 | Album library | Commands keep their own commits. `stage_*` methods leave commit to the caller. |
 | Authorization and OAuth provider exchange | `begin_profile_write` rolls back the authorization read before taking the write lock and rechecking the profile ID, UUID, and owner. The Spotify callback rolls back before the provider exchange. Disconnect releases its read before the locked ownership recheck. |
@@ -159,13 +156,13 @@ The generation and origin use the existing app-state table.
 ## Repository Rules
 
 - Preserve the distinction between shared album metadata and user-scoped state.
-- Keep save/load behavior frontend-compatible with `AlbumState` in
+- Keep the album-state and export read contract compatible with `AlbumState` in
   `backend/app/schemas.py`.
 - Preserve listen history when refreshing metadata.
 - Preserve local artwork paths when refreshed metadata only changes remote data.
 - Keep queries and bulk writes in repositories. Services own workflow decisions
   and can stage field changes on records loaded in their unit of work.
-- Pass the `User` resolved in the current session to the library or snapshot
+- Pass the `User` resolved in the current session to the library or album-state
   repository. Owner dependencies return scalar `AuthorizedProfile` values.
   Protected effects reload the profile identified by that context under the
   SQLite write lock. Catalog-only jobs require a session.
@@ -174,8 +171,8 @@ The generation and origin use the existing app-state table.
   after commit. Import review stages collection, feedback, and event updates
   in one write transaction. Automatic import candidates keep their existing
   library and candidate checkpoints.
-- Snapshot replacement and profile deletion can remove catalog entries with
-  no memberships. Import cleanup also requires that no global listens remain.
+- Removing an album from a library or deleting a profile can remove catalog
+  entries with no memberships. Import cleanup also requires that no global listens remain.
 - Explicit maintenance scripts may query the database directly for scoped
   audits, migrations, and repairs.
 

@@ -7,7 +7,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, seed_album_state
 from backend.app.main import create_app
 from backend.app.database.models import Album
 from backend.app.database.repositories.album_library import AlbumLibrary
@@ -42,7 +42,7 @@ class ApiAlbumActionTests(unittest.TestCase):
 
         with session_factory() as session:
             repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-            repository.replace(state or sample_album_state())
+            seed_album_state(session, repository.user, state or sample_album_state())
             album = next(iter(repository.load()["completed_albums"].values()))
             account = auth_service.create_account(
                 session,

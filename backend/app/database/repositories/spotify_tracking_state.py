@@ -67,7 +67,7 @@ def read_partials(session: Session, user_id: int) -> dict[str, Any]:
 
 
 def stage_generation(session: Session, user_id: int) -> None:
-    """Invalidate prior snapshots when sync, restore, or credentials change."""
+    """Invalidate prior snapshots when a sync commits or credentials change."""
     _stage_app_state(session, user_id, TRACKING_GENERATION, uuid4().hex)
 
 

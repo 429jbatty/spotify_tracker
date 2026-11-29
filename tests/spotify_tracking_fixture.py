@@ -15,7 +15,7 @@ from backend.app.database.repositories.spotify_tracking_repository import Spotif
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_read
 from backend.app.services.spotify_tracking import entrypoints, workflow
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, seed_tracking_progress
 
 
 class SpotifyTrackingFixture(unittest.TestCase):
@@ -90,8 +90,6 @@ class SpotifyTrackingFixture(unittest.TestCase):
         }, self.old)
         return result.change.album_id
 
-    def restore_progress(self, partials, cursor=None):
-        state = self.state()
-        state.update(last_checked=cursor, albums_in_progress=partials)
+    def seed_progress(self, partials, cursor=None):
         with self.sessions() as session:
-            AlbumStateRepository(session, session.get(User, self.user_id)).replace(state)
+            seed_tracking_progress(session, self.user_id, cursor=cursor, partials=partials)

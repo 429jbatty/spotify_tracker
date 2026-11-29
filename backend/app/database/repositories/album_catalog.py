@@ -78,12 +78,8 @@ class AlbumCatalog:
     def id_for_key(self, key: str) -> int | None:
         return self.session.scalar(select(Album.id).where(Album.album_key == key))
 
-    def resolve_identity(self, record: dict[str, Any], *, match_ungrouped: bool = True) -> Album | None:
-        """Resolve a derived record, preferring its release group over a title match.
-
-        With a known release group, strict restore matching can stop after an
-        exact lookup misses. Live tracking inspects all compatible candidates.
-        """
+    def resolve_identity(self, record: dict[str, Any]) -> Album | None:
+        """Resolve a derived record, preferring its release group over a title match."""
         release_group = release_group_identity(record.get("release_group_mbid"))
         pending = [album for album in self.session.new if isinstance(album, Album)]
         if release_group:
@@ -93,8 +89,6 @@ class AlbumCatalog:
             matches = self.release_group_candidates(release_group)
             if matches:
                 return matches[0]
-            if not match_ungrouped:
-                return None
 
         identity = _normalized_identity(record)
         candidates = self.normalized_candidates(identity)

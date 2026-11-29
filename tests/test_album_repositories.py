@@ -5,7 +5,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, seed_album_state
 from backend.app.database.models import Album, AlbumCreditFact, AlbumListen, UserAlbum
 from backend.app.database.repositories.album_catalog import AlbumCatalog
 from backend.app.database.repositories.album_library import AlbumLibrary
@@ -55,6 +55,8 @@ def sample_album_state():
                 ],
             },
             "Sparse Artist - Sparse Album": {
+                "artist": "Sparse Artist",
+                "name": "Sparse Album",
                 "listen_history": ["2026-04-17T15:45:00.000Z"],
             },
         },
@@ -69,13 +71,13 @@ class AlbumStateRepositoryTests(unittest.TestCase):
         engine = create_schema(database_url)
         return sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
-    def test_import_and_load_album_state_round_trip(self):
+    def test_load_album_state_includes_progress_listens_and_metadata(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
 
             with session_factory() as session:
                 repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
+                seed_album_state(session, repository.user, sample_album_state())
                 loaded = repository.load()
 
         self.assertEqual(loaded["last_checked"], "2026-04-18T16:14:25.872Z")
@@ -102,38 +104,15 @@ class AlbumStateRepositoryTests(unittest.TestCase):
         self.assertEqual(loaded["most_recently_listened"][0], "Artist - Finished Album")
 
 
-    def test_restore_discards_logged_partials_and_strips_old_flags_from_unfinished_ones(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            session_factory = self._session_factory(temp_dir)
-            with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                state = sample_album_state()
-                partial = state["albums_in_progress"]["spotify-album-id"]
-                state["albums_in_progress"]["logged"] = partial.copy()
-                repository.replace(state)
-                self.assertIn("logged", repository.load()["albums_in_progress"])
-
-                state["albums_in_progress"] = {
-                    "logged": {**partial, "completion_logged": True},
-                    "spotify-album-id": {**partial, "completion_logged": False},
-                    "legacy-null": {**partial, "completion_logged": None},
-                }
-                repository.replace(state)
-                restored = repository.load()
-
-        self.assertEqual(restored["albums_in_progress"], {"spotify-album-id": partial, "legacy-null": partial})
-        self.assertEqual(restored["last_checked"], state["last_checked"])
-        self.assertEqual(restored["completed_albums"]["Artist - Finished Album"]["listen_history"],
-                         state["completed_albums"]["Artist - Finished Album"]["listen_history"])
-
-    def test_import_is_idempotent_for_albums_and_listens(self):
+    def test_adding_the_same_album_and_listens_is_idempotent(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
 
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
-                repository.replace(sample_album_state())
+                library = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+                for record in sample_album_state()["completed_albums"].values():
+                    library.add_album(record)
+                    library.add_album(record)
 
                 album_count = len(session.scalars(select(Album)).all())
                 listen_count = len(session.scalars(select(AlbumListen)).all())
@@ -141,14 +120,12 @@ class AlbumStateRepositoryTests(unittest.TestCase):
         self.assertEqual(album_count, 2)
         self.assertEqual(listen_count, 3)
 
-    def test_import_projects_credit_facts_from_persisted_album_metadata(self):
+    def test_adding_an_album_projects_credit_facts_from_persisted_metadata(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
 
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
-                repository.replace(sample_album_state())
+                seed_album_state(session, UserRepository(session).ensure_default_user(), sample_album_state())
 
                 facts = session.scalars(
                     select(AlbumCreditFact).order_by(AlbumCreditFact.person_name)
@@ -159,74 +136,15 @@ class AlbumStateRepositoryTests(unittest.TestCase):
         self.assertEqual(facts[0].raw_role, "producer")
         self.assertEqual(facts[0].track_count, 1)
 
-    def test_import_does_not_rebuild_unchanged_credit_facts(self):
+    def test_removing_an_unowned_album_removes_credit_facts(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
-
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
-                original = session.scalars(select(AlbumCreditFact)).one()
-                original_identity = (original.id, original.updated_at)
-
-                repository.replace(sample_album_state())
-                unchanged = session.scalars(select(AlbumCreditFact)).one()
-
-        self.assertEqual((unchanged.id, unchanged.updated_at), original_identity)
-
-    def test_sparse_album_identity_is_filled_from_key(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            session_factory = self._session_factory(temp_dir)
-
-            with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
-                loaded = repository.load()
-
-        album = loaded["completed_albums"]["Sparse Artist - Sparse Album"]
-        self.assertEqual(album["artist"], "Sparse Artist")
-        self.assertEqual(album["name"], "Sparse Album")
-        self.assertEqual(album["source"], "unknown")
-
-    def test_save_album_state_removes_stale_albums_listens_and_in_progress(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            session_factory = self._session_factory(temp_dir)
-
-            updated_state = sample_album_state()
-            del updated_state["completed_albums"]["Sparse Artist - Sparse Album"]
-            updated_state["completed_albums"]["Artist - Finished Album"][
-                "listen_history"
-            ] = ["2026-04-18T16:45:00.000Z"]
-            updated_state["albums_in_progress"] = {}
-
-            with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
-                repository.replace(updated_state)
-                loaded = repository.load()
-
-                album_count = len(session.scalars(select(Album)).all())
-                listen_count = len(session.scalars(select(AlbumListen)).all())
-
-        self.assertEqual(album_count, 1)
-        self.assertEqual(listen_count, 1)
-        self.assertNotIn("Sparse Artist - Sparse Album", loaded["completed_albums"])
-        self.assertEqual(loaded["albums_in_progress"], {})
-        self.assertEqual(
-            loaded["completed_albums"]["Artist - Finished Album"]["listen_history"],
-            ["2026-04-18T16:45:00.000Z"],
-        )
-
-    def test_save_album_state_removes_credit_facts_for_unowned_stale_album(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            session_factory = self._session_factory(temp_dir)
-            updated_state = sample_album_state()
-            del updated_state["completed_albums"]["Artist - Finished Album"]
-
-            with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
-                repository.replace(updated_state)
+                user = UserRepository(session).ensure_default_user()
+                seed_album_state(session, user, sample_album_state())
+                library = AlbumLibrary(session, user)
+                album_id = library.catalog.require_by_key("Artist - Finished Album").id
+                library.remove_album(album_id)
 
                 album_count = len(session.scalars(select(Album)).all())
                 credit_fact_count = len(session.scalars(select(AlbumCreditFact)).all())
@@ -240,7 +158,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
 
             with session_factory() as session:
                 repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
+                seed_album_state(session, repository.user, sample_album_state())
                 new_key = AlbumLibrary(session, repository.user).replace_catalog_metadata_for_refresh(
                     "Artist - Finished Album",
                     {
@@ -274,7 +192,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
 
             with session_factory() as session:
                 repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
+                seed_album_state(session, repository.user, sample_album_state())
                 AlbumLibrary(session, repository.user).replace_catalog_metadata_for_refresh(
                     "Artist - Finished Album",
                     {
@@ -304,7 +222,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
 
             with session_factory() as session:
                 repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
+                seed_album_state(session, repository.user, sample_album_state())
 
                 exact = AlbumCatalog(session).find_for_refresh(
                     artist="Artist",
@@ -318,43 +236,13 @@ class AlbumStateRepositoryTests(unittest.TestCase):
         self.assertEqual(exact, "Artist - Finished Album")
         self.assertEqual(casefolded, "Artist - Finished Album")
 
-    def test_save_album_state_preserves_existing_local_image_path(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            session_factory = self._session_factory(temp_dir)
-
-            updated_state = sample_album_state()
-            updated_state["completed_albums"]["Artist - Finished Album"][
-                "image_url"
-            ] = "https://example.test/new-cover.jpg"
-
-            with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
-
-                album = session.scalars(
-                    select(Album).where(Album.album_key == "Artist - Finished Album")
-                ).one()
-                album.local_image_path = "artwork/release-group-mbid.jpg"
-                session.commit()
-
-                repository.replace(updated_state)
-                loaded = repository.load()
-
-        album = loaded["completed_albums"]["Artist - Finished Album"]
-        self.assertEqual(album["image_url"], "/media/artwork/release-group-mbid.jpg")
-        self.assertEqual(
-            album["remote_image_url"],
-            "https://example.test/new-cover.jpg",
-        )
-        self.assertEqual(album["local_image_path"], "artwork/release-group-mbid.jpg")
-
     def test_update_user_album_tags_persists_per_user_tags(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
 
             with session_factory() as session:
                 repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
+                seed_album_state(session, repository.user, sample_album_state())
                 album_id = repository.load()["completed_albums"][
                     "Artist - Finished Album"
                 ]["id"]
@@ -373,7 +261,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
 
             with session_factory() as session:
                 repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
+                seed_album_state(session, repository.user, sample_album_state())
                 album_id = repository.load()["completed_albums"][
                     "Artist - Finished Album"
                 ]["id"]
@@ -392,7 +280,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
 
             with session_factory() as session:
                 repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
+                seed_album_state(session, repository.user, sample_album_state())
 
                 album = session.scalars(
                     select(Album).where(Album.album_key == "Artist - Finished Album")

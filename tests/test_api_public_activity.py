@@ -7,11 +7,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, seed_album_state
 from backend.app.main import create_app
 from backend.app.database.models import User
-from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
+
+
 class PublicActivityApiTests(unittest.TestCase):
     def _client(self, temp_dir):
         database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
@@ -30,7 +31,8 @@ class PublicActivityApiTests(unittest.TestCase):
             inactive = User(slug="inactive", display_name="Inactive", is_active=False)
             session.add(inactive)
             session.commit()
-            AlbumStateRepository(session, UserRepository(session).ensure_default_user()).replace(
+            seed_album_state(
+                session, UserRepository(session).ensure_default_user(),
                 {
                     "last_checked": None,
                     "albums_in_progress": {},
@@ -63,7 +65,8 @@ class PublicActivityApiTests(unittest.TestCase):
                     ],
                 }
             )
-            AlbumStateRepository(session, UserRepository(session).require_user_by_slug("friend")).replace(
+            seed_album_state(
+                session, UserRepository(session).require_user_by_slug("friend"),
                 {
                     "last_checked": None,
                     "albums_in_progress": {},
@@ -90,7 +93,8 @@ class PublicActivityApiTests(unittest.TestCase):
                     ],
                 }
             )
-            AlbumStateRepository(session, UserRepository(session).require_user_by_slug("smoke-test")).replace(
+            seed_album_state(
+                session, UserRepository(session).require_user_by_slug("smoke-test"),
                 {
                     "last_checked": None,
                     "albums_in_progress": {},
@@ -107,7 +111,8 @@ class PublicActivityApiTests(unittest.TestCase):
                     "most_recently_listened": ["Demo Artist - Demo Album"],
                 }
             )
-            AlbumStateRepository(session, UserRepository(session).require_user_by_slug("inactive")).replace(
+            seed_album_state(
+                session, UserRepository(session).require_user_by_slug("inactive"),
                 {
                     "last_checked": None,
                     "albums_in_progress": {},
@@ -323,7 +328,8 @@ class PublicActivityApiTests(unittest.TestCase):
                         },
                     }
                 )
-                AlbumStateRepository(session, UserRepository(session).require_user_by_slug("listener")).replace(
+                seed_album_state(
+                    session, UserRepository(session).require_user_by_slug("listener"),
                     {
                         "last_checked": None,
                         "albums_in_progress": {},

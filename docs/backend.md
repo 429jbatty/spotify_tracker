@@ -56,7 +56,7 @@ facts through `backend/app/clients/spotify_user.py`, runs the supplied-data
 rules in `completion.py`, and enriches completion candidates using shared
 MusicBrainz metadata matching. The profile UUID
 guards against profile replacement. The generation check guards against newer
-checkpoints, restores, and connection changes. Scheduled runs continue to the
+checkpoints and connection changes. Scheduled runs continue to the
 next profile after a failure.
 
 The workflow uses shared SQLite transaction helpers and owns its commits.
@@ -64,7 +64,7 @@ The tracking repository reads guards and snapshots and stages listens.
 The shared tracking-state module stages progress, account, and generation,
 and the credential repository stages sync status in the same session. See
 [Transaction boundaries](data-layer.md#transaction-boundaries) for the
-commit owners for tracking, restore, and credentials.
+commit owners for tracking and credentials.
 
 `POST /api/users/{user_slug}/spotify/sync` waits for the owner-authorized sync and
 returns HTTP 200 with `tracks_fetched`, `completed_albums`,
