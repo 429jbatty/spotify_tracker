@@ -212,7 +212,7 @@ class AlbumCatalog:
         self._apply_checked_record(album, normalized, album.album_key)
 
     def replace_record(self, album: Album, record: dict[str, Any]) -> None:
-        key, normalized = normalize_album_record(record)
+        key, normalized = normalize_catalog_replacement(album, record)
         self._apply_checked_record(album, normalized, key)
 
     def _apply_checked_record(self, album: Album, record: dict[str, Any], key: str) -> None:
@@ -287,6 +287,14 @@ class AlbumCatalog:
         self.session.execute(delete(AlbumCreditFact).where(AlbumCreditFact.album_id.in_(album_ids)))
         result = self.session.execute(delete(Album).where(Album.id.in_(album_ids)))
         return int(result.rowcount or 0)
+
+
+def normalize_catalog_replacement(album: Album, record: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Keep the stored key when a replacement retains the artist and title."""
+    key, normalized = normalize_album_record(record)
+    if (normalized["artist"], normalized["name"]) == (album.artist, album.name):
+        key = album.album_key
+    return key, normalized
 
 
 def apply_catalog_fields(album: Album, record: dict[str, Any], key: str) -> None:

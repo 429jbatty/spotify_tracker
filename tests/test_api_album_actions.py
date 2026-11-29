@@ -10,7 +10,9 @@ from sqlalchemy.orm import sessionmaker
 from tests.database_helpers import create_schema
 from backend.app.main import create_app
 from backend.app.database.models import Album
+from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
+from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services import auth_service
 
@@ -471,6 +473,56 @@ class ApiAlbumActionTests(unittest.TestCase):
         self.assertEqual(payload["release_year"], 1999)
         self.assertEqual(payload["label"], "New Label")
         self.assertEqual(payload["listen_history"], ["2026-04-01T10:00:00.000Z"])
+
+    def test_metadata_edit_and_refresh_keep_the_key_of_a_spotify_created_edition(self):
+        state = sample_album_state()
+        state["completed_albums"]["Artist - Old Title"]["release_group_mbid"] = "first-group"
+        listened_at = "2026-04-02T10:00:00.000Z"
+        edition_key = "Artist - Old Title [second-g]"
+        metadata = {
+            "artist": "Artist", "name": "Old Title", "release_group_mbid": "second-group",
+            "image_url": "https://example.test/art.jpg", "source": "musicbrainz",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client, first_id, _ = self._client(temp_dir, state=state)
+            sessions = client.app.state.session_factory
+            with sessions() as session:
+                user = UserRepository(session).require_user_by_slug("jacob")
+                user.spotify_sync_enabled = True
+                SpotifyCredentialsRepository(session).upsert_credentials(
+                    user_id=user.id, refresh_token="fixture-token", spotify_user_id="fixture-account",
+                )
+            with patch(
+                "backend.app.services.spotify_tracking.workflow.create_user_spotify_client",
+            ) as spotify, patch("album_metadata_service.get_album_metadata", return_value=metadata):
+                spotify.return_value.fetch_recent_tracks.return_value = [{
+                    "album_id": "edition", "album_name": "Old Title (Edition)", "artist": "Artist",
+                    "track_spid": "track", "played_at": listened_at,
+                }]
+                spotify.return_value.fetch_album_facts.return_value = {"album_type": "album", "total_tracks": 1}
+                sync = client.post("/api/users/jacob/spotify/sync")
+            self.assertEqual(sync.status_code, 200, sync.text)
+            records = client.get("/api/album-state").json()["completed_albums"]
+            edition_id = records[edition_key]["id"]
+            self.assertNotEqual(edition_id, first_id)
+
+            edited = client.patch(f"/api/albums/{edition_id}", json={"label": "Edited Label"})
+            self.assertEqual(edited.status_code, 200, edited.text)
+            self.assertEqual(edited.json()["album_key"], edition_key)
+            self.assertEqual(edited.json()["label"], "Edited Label")
+
+            with sessions() as session:
+                library = AlbumLibrary(session, UserRepository(session).require_user_by_slug("jacob"))
+                self.assertEqual(library.replace_catalog_metadata_for_refresh(
+                    edition_key, {**metadata, "label": "Refreshed Label"},
+                ), edition_key)
+            records = client.get("/api/album-state").json()["completed_albums"]
+            self.assertEqual(records["Artist - Old Title"]["listen_history"], ["2026-04-01T10:00:00.000Z"])
+            edition = records[edition_key]
+            self.assertEqual(edition["listen_history"], [listened_at])
+            self.assertEqual(edition["image_url"], metadata["image_url"])
+            self.assertEqual(edition["label"], "Refreshed Label")
+            self.assertEqual(edition["release_group_mbid"], "second-group")
 
     def test_metadata_edit_duplicate_key_returns_merge_candidate(self):
         state = sample_album_state()

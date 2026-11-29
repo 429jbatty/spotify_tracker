@@ -12,6 +12,7 @@ from backend.app.database.models import Album, AlbumListen, ImportedListeningEve
 from backend.app.database.repositories.album_catalog import (
     AlbumCatalog,
     apply_catalog_fields,
+    normalize_catalog_replacement,
     preserve_manual_input_identity,
 )
 from backend.app.database.repositories.album_library_entries import (
@@ -259,7 +260,7 @@ class AlbumLibrary:
         # Another writer may have renamed the key or updated the row during lookup.
         album = self.catalog.require_by_key(album_key, refresh=True)
         record = preserve_manual_input_identity(album, refreshed_record)
-        key, normalized = normalize_album_record(record)
+        key, normalized = normalize_catalog_replacement(album, record)
         duplicate = self.catalog.resolve_identity(record)
         if duplicate is not None and duplicate.id != album.id:
             # Maintenance stages the target before the scoped merge checks memberships.
