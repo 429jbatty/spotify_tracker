@@ -18,7 +18,7 @@ CURSOR = "2026-04-19T09:00:00Z"
 def snapshot(*, recorded=True, cursor=CURSOR, partials=None):
     return TrackingSnapshot(
         TrackingGuard(1, "profile-id", "listener", None, True, True, True, None, "generation"),
-        "fixture-token", CheckpointAccount(recorded, None), cursor, partials or {}, {},
+        "fixture-token", CheckpointAccount(recorded, None), cursor, partials or {}, {}, (),
     )
 
 

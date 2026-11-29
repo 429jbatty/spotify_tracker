@@ -266,7 +266,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                 response = client.post("/api/users/owner/spotify/sync", headers=headers)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json(), {
-                "tracks_fetched": 0, "completed_albums": 0, "net_album_count_change": 0,
+                "tracks_fetched": 0, "completed_albums": 0, "net_album_count_change": 0, "deferred_completions": 0,
             })
             with sessions() as session:
                 owner = UserRepository(session).require_user_by_slug("owner")

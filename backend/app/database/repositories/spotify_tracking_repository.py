@@ -14,7 +14,7 @@ from backend.app.database.repositories.album_catalog import AlbumCatalog, TRACKI
 from backend.app.database.repositories.album_library_entries import ensure_membership, find_membership
 from backend.app.database.repositories.album_records import normalize_album_record
 from backend.app.database.repositories.spotify_tracking_records import (
-    StagedListen, TrackingGuard, TrackingIdentityConflict,
+    StagedListen, TrackingCatalogAmbiguity, TrackingGuard, TrackingIdentityConflict,
     TrackingMembership, TrackingSnapshot,
 )
 
@@ -52,6 +52,7 @@ class SpotifyTrackingRepository:
             spotify_tracking_state.read_cursor(self.session, user_id),
             spotify_tracking_state.read_partials(self.session, user_id),
             AlbumCatalog(self.session).tracking_memberships(user_id),
+            spotify_tracking_state.read_deferred_completions(self.session, user_id),
         )
 
     def stage_completed_listen(
@@ -121,10 +122,11 @@ class SpotifyTrackingRepository:
             if member.normalized_identity == identity
             and (release_group is None or member.release_group in (None, release_group))
         ]
+        surviving_memberships = [self._require_previous_album(user_id, member) for member in previous]
         if len(current) > 1 or len(previous) > 1:
-            raise TrackingIdentityConflict
-        if previous:
-            existing = self._require_previous_album(user_id, previous[0])
+            raise TrackingCatalogAmbiguity
+        if surviving_memberships:
+            existing = surviving_memberships[0]
             if current and current[0].id != existing.id:
                 # A surviving ungrouped membership can share a title with
                 # the release group identified by MusicBrainz.
@@ -137,8 +139,8 @@ class SpotifyTrackingRepository:
 
         if catalog.id_for_key(key) is not None:
             if release_group is None:
-                raise TrackingIdentityConflict
+                raise TrackingCatalogAmbiguity
             key = f"{key} [{release_group[:8]}]"
             if catalog.id_for_key(key) is not None:
-                raise TrackingIdentityConflict
+                raise TrackingCatalogAmbiguity
         return catalog.stage_create(record, key=key), True

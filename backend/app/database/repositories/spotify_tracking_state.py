@@ -1,5 +1,7 @@
 """Read and stage per-profile Spotify tracking state in the caller's transaction."""
 
+from dataclasses import asdict
+import json
 from typing import Any
 from uuid import uuid4
 
@@ -9,12 +11,13 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.selectable import ScalarSelect
 
 from backend.app.database.models import AlbumInProgress, UserAppState
-from backend.app.database.repositories.spotify_tracking_records import CheckpointAccount
+from backend.app.database.repositories.spotify_tracking_records import CheckpointAccount, TrackingCompletion
 
 
 LAST_CHECKED = "last_checked"
 TRACKING_GENERATION = "spotify_tracking_generation"
 CHECKPOINT_ACCOUNT = "spotify_tracking_account"
+DEFERRED_COMPLETIONS = "spotify_tracking_deferred_completions"
 
 
 def generation_value(user_id: SQLColumnExpression[int]) -> ScalarSelect[str | None]:
@@ -30,6 +33,11 @@ def read_checkpoint_account(session: Session, user_id: int) -> CheckpointAccount
 def read_cursor(session: Session, user_id: int) -> str | None:
     row = _app_state_row(session, user_id, LAST_CHECKED)
     return row[0] if row is not None else None
+
+
+def read_deferred_completions(session: Session, user_id: int) -> tuple[TrackingCompletion, ...]:
+    row = _app_state_row(session, user_id, DEFERRED_COMPLETIONS)
+    return tuple(TrackingCompletion(**record) for record in json.loads(row[0])) if row and row[0] else ()
 
 
 def _app_state_row(session: Session, user_id: int, key: str) -> Row[tuple[str | None]] | None:
@@ -75,9 +83,20 @@ def _stage_app_state(session: Session, user_id: int, key: str, value: str | None
     ))
 
 
-def stage_progress(session: Session, user_id: int, *, cursor: str | None, partials: dict[str, Any]) -> None:
-    """Replace cursor and partials for one profile without touching completed listens."""
+def stage_progress(
+    session: Session, user_id: int, *, cursor: str | None, partials: dict[str, Any],
+    deferred_completions: tuple[TrackingCompletion, ...] = (),
+) -> None:
+    """Replace Spotify tracking progress while preserving the listen history."""
     _stage_app_state(session, user_id, LAST_CHECKED, cursor)
+    if deferred_completions:
+        _stage_app_state(session, user_id, DEFERRED_COMPLETIONS, json.dumps([
+            asdict(completion) for completion in deferred_completions
+        ]))
+    else:
+        session.execute(delete(UserAppState).where(
+            UserAppState.user_id == user_id, UserAppState.key == DEFERRED_COMPLETIONS,
+        ))
     existing = {
         album.spotify_album_id: album
         for album in session.scalars(

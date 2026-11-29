@@ -103,8 +103,9 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
 
         self.spotify.fetch_recent_tracks.side_effect = None
         self.spotify.fetch_recent_tracks.return_value = [self.play(self.first)]
-        with self.assertRaises(TrackingConflict):
-            self.run_sync()
+        self.assertEqual(self.run_sync()["deferred_completions"], 1)
+        self.assertEqual(self.state()["last_checked"], self.first)
+        self.spotify.fetch_recent_tracks.return_value = []
         self.metadata.return_value = {"artist": "Artist", "name": "Record", "release_group_mbid": "second-group"}
         self.assertEqual(self.run_sync()["net_album_count_change"], 1)
         membership = self.state()["completed_albums"]["Artist - Record [second-g]"]
@@ -305,14 +306,14 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
         ]
         self.spotify.fetch_recent_tracks.return_value = plays
         self.assertEqual(self.run_sync(), {
-            "tracks_fetched": 3, "completed_albums": 3, "net_album_count_change": 1,
+            "tracks_fetched": 3, "completed_albums": 3, "net_album_count_change": 1, "deferred_completions": 0,
         })
         record = self.state()["completed_albums"]["Artist - Record"]
         self.assertEqual(record["listen_history"], [self.first, self.second])
         self.assertEqual((record["source"], record["entry_source"]), ("unknown", "spotify_sync"))
         self.metadata.reset_mock()
         self.assertEqual(self.run_sync(), {
-            "tracks_fetched": 3, "completed_albums": 3, "net_album_count_change": 0,
+            "tracks_fetched": 3, "completed_albums": 3, "net_album_count_change": 0, "deferred_completions": 0,
         })
         self.metadata.assert_not_called()
         self.assertEqual(self.state()["completed_albums"]["Artist - Record"]["listen_history"], [
@@ -333,7 +334,7 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
             },
         }, cursor=self.first)
         self.assertEqual(self.run_sync(), {
-            "tracks_fetched": 0, "completed_albums": 1, "net_album_count_change": 1,
+            "tracks_fetched": 0, "completed_albums": 1, "net_album_count_change": 1, "deferred_completions": 0,
         })
         state = self.state()
         self.assertEqual(state["last_checked"], self.first)

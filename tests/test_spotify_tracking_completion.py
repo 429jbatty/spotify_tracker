@@ -2,6 +2,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import unittest
 
+from backend.app.database.repositories.spotify_tracking_records import TrackingCompletion
 from backend.app.services.spotify_tracking.completion import active_partials, calculate_progress
 
 
@@ -39,7 +40,7 @@ class TrackingCompletionTests(unittest.TestCase):
         progress, completed = calculate_progress(active, plays, {}, threshold=1)
 
         self.assertEqual(progress, {})
-        self.assertEqual(completed, [{**before["record"], "played_tracks": ["one", "two"], "last_played": last}])
+        self.assertEqual(completed, [TrackingCompletion("record", "Artist", "Record", last)])
         self.assertEqual(active, before)
 
     def test_repeated_ids_in_restored_progress_do_not_meet_the_threshold(self):

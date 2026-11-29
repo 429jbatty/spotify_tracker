@@ -48,8 +48,8 @@ deployment, set `DATA_DIR` outside the repo and back it up.
 - `SpotifyTrackingRepository(session)` reads the composite tracking snapshot
   and guard. It resolves album identity and stages listens, new catalog rows,
   and memberships in the workflow's transaction.
-- `spotify_tracking_state.py` shares cursor, partials, checkpoint account, and
-  generation persistence across tracking, restore, and credential commands.
+- `spotify_tracking_state.py` shares cursor, partials, deferred completions,
+  checkpoint account, and generation persistence across tracking, restore, and credential commands.
 - `SpotifyCredentialsRepository(session)` owns credentials, OAuth states, and
   staging sync status on the credential row.
 - User lookup and creation belong in `backend/app/database/repositories/user_repository.py`.

@@ -38,6 +38,17 @@ class TrackingMembership:
 
 
 @dataclass(frozen=True)
+class TrackingCompletion:
+    """Spotify evidence for an album that already reached the listen threshold."""
+
+    spotify_album_id: str
+    artist: str
+    title: str
+    listened_at: str
+    musicbrainz_identity: dict[str, str] | None = None
+
+
+@dataclass(frozen=True)
 class TrackingSnapshot:
     """Progress and membership identities copied from one read transaction."""
 
@@ -47,6 +58,7 @@ class TrackingSnapshot:
     cursor: str | None
     partials: dict[str, Any]
     memberships: dict[str, TrackingMembership]
+    deferred_completions: tuple[TrackingCompletion, ...]
 
 
 @dataclass(frozen=True)
@@ -59,4 +71,8 @@ class StagedListen:
 
 
 class TrackingIdentityConflict(Exception):
-    """A completion could not be resolved against the current catalog."""
+    """A captured membership or identity changed during provider work."""
+
+
+class TrackingCatalogAmbiguity(Exception):
+    """A completion has no safe match in the current catalog."""

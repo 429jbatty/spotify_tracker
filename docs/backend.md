@@ -67,10 +67,13 @@ and the credential repository stages sync status in the same session. See
 commit owners for tracking, restore, and credentials.
 
 `POST /api/users/{user_slug}/spotify/sync` waits for the owner-authorized sync and
-returns HTTP 200 with `tracks_fetched`, `completed_albums`, and
-`net_album_count_change`. A stale run or unresolved identity returns HTTP 409.
-`completed_albums` counts derived candidates. `net_album_count_change` counts
-memberships actually added by the checkpoint.
+returns HTTP 200 with `tracks_fetched`, `completed_albums`,
+`net_album_count_change`, and `deferred_completions`. `completed_albums` counts
+resolved candidates, including existing listen timestamps, and
+`net_album_count_change` counts newly added memberships. `deferred_completions`
+counts completed listens still waiting for an unambiguous catalog match. The
+next sync retries them even if Spotify returns no new plays. A stale tracking
+snapshot or membership returns HTTP 409.
 
 ## Jobs and Scripts
 

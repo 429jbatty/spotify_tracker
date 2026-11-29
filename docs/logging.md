@@ -81,8 +81,10 @@ This indicates possible truncation.
 the source-reported available count rather than the number fetched. Live
 Spotify sync outcomes include `sync_phase` and `checkpoint_committed`. The
 checkpoint commits listens, progress, and success status in one transaction.
-Unexpected failures include the error type and sanitized diagnostics. Expected
-conflicts are recorded with `failure_category=conflict`. A failed attempt to
+When completed listens still need a catalog match, `spotify_sync_catalog_ambiguity`
+logs the `deferred_completions` count after the checkpoint commits. The same
+count appears on `spotify_sync_completed`. Unexpected failures include the
+error type and sanitized diagnostics. Expected conflicts are recorded with `failure_category=conflict`. A failed attempt to
 save error status emits `spotify_sync_error_status_write_failed`.
 
 ## Bind context to a unit of work

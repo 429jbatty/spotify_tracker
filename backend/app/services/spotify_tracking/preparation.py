@@ -1,5 +1,6 @@
 """Fetch and enrich the supplied inputs for a live Spotify checkpoint."""
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -8,7 +9,7 @@ from structlog.contextvars import bind_contextvars
 
 import album_metadata_service
 from backend.app.album_completion import ALBUM_COMPLETION_THRESHOLD
-from backend.app.album_identity import normalized_artist_title_identity
+from backend.app.album_identity import normalized_artist_title_identity, release_group_identity
 from backend.app.clients.spotify_user import SpotifyUserClient
 from backend.app.database.repositories.album_records import album_display_key
 from backend.app.database.repositories.spotify_tracking_records import TrackingSnapshot
@@ -43,15 +44,37 @@ def prepare_tracking(snapshot: TrackingSnapshot, spotify: SpotifyUserClient) -> 
     partials, completed = calculate_progress(active, ordered, facts, threshold=ALBUM_COMPLETION_THRESHOLD)
 
     completions = []
-    for partial in completed:
-        artist, title = partial["artist"], partial["album_name"]
+    metadata_by_title = {}
+    deferred = snapshot.deferred_completions if snapshot.account.is_recorded else ()
+    # A Spotify album can complete again on a later page. Deduplicate by ID and
+    # timestamp so its new completion can coexist with earlier deferred listens.
+    candidates = {(item.spotify_album_id, item.listened_at): item for item in deferred}
+    for item in completed:
+        candidates.setdefault((item.spotify_album_id, item.listened_at), item)
+    for completion in candidates.values():
+        artist, title = completion.artist, completion.title
         # The write phase verifies that the membership and identity survived the fetch.
         hint = snapshot.memberships.get(album_display_key(artist, title))
-        if hint and (not hint.can_skip_enrichment
-                     or hint.normalized_identity != normalized_artist_title_identity(artist, title)):
+        if hint and (
+            completion.musicbrainz_identity or not hint.can_skip_enrichment
+            or hint.normalized_identity != normalized_artist_title_identity(artist, title)
+        ):
             hint = None
-        metadata = None if hint else album_metadata_service.get_album_metadata(artist, title)
-        completions.append(CompletionIntent(artist, title, partial["last_played"], metadata, hint))
+        key = (artist, title)
+        if hint is None and key not in metadata_by_title:
+            metadata_by_title[key] = album_metadata_service.get_album_metadata(artist, title)
+        metadata = metadata_by_title.get(key)
+        release_group = release_group_identity(metadata.get("release_group_mbid")) if metadata else None
+        if release_group:
+            completion = replace(completion, musicbrainz_identity={
+                "release_group_mbid": release_group,
+                "artist": metadata.get("artist") or artist,
+                "name": metadata.get("name") or title,
+            })
+        elif completion.musicbrainz_identity:
+            # A lookup miss cannot turn a previously identified album into a name-only match.
+            metadata = completion.musicbrainz_identity
+        completions.append(CompletionIntent(completion, metadata, hint))
 
     return PreparedTracking(len(tracks), completions, cursor, partials)
 

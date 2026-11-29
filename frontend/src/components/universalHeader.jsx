@@ -76,12 +76,14 @@ function UniversalHeader({
   const handleSyncNow = async () => {
     setIsSyncing(true);
     try {
-      await syncSpotifyNow(selectedUser?.slug);
+      const { deferred_completions: deferred = 0 } = await syncSpotifyNow(selectedUser?.slug);
       await onSpotifyStatusChanged?.();
       await onDataChanged?.();
       toast({
         title: "Sync Complete",
-        description: "Your Spotify data has been synchronized successfully.",
+        description: deferred > 0
+          ? `${deferred} album ${deferred === 1 ? "listen is" : "listens are"} waiting for a match and will be retried on the next sync.`
+          : "Your Spotify data has been synchronized successfully.",
       });
     } catch (error) {
       toast({

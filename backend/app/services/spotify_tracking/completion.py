@@ -5,6 +5,8 @@ from typing import Any
 
 from dateutil.parser import isoparse
 
+from backend.app.database.repositories.spotify_tracking_records import TrackingCompletion
+
 
 STALE_HOURS = 48
 
@@ -27,7 +29,7 @@ def active_partials(
 def calculate_progress(
     active: dict[str, Any], chronological_plays: list[dict[str, Any]],
     album_facts: dict[str, dict[str, Any]], *, threshold: float,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+) -> tuple[dict[str, Any], list[TrackingCompletion]]:
     """Apply ordered plays to copied progress, then split completed partials out."""
     if not 0.01 <= threshold <= 1:
         raise ValueError("threshold must be between 0.01 and 1")
@@ -61,5 +63,6 @@ def calculate_progress(
     ]
     completed = []
     for album_id in completed_ids:
-        completed.append(partials.pop(album_id))
+        partial = partials.pop(album_id)
+        completed.append(TrackingCompletion(album_id, partial["artist"], partial["album_name"], partial["last_played"]))
     return partials, completed

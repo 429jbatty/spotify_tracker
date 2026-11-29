@@ -14,7 +14,7 @@ from backend.app.database.repositories import spotify_tracking_state
 from backend.app.database.repositories.credit_repository import CreditRepository
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.spotify_tracking_records import (
-    TrackingGuard, TrackingIdentityConflict, TrackingSnapshot,
+    TrackingCatalogAmbiguity, TrackingGuard, TrackingIdentityConflict, TrackingSnapshot,
 )
 from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
 from backend.app.database.transactions import begin_read, begin_write
@@ -52,8 +52,6 @@ def run_tracking(
         bind_contextvars(sync_phase="checkpoint")
         return _commit_tracking_result(open_session, snapshot, prepared, target)
     except TrackingIdentityConflict:
-        # Ambiguity also rolls back the whole checkpoint. The current API
-        # reports the same conflict for persistent ambiguity and a stale run.
         raise TrackingConflict() from None
     except TrackingConflict:
         raise
@@ -157,20 +155,30 @@ def _commit_tracking_result(
             raise TrackingConflict()
 
         membership_count = 0
+        deferred = []
         new_catalog_ids = []
         for intent in prepared.completions:
-            staged = repository.stage_completed_listen(
-                guard.user_id, artist=intent.artist, title=intent.title, listened_at=intent.listened_at,
-                metadata=intent.metadata, repeat_hint=intent.repeat_hint,
-                previous_memberships=snapshot.memberships.values(),
-            )
+            completion = intent.completion
+            try:
+                staged = repository.stage_completed_listen(
+                    guard.user_id, artist=completion.artist, title=completion.title,
+                    listened_at=completion.listened_at, metadata=intent.metadata, repeat_hint=intent.repeat_hint,
+                    previous_memberships=snapshot.memberships.values(),
+                )
+            except TrackingCatalogAmbiguity:
+                # Resolution detects ambiguity before staging changes for this intent.
+                deferred.append(completion)
+                continue
             membership_count += staged.membership_added
             if staged.catalog_added:
                 new_catalog_ids.append(staged.album_id)
         if new_catalog_ids:
             CreditRepository(session).stage_changed_album_credits(new_catalog_ids)
 
-        spotify_tracking_state.stage_progress(session, guard.user_id, cursor=prepared.cursor, partials=prepared.partials)
+        spotify_tracking_state.stage_progress(
+            session, guard.user_id, cursor=prepared.cursor, partials=prepared.partials,
+            deferred_completions=tuple(deferred),
+        )
         spotify_tracking_state.stage_checkpoint_account(session, guard.user_id, guard.spotify_user_id)
         bind_contextvars(sync_phase="stage_sync_success")
         SpotifyCredentialsRepository(session).stage_sync_success(
@@ -181,9 +189,12 @@ def _commit_tracking_result(
         session.commit()
 
     bind_contextvars(checkpoint_committed=True)
+    if deferred:
+        logger.warning("spotify_sync_catalog_ambiguity", deferred_completions=len(deferred))
     return {
         "tracks_fetched": prepared.tracks_fetched,
-        "completed_albums": len(prepared.completions),
+        "completed_albums": len(prepared.completions) - len(deferred),
+        "deferred_completions": len(deferred),
         "net_album_count_change": membership_count,
     }
 

@@ -24,7 +24,7 @@ play ledger, queue, lease, or general transaction framework.
 | `clients/spotify_user.py` | Refresh the profile credential and normalize recent plays and album facts. |
 | `database/transactions.py` | Start or reuse the explicit SQLite read transaction and write lock on the caller's session. |
 | `database/repositories/spotify_tracking_repository.py` | Read the guard and full tracking snapshot. Resolve album identity and stage completed listens under the caller's write lock. |
-| `database/repositories/spotify_tracking_state.py` | Read and stage cursor, partials, checkpoint account, and opaque generation in the caller's transaction. |
+| `database/repositories/spotify_tracking_state.py` | Read and stage cursor, partials, deferred completions, checkpoint account, and opaque generation in the caller's transaction. |
 | `database/repositories/album_catalog.py` and `album_state.py` | Expose catalog candidate and create operations. Restore reuses the shared state functions in its existing commit. |
 | `database/repositories/spotify_credentials_repository.py` | Stage tracking success and error status on the checked credential row. Connection changes fence earlier tracking work and commit together with OAuth state consumption. |
 
@@ -36,8 +36,9 @@ for the complete commit map.
 `TrackingSnapshot` and its comparison values contain no ORM instances. Exclude
 secrets from repr, logs, exception details, and API output. Combine its refresh
 token with the existing environment-based Spotify client settings after the read
-session closes. A completion intent contains the Spotify artist/title, the
-completion timestamp, any new MusicBrainz record, and an optional repeat hint.
+session closes. A completion intent contains the Spotify album ID and
+artist/title, completion timestamp, any new MusicBrainz record, and an optional
+repeat hint.
 Each captured membership records its catalog ID, normalized artist/title, and
 release-group ID. An unambiguous exact-title hint can skip enrichment. The
 checkpoint uses all captured memberships, including competing editions.
@@ -56,22 +57,22 @@ read:
 prepare (no database session):
   fetch Spotify plays using the snapshot's effective cursor
   expire stale partials and fetch facts once for each album without surviving progress
-  calculate from the whole batch, then enrich candidates and produce the checkpoint result
+  calculate from the whole batch, then enrich new and previously deferred candidates
 
 checkpoint:
   fresh session, BEGIN IMMEDIATE
   re-read guard and compare profile ID, current access, credential presence,
       provider account ID, and captured generation
-  stage all completions and any new-album credit facts
-  stage partials, cursor, checkpoint account, and successful sync status
+  stage resolved completions and any new-album credit facts
+  stage partials, deferred completions, cursor, checkpoint account, and successful sync status
   rotate generation
   commit once
   emit success and return counts
 ```
 
 Explicit `BEGIN` provides a consistent SQLite snapshot across the read queries.
-Guard or identity conflicts roll back the whole checkpoint. Repository identity
-conflicts become `TrackingConflict`.
+Guard or stale identity conflicts roll back the whole checkpoint. Repository
+identity conflicts become `TrackingConflict`.
 
 Manual sync uses detached `AuthorizedProfile` authority. It verifies the same
 profile ID, UUID, and owner at read and under the commit lock, along with the
@@ -95,11 +96,19 @@ completion threshold, and still check partials on an empty fetch. Completion
 uses the partial's `last_played` and removes it from returned progress.
 
 Preparation uses an unambiguous exact-key membership hint to skip repeat
-enrichment. Otherwise it calls the shared MusicBrainz metadata service. An
-empty match creates a fallback with Spotify artist/title, `entry_source=spotify_sync`,
-and `source=unknown`. Provider failures reach the sanitized workflow boundary.
+enrichment. Otherwise it calls the shared MusicBrainz metadata service once per
+source artist/title per sync. An empty match can create a fallback with Spotify
+artist/title, `entry_source=spotify_sync`, and `source=unknown`. Provider failures reach the sanitized workflow boundary.
 `AlbumStateRepository.replace` is used for full snapshot restores. The album
 state read projection computes recent albums from persisted listens.
+
+The checkpoint retains Spotify album ID, source artist/title, and listen time
+when the catalog offers no safe match. These listens already reached the
+threshold and do not expire with partials. Preparation retries each saved
+completion through the same identity resolution on the next sync, even on an
+empty Spotify page. If an earlier lookup identified a MusicBrainz release
+group, its identity still guides matching after a lookup miss. Repeated
+completions for one Spotify album keep their separate listen timestamps.
 
 Keep individual intents when Spotify album IDs map to one album. Use SQLite
 `ON CONFLICT DO NOTHING` on `(user_id, album_id, listened_at)`. Preserve
@@ -126,21 +135,23 @@ decoding unrelated metadata.
 | Repeat hint has no previous release-group ID and the same row, membership, and normalized artist/title remain | Append to that row. A spelling-only edit or newly populated release-group field may keep the verified row. |
 | Repeat membership no longer exists after removal or merge, even if another user still has its row | Reject the checkpoint. Preserve the removal or merge. |
 | Repeat row disappeared, changed release group, or was renamed without a release-group match and changed normalized identity | Reject the checkpoint. Do not fall back to the old display key. |
-| No repeat hint, including an edition alias | Identify a prior membership by enriched release group or one compatible canonical artist/title match, then verify it under the lock. If the prior membership disappeared, was merged, or changed identity, reject the checkpoint. |
+| No repeat hint, including an edition alias | Identify a prior membership by enriched release group or compatible canonical artist/title matches, then verify the captured memberships under the lock before deferring any ambiguity. If a prior membership disappeared, was merged, or changed identity, reject the checkpoint. |
 | An exact release-group match exists | Prefer it to fallback names. A captured, unchanged ungrouped membership cannot override a different exact release group. |
 | No repeat hint and one compatible normalized artist/title candidate exists | Append to it. Exclude candidates with a different known release group when the intent has a known release group. Normalize legacy rows with missing stored identities from their artist/title fields, including rows with suffixed display keys. |
-| More than one compatible candidate, including multiple groups for a no-MBID intent | Reject the checkpoint. A display key alone does not resolve the ambiguity. |
+| More than one compatible candidate, including multiple groups for a no-MBID intent | Defer this completion and allow other resolved completions to commit. A display key alone does not resolve the ambiguity. |
 | No candidate and the display key is free | Stage a new catalog row using the prepared record. |
-| No candidate and the display key is taken | Use the established `[<release-group prefix>]` suffix if the intent has a known release group and the suffixed key is free. Otherwise reject as an identity conflict. |
+| No candidate and the display key is taken | Use the established `[<release-group prefix>]` suffix if the intent has a known release group and the suffixed key is free. Otherwise defer this completion. |
 
 For a resolved album, ensure membership only for a new-to-profile completion
 and leave all shared fields and existing membership fields intact. Use catalog
 creation only on the new-row path. The tracker never calls catalog enrichment
 on an existing row. Count newly staged memberships that actually commit for
 `net_album_count_change`. Keep `tracks_fetched` as the number of fetched plays
-and `completed_albums` as the number of derived completion candidates, including
-ones whose exact timestamps already exist. Snapshot restore groups histories by
-display name and explicit release-group identity to preserve distinct editions.
+and `completed_albums` as the number of resolved completion candidates, including
+ones whose exact timestamps already exist. `deferred_completions` counts all
+completions still awaiting a safe catalog match after the checkpoint. Snapshot
+restore groups histories by display name and explicit release-group identity to
+preserve distinct editions.
 Enrichment preserves each existing catalog key, including its suffix.
 
 ## Generation and account transitions
@@ -149,6 +160,7 @@ Enrichment preserves each existing catalog key, including its suffix.
 | --- | --- |
 | `last_checked` | Existing cursor key and format. |
 | `spotify_tracking_generation` | Opaque random value scoped to the profile, independent of the credential row. |
+| `spotify_tracking_deferred_completions` | JSON list of Spotify completion evidence awaiting a safe match. Absent when there are no deferred completions. |
 | `spotify_tracking_account` | Spotify account ID for the checkpoint. A row with NULL means the current connection's ID is unknown. An absent row means there is no recorded attribution, as on an untouched legacy profile. |
 
 The existing `(user_id, key)` constraint protects initialization. Generate a new
@@ -165,15 +177,16 @@ same-account operation because its payload has no source account. Use
 the connected credential's account ID, including explicit NULL if the ID is
 unknown. If disconnected, retain the stored origin. Restore the cursor and
 unfinished partials. Discard completed partials from old snapshots before
-reconciling progress.
+reconciling progress. A full snapshot restore replaces progress and clears
+deferred completions from the previous checkpoint.
 
-| Operation and account state | Cursor and partials | Checkpoint account and status |
+| Operation and account state | Cursor, partials, and deferred completions | Checkpoint account and status |
 | --- | --- | --- |
-| Connect or replace with a known ID equal to the recorded origin | Retain both. | Keep origin and any existing successful-sync timestamp. Clear prior error. |
-| Connect or replace with a different known ID | Clear both atomically. | Set new origin. Clear successful-sync timestamp and prior error. |
-| Connect or replace with an unknown incoming or previous ID, including NULL or a missing row | Clear both atomically. | Set incoming ID or explicit NULL. Clear successful-sync timestamp and prior error. |
-| Disconnect | Retain both. | Retain origin independently and remove credential row and its status. |
-| First upgraded sync with credentials but an absent origin row | Keep a valid legacy cursor and discard unattributed partials. With no valid cursor, record the newest play from the initial fetch (or the fetch start if empty) without deriving historical listens. Apply the progress only when the checkpoint commits. | Record the current account or explicit NULL. Initializing the generation alone leaves progress and origin intact. |
+| Connect or replace with a known ID equal to the recorded origin | Retain progress. | Keep origin and any existing successful-sync timestamp. Clear prior error. |
+| Connect or replace with a different known ID | Clear progress atomically. | Set new origin. Clear successful-sync timestamp and prior error. |
+| Connect or replace with an unknown incoming or previous ID, including NULL or a missing row | Clear progress atomically. | Set incoming ID or explicit NULL. Clear successful-sync timestamp and prior error. |
+| Disconnect | Retain progress. | Retain origin independently and remove credential row and its status. |
+| First upgraded sync with credentials but an absent origin row | Keep a valid legacy cursor and discard unattributed partials and deferred completions. With no valid cursor, record the newest play from the initial fetch (or the fetch start if empty) without deriving historical listens. Apply the progress only when the checkpoint commits. | Record the current account or explicit NULL. Initializing the generation alone leaves progress and origin intact. |
 | Continued sync on a credential with an explicit NULL origin | Reuse progress within that connection. A replacement of unknown credentials follows the reset rule above. | Retain explicit NULL until known credentials are installed. |
 
 Completed listens and membership survive every connection transition.
@@ -187,9 +200,9 @@ transitions is a conflict, with no checkpoint write.
 
 ## HTTP, scheduled errors, and observability
 
-The synchronous endpoint returns HTTP 200 with the existing three count fields.
-The frontend already waits and refreshes after success. Translate
-`TrackingConflict` to HTTP 409 with a short retry message. Keep existing
+The synchronous endpoint returns HTTP 200 with four count fields. The frontend
+refreshes after success and reports the number of deferred completions when
+any remain. Translate `TrackingConflict` to HTTP 409 with a short retry message. Keep existing
 authorization and initial eligibility responses. Scheduled batches record a
 failed outcome and continue to the next profile. Skip automatic retries.
 
