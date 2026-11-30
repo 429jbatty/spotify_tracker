@@ -1,7 +1,7 @@
 # Profile authorization
 
 The [route inventory](authorization-route-inventory.md) records the behavior
-and coverage of the 50 registered API routes.
+and coverage of the registered API routes.
 
 ## Identity and policy
 
@@ -49,7 +49,6 @@ service owns the rollback between those steps.
 | Database-only owner read | `OwnedProfile` shares an explicit read snapshot with `AppSession`. |
 | Database-only owner write | `OwnedProfile` authorizes first. `begin_profile_write` ends the read snapshot, takes the SQLite write lock, and reloads the matching profile ID, UUID, and owner. Short album writes use a guarded library adapter. |
 | Upload or provider-backed operation | `DetachedOwnedProfile` closes the authorization session before returning. Services open separate short read and write sessions. |
-| Default-profile owner | `OwnedDefaultProfile` and `DetachedOwnedDefaultProfile` resolve `DEFAULT_USER_SLUG` through the same policy. Existing `/albums` endpoints use these adapters. |
 | Account read or profile creation | `AuthenticatedAccount` reuses the request session and `require_account`. Profile creation still requires an account without a profile. |
 | Public read | The existing read session and route-specific queries. |
 | Google sign-in, logout, Spotify callback | Dedicated sign-in, session revocation, and OAuth-state policies. |
@@ -94,8 +93,8 @@ service owns the rollback between those steps.
 [`sync_owned_profile`](../backend/app/services/spotify_tracking/entrypoints.py)
 accepts `AuthorizedProfile`. `sync_scheduled_profile` accepts a trusted
 job's slug and constructs a private `_ScheduledTrackingTarget` without an
-actor. Each requires a session factory. The default and batch job entry
-points obtain that factory once, and the batch isolates per-profile failures.
+actor. Each requires a session factory. The single-profile and batch jobs each obtain that factory once. The batch
+isolates per-profile failures.
 
 Both entry points share the
 [tracking workflow](../backend/app/services/spotify_tracking/workflow.py).
@@ -147,9 +146,8 @@ Future rebuilds of `users` must preserve UUID values, the non-null and unique
 constraints, and the immutability trigger.
 
 The [model default](../backend/app/database/models/users.py) generates a UUID
-for repository, account, and default seed creation. Startup preserves a
-seeded profile and its UUID. Rename, owner binding, and Spotify credential
-changes retain the UUID. A replacement profile receives a fresh UUID even
+when creating a profile. Startup, renames, owner binding, and Spotify
+credential changes preserve existing UUIDs. A replacement profile receives a fresh UUID even
 when its ID, slug, and account match the deleted profile.
 
 See the [schema migration guide](data-layer.md#schema-migrations) and the
@@ -168,4 +166,4 @@ See the [schema migration guide](data-layer.md#schema-migrations) and the
   Callback service rollback releases its connection during the provider
   exchange. Google sign-in and callback retain their separate state flow.
 - Manual and scheduled tracking callers select an explicit entry point.
-  The default and all-user wrappers remain the standalone job boundaries.
+  Standalone jobs select a named profile or all eligible profiles.

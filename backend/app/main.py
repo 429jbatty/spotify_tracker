@@ -13,8 +13,6 @@ from backend.app.database.engine import get_engine, session_factory_for
 from backend.app.database.schema import initialize_database
 from backend.app.services.artwork_static_files import ArtworkStaticFiles
 from backend.app.routers import (
-    album_state,
-    albums,
     auth,
     credit_intelligence,
     health,
@@ -53,8 +51,6 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
 
     app.include_router(health.router, prefix=settings.api_prefix)
-    app.include_router(album_state.router, prefix=settings.api_prefix)
-    app.include_router(albums.router, prefix=settings.api_prefix)
     app.include_router(auth.router, prefix=settings.api_prefix)
     app.include_router(credit_intelligence.router, prefix=settings.api_prefix)
     app.include_router(imports.router, prefix=settings.api_prefix)

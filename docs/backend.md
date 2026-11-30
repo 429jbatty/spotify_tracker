@@ -9,9 +9,6 @@ maintenance.
 - `backend/app/main.py`: app factory, schema creation, router registration, and
   static artwork mount.
 - `backend/app/config.py`: environment-backed settings.
-- `backend/app/routers/album_state.py`: default album-state endpoint.
-- `backend/app/routers/albums.py`: manual album creation, metadata edits,
-  refresh, merge, listen mutation, tags, feedback, and delete actions.
 - `backend/app/routers/users.py`: user list/create and user-scoped album state
   and album mutations.
 - `backend/app/routers/spotify.py`: Spotify connect, callback, status, and sync.
@@ -77,11 +74,11 @@ snapshot or membership returns HTTP 409.
 
 ## Jobs and Scripts
 
-- `make track`: runs `backend.app.jobs.track_default_user`. The root
-  `main.py` also forwards to that job for existing scripts.
+- `make track USER_SLUG=<profile>`: runs `backend.app.jobs.track_user --user-slug <profile>`.
+  The root `main.py` accepts the same required `--user-slug` option.
 - `make track-all`: runs `backend.app.jobs.track_all_users` for active, sync-enabled
   profiles with Spotify credentials.
-- `make refresh-metadata`: runs the targeted refresh script in
+- `make refresh-metadata USER_SLUG=<profile>`: runs the targeted refresh script in
   `one_time_scripts/_refresh_metadata.py`.
 - `make cache-artwork`: downloads and stores artwork through the artwork cache
   service.

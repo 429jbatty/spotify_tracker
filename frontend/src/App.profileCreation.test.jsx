@@ -24,7 +24,6 @@ vi.mock("./services/albumApi", () => ({
   fetchCurrentAccount: vi.fn().mockRejectedValue(new Error("No active session")),
   fetchUsers: vi.fn(),
   login: vi.fn(),
-  setSelectedUserSlug: vi.fn(),
   signOut: vi.fn(),
   spotifyConnectUrl: vi.fn(),
   storeGoogleSessionFromFragment: vi.fn(),

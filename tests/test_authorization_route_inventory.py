@@ -37,11 +37,11 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
             for route in self.app.routes if isinstance(route, APIRoute)
             for method in route.methods
         }
-        self.assertEqual(len(rows), 50)
+        self.assertEqual(len(rows), 40)
         self.assertEqual(inventory, routes)
 
         for method, path, policy in rows:
-            if policy not in ("Profile owner", "Default-profile owner"):
+            if policy != "Profile owner":
                 continue
             concrete = path.format(user_slug="listener", album_id=1, import_session_id=1, review_item_id=1)
             options = {}
@@ -68,7 +68,7 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
                     self.assertEqual(response.status_code, 404, response.text)
 
     def test_public_account_and_special_routes_keep_their_policies(self):
-        for url in ("/api/health", "/api/album-state", "/api/users", "/api/users/listener/album-state",
+        for url in ("/api/health", "/api/users", "/api/users/listener/album-state",
                     "/api/public/recent-listens", "/api/public/splash", "/openapi.json", "/docs",
                     "/docs/oauth2-redirect", "/redoc"):
             with self.subTest(url=url):
@@ -131,7 +131,7 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
 
         with patch.object(album_metadata_service, "get_album_metadata", side_effect=lookup) as provider:
             response = self.client.post(
-                "/api/albums", headers=self.default_headers, json={"artist": "Artist", "name": "Album"},
+                "/api/users/sample-profile/albums", headers=self.sample_headers, json={"artist": "Artist", "name": "Album"},
             )
         provider.assert_called_once()
         self.assertEqual(response.status_code, 201, response.text)

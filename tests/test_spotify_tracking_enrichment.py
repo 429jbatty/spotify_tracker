@@ -5,7 +5,7 @@ from sqlalchemy import select
 from backend.app.database.models import Album, AlbumCreditFact, AlbumListen
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.credit_repository import CreditRepository
-from backend.app.database.repositories.user_repository import UserRepository
+from tests.database_helpers import ensure_test_profile
 from backend.app.services.spotify_tracking.models import TrackingFailed
 from tests.spotify_tracking_fixture import SpotifyTrackingFixture
 
@@ -14,7 +14,7 @@ class SpotifyMetadataFillTests(SpotifyTrackingFixture):
     def setUp(self):
         super().setUp()
         with self.sessions() as session:
-            other = UserRepository(session).ensure_user(slug="other")
+            other = ensure_test_profile(session, slug="other")
             self.other_id = other.id
             library = AlbumLibrary(session, other)
             self.album_id = library.add_album({

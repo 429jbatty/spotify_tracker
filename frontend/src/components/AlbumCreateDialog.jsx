@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useParams } from "react-router-dom";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -65,6 +66,7 @@ function AlbumCreateDialog({
   onOpenChange,
   hideTrigger = false,
 }) {
+  const { userSlug } = useParams();
   const { toast } = useToast();
   const initialForm = useMemo(
     () => ({
@@ -150,7 +152,7 @@ function AlbumCreateDialog({
     setPending(true);
     setError(null);
     try {
-      const createdAlbum = await createAlbum({
+      const createdAlbum = await createAlbum(userSlug, {
         artist: textOrUndefined(form.artist),
         name: textOrUndefined(form.name),
         listen_date: textOrUndefined(form.listen_date),
@@ -182,7 +184,7 @@ function AlbumCreateDialog({
     setPending(true);
     setError(null);
     try {
-      await addAlbumListen(selectedAlbum.id, listenForm.listen_date);
+      await addAlbumListen(userSlug, selectedAlbum.id, listenForm.listen_date);
       await onDataChanged?.();
       handleOpenChange(false);
     } catch (err) {

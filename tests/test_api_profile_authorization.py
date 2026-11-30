@@ -235,7 +235,6 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             spotify_sync = client.post("/api/users/owner/spotify/sync")
             spotify_disconnect = client.delete("/api/users/owner/spotify")
             export_profile = client.get("/api/users/owner/export")
-            legacy_delete = client.delete("/api/albums/1")
 
         for response in (
             import_preview,
@@ -246,7 +245,6 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             spotify_sync,
             spotify_disconnect,
             export_profile,
-            legacy_delete,
         ):
             self.assertEqual(response.status_code, 401)
         self.assertFalse((Path(temp_dir) / "import_uploads").exists())

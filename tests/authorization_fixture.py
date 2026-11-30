@@ -47,10 +47,10 @@ class AuthorizationFixture(unittest.TestCase):
         self.opened_sessions = 0
         with self.sessions() as session:
             users = UserRepository(session)
-            self.default_id = users.require_user_by_slug("jacob").id
-            self.listener_id = users.ensure_user(slug="listener", display_name="Listener").id
+            self.sample_id = users.create_user(slug="sample-profile", display_name="Sample Profile").id
+            self.listener_id = users.create_user(slug="listener", display_name="Listener").id
             self.outside_id = users.create_user(slug="outside", display_name="Outside").id
-            self.default_headers = self.assign_account(session, profile_id=self.default_id, name="default")
+            self.sample_headers = self.assign_account(session, profile_id=self.sample_id, name="sample")
             self.listener_headers = self.assign_account(session, profile_id=self.listener_id, name="listener")
             self.outside_headers = self.assign_account(session, profile_id=self.outside_id, name="outside")
             self.account_headers = self.assign_account(session, name="unowned")

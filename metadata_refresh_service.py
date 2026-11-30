@@ -137,7 +137,7 @@ def _refresh_catalog_album(
     key: str | None = None,
     spotify_url: str | None = None,
 ):
-    target = library.catalog.find_for_refresh(artist=artist, title=album, key=key)
+    target = library.find_for_refresh(artist=artist, title=album, key=key)
     identity = AlbumTarget.from_album(target)
     target_artist, target_title = target.artist, target.name
     library.session.rollback()
@@ -147,6 +147,7 @@ def _refresh_catalog_album(
     current = library.catalog.require_by_key(identity.album_key, refresh=True)
     if AlbumTarget.from_album(current) != identity:
         raise ValueError("The album changed during metadata lookup. Please try again.")
+    library.require_member(current.id)
     refreshed_record, warnings = merge_refreshed_metadata(catalog_record(current), provider_record)
     new_key = library.replace_catalog_metadata_for_refresh(identity.album_key, refreshed_record)
     logger.info("album_metadata_refreshed", album_id=identity.album_id, warning_count=len(warnings))
@@ -163,13 +164,14 @@ def _refresh_catalog_album(
 
 def refresh_album_and_save(
     *,
+    user_slug: str,
     artist: str | None = None,
     album: str | None = None,
     key: str | None = None,
     spotify_url: str | None = None,
 ):
     with job_session() as session:
-        user = UserRepository(session).ensure_default_user()
+        user = UserRepository(session).require_user_by_slug(user_slug)
         return _refresh_catalog_album(
             AlbumLibrary(session, user),
             artist=artist,
@@ -179,13 +181,13 @@ def refresh_album_and_save(
         )
 
 
-def refresh_all_albums_and_save(continue_on_error: bool = True):
+def refresh_all_albums_and_save(*, user_slug: str, continue_on_error: bool = True):
     results = []
 
     with job_session() as session:
-        user = UserRepository(session).ensure_default_user()
+        user = UserRepository(session).require_user_by_slug(user_slug)
         library = AlbumLibrary(session, user)
-        original_keys = library.catalog.list_keys()
+        original_keys = library.list_keys()
 
         for key in original_keys:
             try:

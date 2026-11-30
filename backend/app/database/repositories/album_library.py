@@ -24,6 +24,7 @@ from backend.app.database.repositories.album_library_entries import (
 )
 from backend.app.database.repositories.album_records import (
     CATALOG_RECORD_FIELDS,
+    album_display_key,
     catalog_record,
     display_record,
     library_record,
@@ -97,6 +98,40 @@ class AlbumLibrary:
             .where(AlbumListen.user_id == self.user.id, AlbumListen.album_id == album_id)
             .order_by(AlbumListen.listened_at)
         ))
+
+    def list_keys(self) -> list[str]:
+        return list(self.session.scalars(
+            select(Album.album_key).join(UserAlbum)
+            .where(UserAlbum.user_id == self.user.id)
+            .order_by(Album.album_key)
+        ))
+
+    def find_for_refresh(
+        self, *, artist: str | None = None, title: str | None = None, key: str | None = None,
+    ) -> Album:
+        query = select(Album).join(UserAlbum).where(UserAlbum.user_id == self.user.id)
+        if key:
+            album = self.session.scalar(query.where(Album.album_key == key))
+            if album is None:
+                raise KeyError(f"Album key not found in this profile: {key}")
+            return album
+
+        if artist and title:
+            album = self.session.scalar(query.where(Album.album_key == album_display_key(artist, title)))
+            if album is not None:
+                return album
+
+        if artist:
+            query = query.where(func.lower(Album.artist) == artist.casefold())
+        if title:
+            query = query.where(func.lower(Album.name) == title.casefold())
+
+        matches = self.session.scalars(query.limit(2)).all()
+        if len(matches) == 1:
+            return matches[0]
+        if not matches:
+            raise KeyError("No matching album found.")
+        raise ValueError("Multiple matching albums found. Provide both artist and album exactly.")
 
     def list_records(self) -> dict[str, dict[str, Any]]:
         rows = self.session.execute(

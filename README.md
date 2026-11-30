@@ -38,9 +38,9 @@ make test              # run backend unittest suite
 make api               # start FastAPI on http://127.0.0.1:8000
 make dev               # start backend and frontend on localhost only
 make dev-home          # start frontend for same-Wi-Fi home network access
-make track             # run Spotify tracking for the default user
+make track USER_SLUG=<profile>  # run Spotify tracking for one profile
 make track-all         # run Spotify tracking for eligible connected profiles
-make refresh-metadata  # refresh configured album metadata
+make refresh-metadata USER_SLUG=<profile>  # refresh one library
 make cache-artwork     # cache remote artwork under DATA_DIR media storage
 make backfill-artwork  # find missing artwork from stored MusicBrainz IDs
 make deploy            # run the deploy script
@@ -65,13 +65,13 @@ example:
 
 ```text
 Albumary is available locally:
-http://127.0.0.1:5173/jacob/connections
+http://127.0.0.1:5173/
 
 Albumary is available on your home network:
-http://192.168.1.67:5173/jacob/connections
+http://192.168.1.67:5173/
 ```
 
-Open the printed home-network URL from the other device. The other device must
+Open the printed home-network URL from the other device and choose a profile. The other device must
 be on the same Wi-Fi network, and the Mac running the dev servers must remain
 awake. macOS may also ask you to allow incoming connections for Node or Python;
 allow them for this LAN workflow if prompted.

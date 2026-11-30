@@ -39,12 +39,12 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
         self.assertEqual(response.status_code, 201)
         with self.sessions() as session:
             users = UserRepository(session)
-            profiles = {slug: users.require_user_by_slug(slug) for slug in ("jacob", "listener", "outside", "created-in-api")}
+            profiles = {slug: users.require_user_by_slug(slug) for slug in ("sample-profile", "listener", "outside", "created-in-api")}
             original = {slug: user.profile_uuid for slug, user in profiles.items()}
             self.assertEqual(len(set(original.values())), 4)
             self.assertTrue(all(UUID(value).version == 4 for value in original.values()))
-            self.assertEqual(users.ensure_default_user().profile_uuid, original["jacob"])
-            self.assertEqual(users.ensure_user(slug="listener").profile_uuid, original["listener"])
+            self.assertEqual(users.require_user_by_slug("sample-profile").profile_uuid, original["sample-profile"])
+            self.assertEqual(users.require_user_by_slug("listener").profile_uuid, original["listener"])
             profiles["listener"].slug = "renamed-listener"
             session.commit()
             connect_spotify_fixture(session, user_id=self.listener_id, refresh_token="fixture-1")

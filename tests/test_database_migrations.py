@@ -42,7 +42,7 @@ class DatabaseMigrationTests(unittest.TestCase):
         self.assertEqual(self._schema_signature(self.engine), self._schema_signature(original))
         with self.engine.connect() as connection:
             self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
-            self.assertEqual(connection.scalar(text("SELECT display_name FROM users WHERE slug = 'jacob'")), "Jacob")
+            self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 0)
             self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
 
@@ -81,7 +81,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             )
             connection.exec_driver_sql(
                 "INSERT INTO users (id, slug, display_name, is_active, owner_account_id) "
-                "VALUES (5, 'jacob', 'Existing profile', 1, 9), (6, 'other', 'Other', 1, NULL)"
+                "VALUES (5, 'sample-profile', 'Existing profile', 1, 9), (6, 'other', 'Other', 1, NULL)"
             )
             connection.exec_driver_sql(
                 "INSERT INTO albums (id, album_key, artist, name, source, entry_source, metadata_json) "
@@ -127,7 +127,7 @@ class DatabaseMigrationTests(unittest.TestCase):
         with self.engine.connect() as connection:
             self.assertEqual(connection.exec_driver_sql(
                 "SELECT id, slug, display_name, owner_account_id FROM users ORDER BY id"
-            ).all(), [(5, "jacob", "Existing profile", 9), (6, "other", "Other", None)])
+            ).all(), [(5, "sample-profile", "Existing profile", 9), (6, "other", "Other", None)])
             self.assertEqual(connection.exec_driver_sql("SELECT user_id, album_id, your_tags FROM user_albums").all(),
                              [(5, 10, '["test"]')])
             self.assertEqual(connection.exec_driver_sql("SELECT id, user_id, album_id FROM album_listens").all(),
@@ -381,12 +381,16 @@ class DatabaseMigrationTests(unittest.TestCase):
         initialize_database(self.engine)
         with self.engine.begin() as connection:
             connection.exec_driver_sql(
+                "INSERT INTO users (id, slug, display_name, is_active, profile_uuid) "
+                "VALUES (1, 'sample-profile', 'Sample Profile', 1, '825b5ea2-5970-41bd-894d-b62cac79300e')"
+            )
+            connection.exec_driver_sql(
                 "INSERT INTO albums (id, album_key, artist, name, source, entry_source, metadata_json) "
                 "VALUES (10, 'Album key', 'Artist', 'Title', 'manual', 'manual', '{}')"
             )
             connection.exec_driver_sql(
                 "INSERT INTO album_listens (id, user_id, album_id, listened_at, source) "
-                "SELECT 50, id, 10, '2026-01-01', 'manual' FROM users WHERE slug = 'jacob'"
+                "SELECT 50, id, 10, '2026-01-01', 'manual' FROM users WHERE slug = 'sample-profile'"
             )
 
         with self._add_test_revision("""
@@ -492,7 +496,7 @@ class DatabaseMigrationTests(unittest.TestCase):
 
         with self.engine.connect() as connection:
             self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
-            self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 1)
+            self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 0)
 
     def test_file_lock_times_out_before_starting_sqlite_initialization(self):
         second_engine = get_engine(f"sqlite:///{self.path.as_uri()}?uri=1")
@@ -514,4 +518,4 @@ class DatabaseMigrationTests(unittest.TestCase):
             second.result(timeout=5)
         with engine.connect() as connection:
             self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
-            self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 1)
+            self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 0)

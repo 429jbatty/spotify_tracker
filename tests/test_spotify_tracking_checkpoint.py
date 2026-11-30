@@ -12,9 +12,8 @@ from backend.app.database.repositories import spotify_tracking_state
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
-from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services.spotify_tracking.models import TrackingConflict, TrackingFailed
-from tests.database_helpers import connect_spotify_fixture
+from tests.database_helpers import connect_spotify_fixture, ensure_test_profile
 from tests.spotify_tracking_fixture import SpotifyTrackingFixture
 
 
@@ -62,7 +61,7 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
                 title = f"Source {operation}"
                 group = f"group-{operation}"
                 with self.sessions() as session:
-                    other = UserRepository(session).ensure_user(slug="other")
+                    other = ensure_test_profile(session, slug="other")
                     session.commit()
                     album_id = self.add_album(session, user_id=other.id, title=title, group=group)
                     self.add_album(session, title=title, group=group)
@@ -90,7 +89,7 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
 
         def add_competitor(_cursor):
             with self.sessions() as session:
-                user = UserRepository(session).ensure_user(slug="other")
+                user = ensure_test_profile(session, slug="other")
                 session.commit()
                 self.add_album(session, user_id=user.id, group="second-group")
             return [self.play(self.first)]
@@ -117,7 +116,7 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
 
         def add_legacy_competitor(_cursor):
             with self.sessions() as session:
-                other = UserRepository(session).ensure_user(slug="other")
+                other = ensure_test_profile(session, slug="other")
                 session.commit()
                 album_id = self.add_album(session, user_id=other.id, group="second-group")
                 session.get(Album, album_id).normalized_identity = None
@@ -142,7 +141,7 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
     def test_catalog_created_during_provider_work_is_reused_without_enrichment(self):
         def enrich_while_catalog_changes(_artist, _title):
             with self.sessions() as session:
-                other = UserRepository(session).ensure_user(slug="other")
+                other = ensure_test_profile(session, slug="other")
                 session.commit()
                 self.add_album(session, user_id=other.id, title="Canonical", group="same-group")
             return {
@@ -356,7 +355,7 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
 
     def test_reuses_legacy_album_with_missing_normalized_identity_and_different_spelling(self):
         with self.sessions() as session:
-            other = UserRepository(session).ensure_user(slug="other")
+            other = ensure_test_profile(session, slug="other")
             session.commit()
             album_id = self.add_album(session, title="Record!", user_id=other.id)
             session.get(Album, album_id).normalized_identity = None
@@ -399,7 +398,7 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
 
     def test_exact_group_wins_over_an_unchanged_ungrouped_membership(self):
         with self.sessions() as session:
-            other = UserRepository(session).ensure_user(slug="other")
+            other = ensure_test_profile(session, slug="other")
             session.commit()
             group_id = self.add_album(session, title="Alternative Key", group="identified-group", user_id=other.id)
             self.add_album(session)

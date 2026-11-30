@@ -7,26 +7,6 @@ with the registered method/path pairs, including the Connections path converter.
 
 ## Routes
 
-### album_state.py
-
-| Route | Policy | Implemented behavior | Status |
-| --- | --- | --- | --- |
-| `GET /album-state` | Public | Public read through the existing route and data scope. | Verified |
-
-### albums.py
-
-| Route | Policy | Implemented behavior | Status |
-| --- | --- | --- | --- |
-| `POST /albums/{album_id}/refresh-metadata` | Default-profile owner | Detached authorization, provider work without a session, and locked profile and album checks. | Verified |
-| `POST /albums` | Default-profile owner | Detached authorization, provider work without a session, and locked profile and album checks. | Verified |
-| `PATCH /albums/{album_id}` | Default-profile owner | Locked owner write with the route's existing membership or listen checks. | Verified |
-| `POST /albums/{album_id}/listens` | Default-profile owner | Locked owner write attaches the shared album and records a listen for this profile. | Verified |
-| `DELETE /albums/{album_id}/listens` | Default-profile owner | Locked owner write with the route's existing membership or listen checks. | Verified |
-| `POST /albums/{album_id}/merge` | Default-profile owner | Locked owner write with the route's existing membership or listen checks. | Verified |
-| `DELETE /albums/{album_id}` | Default-profile owner | Locked owner write with the route's existing membership or listen checks. | Verified |
-| `PUT /albums/{album_id}/your-tags` | Default-profile owner | Locked owner write with the route's existing membership or listen checks. | Verified |
-| `PUT /albums/{album_id}/your-feedback` | Default-profile owner | Locked owner write with the route's existing membership or listen checks. | Verified |
-
 ### auth.py
 
 | Route | Policy | Implemented behavior | Status |
@@ -105,7 +85,7 @@ with the registered method/path pairs, including the Connections path converter.
 ## Verification
 
 [`test_authorization_route_inventory.py`](../tests/test_authorization_route_inventory.py)
-matches all 50 registered routes across nine routers and exercises every owner
+matches all registered routes and exercises every owner
 route with missing, invalid, and cross-profile credentials. It verifies
 profile lookup precedence, public and account access, idempotent logout,
 and both session lifetimes through an overridden application factory. It also
@@ -113,16 +93,10 @@ checks the existing public media mount and API documentation routes.
 
 | Router | Additional verification |
 | --- | --- |
-| `album_state.py` | Anonymous default state in the route policy test. |
-| `albums.py` | `test_api_album_actions` and `test_manual_activity_logging` cover default-profile mutation, metadata, tags, feedback, merge, and listen behavior. |
 | `auth.py` | `test_api_google_auth_callback` covers start, success, cancellation, expired state, and provider failure. The route policy test verifies account payload and logout. |
 | `credit_intelligence.py` | `test_api_credit_intelligence` verifies public reads, matching, and profile data scope for all six routes. |
 | `health.py` | Anonymous health response in the route policy test. |
 | `imports.py` | `test_api_imports` and `test_authorization_write_boundaries` cover owner success, import and review IDs, ZIP cleanup, preview session lifetime, queue dispatch, and accepted-job behavior. |
 | `public.py` | `test_api_public_activity` covers public activity and splash data. |
 | `spotify.py` | `test_api_profile_authorization`, `test_spotify_oauth_service`, and the tracking transition and checkpoint tests cover eligibility, callback state, disconnect, UUID replacement, failure status, and overlapping runs. |
-| `users.py` | `test_api_profile_authorization`, `test_manual_activity_logging`, and `test_authorization_write_boundaries` cover owner success, creation, shared catalog scoping, export, album writes, and post-I/O conflicts. |
-
-The isolated backend run executed 407 tests with one pre-existing skip.
-Fresh, populated, and repeated startup migration checks verified revision
-`0002`, with foreign-key integrity and rollback coverage.
+| `users.py` | The album action, profile authorization, activity logging, and authorization boundary tests cover owner success, creation, shared catalog scoping, export, album writes, and post-I/O conflicts. |

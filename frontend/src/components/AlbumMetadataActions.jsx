@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useParams } from "react-router-dom";
 import { ChevronDown, ChevronUp, DatabaseZap, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { refreshAlbumMetadata } from "../services/albumApi";
@@ -62,6 +63,7 @@ function AlbumMetadataActions({
   onAlbumDeleted,
   onDataChanged,
 }) {
+  const { userSlug } = useParams();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [pending, setPending] = useState(false);
@@ -92,7 +94,7 @@ function AlbumMetadataActions({
     setMessage("Refreshing metadata...");
     try {
       const previousAlbum = album;
-      const updated = await refreshAlbumMetadata(album.id);
+      const updated = await refreshAlbumMetadata(userSlug, album.id);
       onAlbumUpdated?.(updated);
       await onDataChanged?.();
       setMessage(summarizeRefreshChanges(previousAlbum, updated));

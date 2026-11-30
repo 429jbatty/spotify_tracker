@@ -5,10 +5,9 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from tests.database_helpers import create_schema, seed_album_state
+from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
 from backend.app.database.models import Album
 from backend.app.main import create_app
-from backend.app.database.repositories.user_repository import UserRepository
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
@@ -55,7 +54,7 @@ class ApiAlbumStateTests(unittest.TestCase):
             )
 
             with session_factory() as session:
-                seed_album_state(session, UserRepository(session).ensure_default_user(), sample_album_state())
+                seed_album_state(session, ensure_test_profile(session, slug="sample-profile"), sample_album_state())
 
             with patch.dict(
                 "os.environ",
@@ -64,7 +63,7 @@ class ApiAlbumStateTests(unittest.TestCase):
                 },
             ):
                 client = TestClient(create_app())
-                response = client.get("/api/album-state")
+                response = client.get("/api/users/sample-profile/album-state")
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -110,7 +109,7 @@ class ApiAlbumStateTests(unittest.TestCase):
             )
 
             with session_factory() as session:
-                seed_album_state(session, UserRepository(session).ensure_default_user(), state)
+                seed_album_state(session, ensure_test_profile(session, slug="sample-profile"), state)
 
             with patch.dict(
                 "os.environ",
@@ -119,7 +118,7 @@ class ApiAlbumStateTests(unittest.TestCase):
                 },
             ):
                 client = TestClient(create_app())
-                response = client.get("/api/album-state")
+                response = client.get("/api/users/sample-profile/album-state")
 
         self.assertEqual(response.status_code, 200)
         album = response.json()["completed_albums"]["Soft Soundscapes - River"]
@@ -139,7 +138,7 @@ class ApiAlbumStateTests(unittest.TestCase):
             )
 
             with session_factory() as session:
-                seed_album_state(session, UserRepository(session).ensure_default_user(), sample_album_state())
+                seed_album_state(session, ensure_test_profile(session, slug="sample-profile"), sample_album_state())
 
             with patch.dict(
                 "os.environ",
@@ -148,7 +147,7 @@ class ApiAlbumStateTests(unittest.TestCase):
                 },
             ):
                 client = TestClient(create_app())
-                response = client.get("/api/album-state")
+                response = client.get("/api/users/sample-profile/album-state")
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -168,7 +167,7 @@ class ApiAlbumStateTests(unittest.TestCase):
             )
 
             with session_factory() as session:
-                seed_album_state(session, UserRepository(session).ensure_default_user(), sample_album_state())
+                seed_album_state(session, ensure_test_profile(session, slug="sample-profile"), sample_album_state())
                 album = session.scalars(select(Album)).one()
                 album.local_image_path = "artwork/release-group-mbid.jpg"
                 session.commit()
@@ -181,7 +180,7 @@ class ApiAlbumStateTests(unittest.TestCase):
                 },
             ):
                 client = TestClient(create_app())
-                response = client.get("/api/album-state")
+                response = client.get("/api/users/sample-profile/album-state")
 
         self.assertEqual(response.status_code, 200)
         album = response.json()["completed_albums"]["Artist - Finished Album"]

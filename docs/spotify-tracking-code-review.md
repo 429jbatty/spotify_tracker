@@ -220,7 +220,7 @@ implementation for group 1. Groups 2 and 3 follow group 1's acceptance review.
 
 ### Group 1 implementation review
 
-Group 1 review found no blockers. Validation covered all 50 registered routes,
+Group 1 review found no blockers. Validation covered the registered routes,
 the full backend suite (407 tests, one skipped), an independent 47-test focused
 run, and fresh/populated Alembic upgrade and integrity checks. Superseded router
 auth helpers and optional tracking identity APIs were removed. The implemented
@@ -291,7 +291,7 @@ remain later work.
 | `album_metadata_service.py` | Backend metadata service. |
 | `metadata_refresh_service.py` | Backend metadata refresh service. |
 | Former `utils.py` | Credentials moved into application settings. Snapshot fixture helpers use repositories from test support. |
-| `main.py` | Remains the thin default-user tracking job launcher. |
+| `main.py` | Launches single-profile tracking with a required profile slug. |
 
 - Update production imports, jobs, maintenance scripts, tests/mock targets,
   logger-name references, and documentation together.

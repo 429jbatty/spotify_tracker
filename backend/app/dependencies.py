@@ -9,7 +9,6 @@ from backend.app.database.engine import SessionFactory
 from backend.app.database.models import Account
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.transactions import begin_read
-from backend.app.database.repositories.user_repository import DEFAULT_USER_SLUG
 from backend.app.services import auth_service
 
 
@@ -53,12 +52,6 @@ def owned_profile(
     return _authorized_profile(session, user_slug, authorization)
 
 
-def owned_default_profile(
-    session: AppSession, authorization: BearerAuthorization = None,
-) -> AuthorizedProfile:
-    return _authorized_profile(session, DEFAULT_USER_SLUG, authorization)
-
-
 def detached_owned_profile(
     sessions: AppSessions, user_slug: str, authorization: BearerAuthorization = None,
 ) -> AuthorizedProfile:
@@ -66,26 +59,12 @@ def detached_owned_profile(
         return _authorized_profile(session, user_slug, authorization)
 
 
-def detached_owned_default_profile(
-    sessions: AppSessions, authorization: BearerAuthorization = None,
-) -> AuthorizedProfile:
-    with sessions() as session:
-        return _authorized_profile(session, DEFAULT_USER_SLUG, authorization)
-
-
 OwnedProfile = Annotated[AuthorizedProfile, Depends(owned_profile)]
-OwnedDefaultProfile = Annotated[AuthorizedProfile, Depends(owned_default_profile)]
 DetachedOwnedProfile = Annotated[AuthorizedProfile, Depends(detached_owned_profile)]
-DetachedOwnedDefaultProfile = Annotated[AuthorizedProfile, Depends(detached_owned_default_profile)]
 
 
 def owned_album_library(session: AppSession, profile: OwnedProfile) -> AlbumLibrary:
     return AlbumLibrary(session, auth_service.begin_profile_write(session, profile))
 
 
-def owned_default_album_library(session: AppSession, profile: OwnedDefaultProfile) -> AlbumLibrary:
-    return AlbumLibrary(session, auth_service.begin_profile_write(session, profile))
-
-
 OwnedAlbumLibrary = Annotated[AlbumLibrary, Depends(owned_album_library)]
-OwnedDefaultAlbumLibrary = Annotated[AlbumLibrary, Depends(owned_default_album_library)]

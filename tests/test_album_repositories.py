@@ -5,12 +5,10 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema, seed_album_state
+from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
 from backend.app.database.models import Album, AlbumCreditFact, AlbumListen, UserAlbum
-from backend.app.database.repositories.album_catalog import AlbumCatalog
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
-from backend.app.database.repositories.user_repository import UserRepository
 
 
 def sample_album_state():
@@ -75,7 +73,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
             with session_factory() as session:
-                user = UserRepository(session).ensure_default_user()
+                user = ensure_test_profile(session, slug="sample-profile")
                 library = AlbumLibrary(session, user)
                 created = library.add_album({"artist": "Artist", "name": "Record"})
                 album_id = created.change.album_id
@@ -88,7 +86,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
                 session.rollback()
 
             with session_factory() as session:
-                library = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+                library = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 self.assertEqual(library.listen_timestamps(album_id), [])
 
     def test_load_album_state_includes_progress_listens_and_metadata(self):
@@ -96,7 +94,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
             session_factory = self._session_factory(temp_dir)
 
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
+                repository = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile"))
                 seed_album_state(session, repository.user, sample_album_state())
                 loaded = repository.load()
 
@@ -129,7 +127,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
             session_factory = self._session_factory(temp_dir)
 
             with session_factory() as session:
-                library = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+                library = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 for record in sample_album_state()["completed_albums"].values():
                     library.add_album(record)
                     library.add_album(record)
@@ -145,7 +143,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
             session_factory = self._session_factory(temp_dir)
 
             with session_factory() as session:
-                seed_album_state(session, UserRepository(session).ensure_default_user(), sample_album_state())
+                seed_album_state(session, ensure_test_profile(session, slug="sample-profile"), sample_album_state())
 
                 facts = session.scalars(
                     select(AlbumCreditFact).order_by(AlbumCreditFact.person_name)
@@ -160,7 +158,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
             with session_factory() as session:
-                user = UserRepository(session).ensure_default_user()
+                user = ensure_test_profile(session, slug="sample-profile")
                 seed_album_state(session, user, sample_album_state())
                 library = AlbumLibrary(session, user)
                 album_id = library.catalog.require_by_key("Artist - Finished Album").id
@@ -177,7 +175,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
             session_factory = self._session_factory(temp_dir)
 
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
+                repository = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile"))
                 seed_album_state(session, repository.user, sample_album_state())
                 new_key = AlbumLibrary(session, repository.user).replace_catalog_metadata_for_refresh(
                     "Artist - Finished Album",
@@ -211,7 +209,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
             session_factory = self._session_factory(temp_dir)
 
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
+                repository = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile"))
                 seed_album_state(session, repository.user, sample_album_state())
                 AlbumLibrary(session, repository.user).replace_catalog_metadata_for_refresh(
                     "Artist - Finished Album",
@@ -241,14 +239,15 @@ class AlbumStateRepositoryTests(unittest.TestCase):
             session_factory = self._session_factory(temp_dir)
 
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
+                repository = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile"))
                 seed_album_state(session, repository.user, sample_album_state())
 
-                exact = AlbumCatalog(session).find_for_refresh(
+                library = AlbumLibrary(session, repository.user)
+                exact = library.find_for_refresh(
                     artist="Artist",
                     title="Finished Album",
                 ).album_key
-                casefolded = AlbumCatalog(session).find_for_refresh(
+                casefolded = library.find_for_refresh(
                     artist="artist",
                     title="finished album",
                 ).album_key
@@ -261,7 +260,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
             session_factory = self._session_factory(temp_dir)
 
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
+                repository = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile"))
                 seed_album_state(session, repository.user, sample_album_state())
                 album_id = repository.load()["completed_albums"][
                     "Artist - Finished Album"
@@ -280,7 +279,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
             session_factory = self._session_factory(temp_dir)
 
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
+                repository = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile"))
                 seed_album_state(session, repository.user, sample_album_state())
                 album_id = repository.load()["completed_albums"][
                     "Artist - Finished Album"
@@ -299,7 +298,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
             session_factory = self._session_factory(temp_dir)
 
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
+                repository = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile"))
                 seed_album_state(session, repository.user, sample_album_state())
 
                 album = session.scalars(
@@ -331,7 +330,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
             with session_factory() as session:
-                repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 imported = repository.add_album(
                     {
                         "artist": "Charli XCX",
@@ -368,7 +367,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
             with session_factory() as session:
-                repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 first = repository.add_album(
                     {"artist": "Beyoncé", "name": "Lemonade", "source": "manual"},
                     listen_date="2025-01-01T00:00:00Z",
@@ -393,7 +392,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
             for index, (first_source, second_source) in enumerate(source_pairs):
                 with self.subTest(first=first_source, second=second_source):
                     with session_factory() as session:
-                        repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+                        repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                         first = repository.add_album(
                             {
                                 "artist": "Artist Name",
@@ -421,7 +420,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
             with session_factory() as session:
-                repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 first = repository.add_album(
                     {"artist": "Artist", "name": "Album", "release_group_mbid": "rg-one"},
                     listen_date="2025-01-01T00:00:00Z",
@@ -437,7 +436,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
             with session_factory() as session:
-                repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 source = repository.add_album(
                     {"artist": "Source Artist", "name": "Source Album"},
                     listen_date="2025-01-01T00:00:00Z",

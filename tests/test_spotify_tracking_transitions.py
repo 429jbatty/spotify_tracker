@@ -18,7 +18,7 @@ from backend.app.database.transactions import begin_write
 from backend.app.services.spotify_tracking import entrypoints
 from backend.app.services.spotify_tracking.models import TrackingConflict, TrackingFailed
 from backend.app.services.spotify_tracking.workflow import run_tracking
-from tests.database_helpers import connect_spotify_fixture
+from tests.database_helpers import connect_spotify_fixture, ensure_test_profile
 from tests.spotify_tracking_fixture import SpotifyTrackingFixture
 
 
@@ -336,18 +336,20 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
         with self.sessions() as session:
             self.assertIsNotNone(SpotifyCredentialsRepository(session).get_for_user(other_id).last_successful_sync_at)
 
-    def test_default_job_reuses_one_engine_and_uses_the_tracking_checkpoint(self):
+    def test_single_profile_job_reuses_one_engine_and_uses_the_tracking_checkpoint(self):
+        from backend.app.jobs import track_user
         with self.sessions() as session:
-            user = UserRepository(session).ensure_default_user()
+            user = ensure_test_profile(session, slug="sample-profile")
             user_id = user.id
             user.spotify_sync_enabled = True
             connect_spotify_fixture(
-                session, user_id=user_id, refresh_token="default-token", spotify_user_id="default-account",
+                session, user_id=user_id, refresh_token="sample-token", spotify_user_id="sample-account",
             )
         self.spotify.fetch_recent_tracks.return_value = [self.play(self.first)]
         with patch.dict("os.environ", {"DATABASE_URL": self.database_url}), patch(
             "backend.app.database.engine.create_engine", wraps=create_engine,
-        ) as engines:
-            self.assertEqual(entrypoints.run_tracking_for_default_user()["completed_albums"], 1)
+        ) as engines, patch("sys.argv", ["track_user", "--user-slug", "sample-profile"]):
+            track_user.main()
         self.assertEqual(engines.call_count, 1)
         self.assertEqual(self.state(user_id)["completed_albums"]["Artist - Record"]["listen_history"], [self.first])
+        self.assertEqual(self.state()["completed_albums"], {})

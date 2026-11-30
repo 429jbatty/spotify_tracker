@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from structlog.contextvars import get_contextvars
 
 from backend.app.authorization import AuthorizedProfile
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, ensure_test_profile
 from tests.google_account_fixture import create_google_account
 from backend.app.main import create_app
 from backend.app.database.models import Album, AlbumListen, UserAlbum
@@ -30,7 +30,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
         self.engine = create_schema(self.database_url)
         self.sessions = sessionmaker(bind=self.engine, autoflush=False, autocommit=False)
         with self.sessions() as session:
-            repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+            repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
             account = create_google_account(session, email="owner@example.com")
             repository.user.owner_account_id = account.id
             self.user_id = repository.user.id
@@ -51,7 +51,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
         logger_patch.start()
         self.addCleanup(logger_patch.stop)
 
-    def create_album(self, path="/api/users/jacob/albums", **values):
+    def create_album(self, path="/api/users/sample-profile/albums", **values):
         with patch("backend.app.services.manual_album_service.album_metadata_service.get_album_metadata", return_value={}):
             return self.client.post(path, json={"artist": "Artist", "name": "Record", **values})
 
@@ -61,16 +61,16 @@ class ManualActivityLoggingTests(unittest.TestCase):
         album_id = response.json()["id"]
         self.assertEqual([e["event"] for e in self.events], ["album_manually_added", "album_listen_added"])
         for event in self.events:
-            self.assertEqual((event["user_id"], event["profile_slug"], event["album_id"]), (self.user_id, "jacob", album_id))
+            self.assertEqual((event["user_id"], event["profile_slug"], event["album_id"]), (self.user_id, "sample-profile", album_id))
             self.assertEqual((event["album_artist"], event["album_title"], event["action_source"]), ("Artist", "Record", "manual"))
             self.assertTrue(event.get("request_id"))
         self.events.clear()
-        path = f"/api/users/jacob/albums/{album_id}/listens"
+        path = f"/api/users/sample-profile/albums/{album_id}/listens"
         self.assertEqual(self.client.post(path, json={"listened_at": "2026-01-01T00:00:00Z"}).status_code, 200)
         self.assertEqual(self.events, [])
         self.assertEqual(self.client.post(path, json={"listened_at": "2026-01-02T00:00:00Z"}).status_code, 200)
         self.assertEqual(self.client.request("DELETE", path, json={"listened_at": "2026-01-02T00:00:00Z"}).status_code, 200)
-        self.assertEqual(self.client.delete(f"/api/users/jacob/albums/{album_id}").status_code, 204)
+        self.assertEqual(self.client.delete(f"/api/users/sample-profile/albums/{album_id}").status_code, 204)
         self.assertEqual([e["event"] for e in self.events], ["album_listen_added", "album_listen_removed", "album_removed"])
         self.assertEqual(self.events[-1]["album_title"], "Record")
         with self.sessions() as session:
@@ -99,16 +99,13 @@ class ManualActivityLoggingTests(unittest.TestCase):
                 connection.rollback()
             return {}
         with patch("backend.app.services.manual_album_service.album_metadata_service.get_album_metadata", side_effect=lookup):
-            response = self.client.post("/api/users/jacob/albums", json={"artist": "Artist", "name": "Record"})
+            response = self.client.post("/api/users/sample-profile/albums", json={"artist": "Artist", "name": "Record"})
         self.assertEqual(response.status_code, 201)
         self.assertEqual(lock_acquired, [True])
         self.assertEqual([e["event"] for e in self.events], ["album_manually_added"])
 
-    def test_compatibility_routes_and_unauthorized_requests(self):
-        self.assertEqual(self.create_album(path="/api/albums").status_code, 201)
-        self.assertEqual([e["event"] for e in self.events], ["album_manually_added"])
-        self.events.clear()
-        unauthorized = self.client.post("/api/users/jacob/albums", json={"artist": "Other", "name": "Other"}, headers={"Authorization": ""})
+    def test_unauthorized_requests_do_not_emit_activity(self):
+        unauthorized = self.client.post("/api/users/sample-profile/albums", json={"artist": "Other", "name": "Other"}, headers={"Authorization": ""})
         self.assertIn(unauthorized.status_code, (401, 403))
         self.assertEqual(self.events, [])
 
@@ -120,14 +117,14 @@ class ManualActivityLoggingTests(unittest.TestCase):
             album_id = repo.add_album({"artist": "Shared", "name": "Album", "source": "spotify_sync"}).record["id"]
         with self.sessions() as session:
             begin_write(session)
-            repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("jacob"))
+            repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("sample-profile"))
             manual_album_service.add_manual_album_listen(repo, album_id, "2026-01-01T00:00:00Z")
         self.assertEqual([e["event"] for e in self.events], ["album_manually_added", "album_listen_added"])
         self.assertTrue(all(e["user_id"] == self.user_id and e["action_source"] == "manual" for e in self.events))
         self.events.clear()
         with self.sessions() as session:
             begin_write(session)
-            repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("jacob"))
+            repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("sample-profile"))
             manual_album_service.delete_manual_album(repo, album_id)
         with self.sessions() as session:
             self.assertIsNotNone(session.get(Album, album_id))
@@ -136,7 +133,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
 
     def test_failed_commit_emits_nothing_and_logging_failure_does_not_fail_write(self):
         with self.sessions() as session:
-            user = UserRepository(session).require_user_by_slug("jacob")
+            user = UserRepository(session).require_user_by_slug("sample-profile")
             profile = AuthorizedProfile(user.id, user.profile_uuid, user.slug, user.owner_account_id)
         with patch("backend.app.services.manual_album_service._metadata_record", return_value=None), patch.object(
             Session, "commit", side_effect=RuntimeError("commit failed"),
@@ -153,7 +150,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
     def test_feedback_events_follow_replacement_semantics_without_note_text(self):
         album_id = self.create_album().json()["id"]
         self.events.clear()
-        path = f"/api/users/jacob/albums/{album_id}/your-feedback"
+        path = f"/api/users/sample-profile/albums/{album_id}/your-feedback"
         self.assertEqual(self.client.put(path, json={"rating": 7, "notes": " private note "}).status_code, 200)
         self.assertEqual([e["event"] for e in self.events], ["album_rating_changed", "album_note_changed"])
         self.assertEqual([(e["change"], e.get("rating")) for e in self.events], [("added", 7), ("added", None)])
@@ -164,7 +161,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
         self.assertEqual(self.client.put(path, json={"rating": 8, "notes": "different"}).status_code, 200)
         self.assertEqual([e["change"] for e in self.events], ["updated", "updated"])
         self.events.clear()
-        self.assertEqual(self.client.put(f"/api/albums/{album_id}/your-feedback", json={}).status_code, 200)
+        self.assertEqual(self.client.put(f"/api/users/sample-profile/albums/{album_id}/your-feedback", json={}).status_code, 200)
         self.assertEqual([e["event"] for e in self.events], ["album_rating_removed", "album_note_removed"])
         self.events.clear()
         self.assertEqual(self.client.put(path, json={"rating": 11}).status_code, 422)
@@ -173,14 +170,14 @@ class ManualActivityLoggingTests(unittest.TestCase):
     def test_tag_events_report_normalized_changes_and_ignore_reordering(self):
         album_id = self.create_album().json()["id"]
         self.events.clear()
-        path = f"/api/users/jacob/albums/{album_id}/your-tags"
+        path = f"/api/users/sample-profile/albums/{album_id}/your-tags"
         self.assertEqual(self.client.put(path, json={"your_tags": [" raw ", "lush", "raw"]}).status_code, 200)
         self.assertEqual(len(self.events), 1)
         self.assertEqual((self.events[0]["added_tags"], self.events[0]["removed_tags"]), (["lush", "raw"], []))
         self.events.clear()
         self.assertEqual(self.client.put(path, json={"your_tags": ["lush", "raw"]}).status_code, 200)
         self.assertEqual(self.events, [])
-        self.assertEqual(self.client.put(f"/api/albums/{album_id}/your-tags", json={"your_tags": ["lush", "noisy"]}).status_code, 200)
+        self.assertEqual(self.client.put(f"/api/users/sample-profile/albums/{album_id}/your-tags", json={"your_tags": ["lush", "noisy"]}).status_code, 200)
         self.assertEqual((self.events[0]["added_tags"], self.events[0]["removed_tags"]), (["noisy"], ["raw"]))
         self.events.clear()
         self.assertEqual(self.client.put(path, json={"your_tags": ["invalid"]}).status_code, 422)
@@ -195,7 +192,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
         ):
             with self.sessions() as session:
                 begin_write(session)
-                repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 with patch.object(session, "commit", side_effect=RuntimeError("commit failed")):
                     with self.assertRaises(RuntimeError):
                         update(repository)
@@ -219,7 +216,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
                 with self.sessions() as session:
                     ready.wait(timeout=5)
                     begin_write(session)
-                    repo = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+                    repo = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                     update(repo)
             with ThreadPoolExecutor(max_workers=2) as pool:
                 futures = [pool.submit(run) for _ in range(2)]
@@ -229,7 +226,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
 
     def test_import_feedback_does_not_emit_manual_activity(self):
         with self.sessions() as session:
-            repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+            repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
             album_id = repository.add_album({"artist": "Import", "name": "Album"}).record["id"]
             repository.set_feedback(album_id, rating=8, notes="imported")
             repository.set_tags(album_id, ["lush"])
@@ -237,7 +234,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
 
     def test_import_listen_does_not_repeat_membership_lookup_for_change_facts(self):
         with self.sessions() as session:
-            repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+            repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
             album_id = repository.add_album({"artist": "Artist", "name": "Import"}).record["id"]
 
         statements = []
@@ -248,7 +245,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
         event.listen(self.engine, "before_cursor_execute", collect_membership_queries)
         try:
             with self.sessions() as session:
-                repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 repository.add_listen(album_id, "2026-01-01T00:00:00Z")
         finally:
             event.remove(self.engine, "before_cursor_execute", collect_membership_queries)
@@ -258,14 +255,14 @@ class ManualActivityLoggingTests(unittest.TestCase):
 
     def test_concurrent_duplicate_listens_emit_once(self):
         with self.sessions() as session:
-            repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("jacob"))
+            repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("sample-profile"))
             album_id = repo.add_album({"artist": "Artist", "name": "Concurrent"}).record["id"]
         ready = threading.Barrier(2)
         def add_listen():
             with self.sessions() as session:
                 ready.wait(timeout=5)
                 begin_write(session)
-                repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("jacob"))
+                repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("sample-profile"))
                 manual_album_service.add_manual_album_listen(repo, album_id, "2026-01-01T00:00:00Z")
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(add_listen) for _ in range(2)]

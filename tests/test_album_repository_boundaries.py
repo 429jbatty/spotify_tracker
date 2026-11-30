@@ -18,7 +18,7 @@ from backend.app.services.imports import candidate_results
 from backend.app.services.imports.history import delete_import_session
 from backend.app.services.imports.matching import AlbumCandidate
 from backend.app.services.imports.metadata import load_existing_albums
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, ensure_test_profile
 
 
 class AlbumRepositoryBoundaryTests(unittest.TestCase):
@@ -58,7 +58,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
 
     def test_empty_artwork_scope_uses_missing_art_filter(self):
         with self.sessions() as session:
-            library = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+            library = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
             complete = library.add_album({
                 "artist": "Artist", "name": "Complete", "release_mbid": "release-a",
                 "image_url": "https://example.test/complete.jpg",
@@ -88,13 +88,13 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
             created = AlbumLibrary(session, owner).add_album(
                 {"artist": "Artist", "name": "Original"}, listen_date=timestamp,
             ).record
-            default_user = users.ensure_default_user()
-            default_library = AlbumLibrary(session, default_user)
+            sample_user = ensure_test_profile(session, slug="sample-profile")
+            sample_library = AlbumLibrary(session, sample_user)
 
             with self.assertRaisesRegex(KeyError, "Album is not available for user"):
-                default_library.replace_metadata(created["id"], {"artist": "Artist", "name": "Renamed"})
+                sample_library.replace_metadata(created["id"], {"artist": "Artist", "name": "Renamed"})
             with patch.object(session, "commit", wraps=session.commit) as commit:
-                key = default_library.replace_catalog_metadata_for_refresh(
+                key = sample_library.replace_catalog_metadata_for_refresh(
                     created["album_key"],
                     {"artist": "Artist", "name": "Renamed", "source": "musicbrainz"},
                 )
@@ -103,7 +103,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
 
         with self.sessions() as session:
             users = UserRepository(session)
-            self.assertEqual(AlbumLibrary(session, users.ensure_default_user()).list_records(), {})
+            self.assertEqual(AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile")).list_records(), {})
             record = AlbumLibrary(session, users.require_user_by_slug("owner")).list_records()[key]
             self.assertEqual(record["id"], created["id"])
             self.assertEqual(record["listen_history"], [timestamp])
@@ -111,7 +111,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
     def test_key_refresh_stages_target_credits_before_scoped_merge_checks(self):
         with self.sessions() as session:
             users = UserRepository(session)
-            library = AlbumLibrary(session, users.ensure_default_user())
+            library = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
             other_library = AlbumLibrary(session, users.create_user(slug="other", display_name="Other"))
             source = library.add_album({"artist": "Artist", "name": "Source"}).record
             target = other_library.add_album({
@@ -140,7 +140,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
 
     def test_key_refresh_commits_a_scoped_merge_and_its_credit_facts_together(self):
         with self.sessions() as session:
-            user = UserRepository(session).ensure_default_user()
+            user = ensure_test_profile(session, slug="sample-profile")
             library = AlbumLibrary(session, user)
             source = library.add_album(
                 {"artist": "Artist", "name": "Source"}, listen_date="2026-01-01",
@@ -157,7 +157,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
             commit.assert_called_once_with()
 
         with self.sessions() as session:
-            library = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+            library = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
             record = library.list_records()[key]
             self.assertEqual((key, record["id"]), (target["album_key"], target["id"]))
             self.assertEqual(record["listen_history"], ["2026-01-01", "2026-01-02"])
@@ -168,7 +168,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
     def test_credit_insert_failure_rolls_back_metadata_and_previous_facts(self):
         original_tracks = [{"title": "Original", "credits": [["Original Producer", "producer"]]}]
         with self.sessions() as session:
-            library = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+            library = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
             album_id = library.add_album({
                 "artist": "Artist", "name": "Album", "tracklist": original_tracks,
             }).change.album_id
@@ -189,7 +189,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
             """)
 
         with self.sessions() as session:
-            library = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+            library = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
             with self.assertLogs("backend.app.repositories.sqlite_state_repository", level="ERROR") as logs:
                 with self.assertRaisesRegex(IntegrityError, "injected credit projection failure"):
                     library.patch_metadata(album_id, {
@@ -206,9 +206,8 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
 
     def test_import_cleanup_keeps_album_with_a_global_listen_or_membership(self):
         with self.sessions() as session:
-            users = UserRepository(session)
-            importer = users.ensure_default_user()
-            other = users.create_user(slug="other", display_name="Other")
+            importer = ensure_test_profile(session, slug="sample-profile")
+            other = UserRepository(session).create_user(slug="other", display_name="Other")
             library = AlbumLibrary(session, importer)
             timestamp = "2026-02-01T00:00:00Z"
             album_ids = [
@@ -248,7 +247,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
         variable_limit = 512
         timestamp = "2026-02-02T00:00:00Z"
         with self.sessions() as session:
-            user_id = UserRepository(session).ensure_default_user().id
+            user_id = ensure_test_profile(session, slug="sample-profile").id
             albums = [
                 Album(album_key=f"Artist - Album {index}", artist="Artist", name=f"Album {index}")
                 for index in range(album_count)
@@ -289,7 +288,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
         timestamp = "2026-03-01T00:00:00Z"
         with self.sessions() as session:
             users = UserRepository(session)
-            user_id = users.ensure_default_user().id
+            user_id = ensure_test_profile(session, slug="sample-profile").id
             other_id = users.create_user(slug="other", display_name="Other").id
             first, second, foreign = (
                 import_session_repository.stage_session(
@@ -323,7 +322,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
     def test_library_commit_survives_interruption_before_candidate_result(self):
         timestamp = "2026-03-01T00:00:00Z"
         with self.sessions() as session:
-            user = UserRepository(session).ensure_default_user()
+            user = ensure_test_profile(session, slug="sample-profile")
             row = import_session_repository.stage_session(
                 session, user_id=user.id, source="lastfm", status="finalizing", started_at=timestamp,
             )
@@ -342,7 +341,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
             )
 
         with self.sessions() as session:
-            library = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+            library = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
             with patch.object(candidate_results.import_events, "record_candidate_result", side_effect=RuntimeError("interrupted")):
                 with self.assertRaisesRegex(RuntimeError, "interrupted"):
                     candidate_results.apply_candidate_results(session, library, [candidate()])
@@ -351,7 +350,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
             self.assertEqual(session.scalars(select(AlbumListen.listened_at)).one(), timestamp)
             row = session.scalars(select(ImportedListeningEvent)).one()
             self.assertEqual((row.match_status, row.album_id), ("raw", None))
-            library = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+            library = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
             candidate_results.apply_candidate_results(session, library, [candidate()])
             session.commit()
 
@@ -362,9 +361,8 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
 
     def test_bulk_reads_keep_profile_data_order_and_constant_statement_counts(self):
         with self.sessions() as session:
-            users = UserRepository(session)
-            user = users.ensure_default_user()
-            other = users.create_user(slug="other", display_name="Other")
+            user = ensure_test_profile(session, slug="sample-profile")
+            other = UserRepository(session).create_user(slug="other", display_name="Other")
             library = AlbumLibrary(session, user)
             first = library.add_album({
                 "artist": "Artist", "name": "Same Name", "release_group_mbid": "first-group",
@@ -395,7 +393,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
         self.assertEqual((match.album_id, match.record["tracklist"]), (second["id"], [{"title": "Second"}]))
 
         with self.sessions() as session:
-            user_id = UserRepository(session).ensure_default_user().id
+            user_id = ensure_test_profile(session, slug="sample-profile").id
             albums = [
                 Album(album_key=f"Other - Album {index:02}", artist="Other", name=f"Album {index:02}")
                 for index in range(40)
@@ -419,7 +417,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
             session.execute(text("UPDATE albums SET metadata_json = x'80' WHERE id = :id"), {"id": first["id"]})
             session.commit()
         with self.sessions() as session:
-            state = AlbumStateRepository(session, UserRepository(session).ensure_default_user()).load()
+            state = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
             corrupt = state["completed_albums"][first["album_key"]]
             self.assertNotIn("tracklist", corrupt)
             self.assertEqual(corrupt["listen_history"], first_record["listen_history"])
@@ -433,7 +431,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
             statements.append(statement)
 
         with self.sessions() as session:
-            user = UserRepository(session).ensure_default_user()
+            user = ensure_test_profile(session, slug="sample-profile")
             event.listen(self.engine, "before_cursor_execute", collect)
             try:
                 state = AlbumStateRepository(session, user).load()

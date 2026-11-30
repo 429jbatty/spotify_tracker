@@ -19,7 +19,6 @@ import {
   beginGoogleSignIn,
   fetchCurrentAccount,
   signOut,
-  setSelectedUserSlug,
   storeGoogleSessionFromFragment,
 } from "./services/albumApi";
 import normalizeAlbums from "./services/albumNormalizer";
@@ -242,17 +241,6 @@ function UserRoute({ view }) {
   }, [selectedUser]);
 
   useEffect(() => {
-    if (selectedUser) {
-      setSelectedUserSlug(selectedUser.slug);
-      return;
-    }
-
-    if (usersLoaded) {
-      setSelectedUserSlug(null);
-    }
-  }, [selectedUser, usersLoaded]);
-
-  useEffect(() => {
     if (!selectedUser) return undefined;
     const controller = new AbortController();
 
@@ -287,7 +275,6 @@ function UserRoute({ view }) {
   }, [isOwner, loadSpotifyStatus, selectedUser]);
 
   const handleSwitchUser = () => {
-    setSelectedUserSlug(null);
     setData(null);
     setDataUserSlug(null);
     setSpotifyStatus({ connected: false, spotify_sync_eligible: false });

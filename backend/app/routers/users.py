@@ -4,6 +4,7 @@ from backend.app.services import metadata_refresh_logging
 from backend.app.dependencies import (
     AppSession, AppSessions, AuthenticatedAccount, DetachedOwnedProfile, OwnedAlbumLibrary, OwnedProfile,
 )
+from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services.manual_album_service import (
@@ -27,6 +28,7 @@ from backend.app.schemas import (
 from backend.app.services import auth_service
 
 router = APIRouter(prefix="/users", tags=["users"])
+DUPLICATE_KEY_PREFIX = "Album key already exists: "
 
 
 def _user_payload(user) -> dict:
@@ -40,7 +42,7 @@ def _user_payload(user) -> dict:
 
 @router.get("", response_model=list[User])
 def list_users(session: AppSession) -> list:
-    return [_user_payload(user) for user in UserRepository(session).list_users_with_default()]
+    return [_user_payload(user) for user in UserRepository(session).list_users()]
 
 
 @router.post("", response_model=User, status_code=status.HTTP_201_CREATED)
@@ -52,7 +54,6 @@ def create_user(session: AppSession, account: AuthenticatedAccount, request: Use
         return User(**_user_payload(user))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-
 
 
 @router.get("/{user_slug}/album-state", response_model=AlbumState)
@@ -180,7 +181,25 @@ def update_user_album(
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_duplicate_album_detail(repository, exc),
+        ) from exc
+
+
+def _duplicate_album_detail(repository: AlbumLibrary, error: ValueError) -> str | dict:
+    message = str(error)
+    if not message.startswith(DUPLICATE_KEY_PREFIX):
+        return message
+
+    album_key = message.removeprefix(DUPLICATE_KEY_PREFIX)
+    try:
+        target = repository.catalog.require_by_key(album_key)
+        target_album = repository.record_for(repository.require_member(target.id))
+    except KeyError:
+        return message
+
+    return {"code": "duplicate_album_key", "message": message, "target_album": target_album}
 
 
 @router.post("/{user_slug}/albums/{album_id}/merge", response_model=CompletedAlbum)

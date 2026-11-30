@@ -3,26 +3,17 @@ import sys
 
 from backend.app.job_database import job_session
 
-from backend.app.services.admin_user_service import delete_user_by_slug
+from backend.app.database.repositories.user_repository import UserRepository
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Delete a user and dependent rows.")
     parser.add_argument("user_slug", help="User slug to delete")
-    parser.add_argument(
-        "--force-default-user",
-        action="store_true",
-        help="Allow deleting the default seeded user",
-    )
     args = parser.parse_args()
 
     with job_session(initialize=False) as session:
         try:
-            result = delete_user_by_slug(
-                session,
-                user_slug=args.user_slug,
-                allow_default_user=args.force_default_user,
-            )
+            result = UserRepository(session).delete_profile(args.user_slug)
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2

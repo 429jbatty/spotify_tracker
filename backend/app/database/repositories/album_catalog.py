@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session, aliased, load_only
 from backend.app.album_identity import normalized_artist_title_identity, release_group_identity
 from backend.app.database.models import Album, AlbumCreditFact, AlbumListen, UserAlbum
 from backend.app.database.repositories.album_records import (
-    album_display_key,
     catalog_record,
     normalize_album_record,
     normalize_entry_source,
@@ -35,9 +34,6 @@ class AlbumCatalog:
     def __init__(self, session: Session):
         self.session = session
 
-    def list_keys(self) -> list[str]:
-        return list(self.session.scalars(select(Album.album_key).order_by(Album.album_key)))
-
     def require_by_id(self, album_id: int, *, refresh: bool = False) -> Album:
         album = self.session.get(Album, album_id, populate_existing=refresh)
         if album is None:
@@ -49,30 +45,6 @@ class AlbumCatalog:
         if album is None:
             raise KeyError(f"Album key not found: {key}")
         return album
-
-    def find_for_refresh(
-        self, *, artist: str | None = None, title: str | None = None, key: str | None = None,
-    ) -> Album:
-        if key:
-            return self.require_by_key(key)
-
-        if artist and title:
-            album = self.find_by_key(album_display_key(artist, title))
-            if album is not None:
-                return album
-
-        query = select(Album)
-        if artist:
-            query = query.where(func.lower(Album.artist) == artist.casefold())
-        if title:
-            query = query.where(func.lower(Album.name) == title.casefold())
-
-        matches = self.session.scalars(query.limit(2)).all()
-        if len(matches) == 1:
-            return matches[0]
-        if not matches:
-            raise KeyError("No matching album found.")
-        raise ValueError("Multiple matching albums found. Provide both artist and album exactly.")
 
     def find_by_key(self, key: str, *, refresh: bool = False) -> Album | None:
         query = select(Album).where(Album.album_key == key)

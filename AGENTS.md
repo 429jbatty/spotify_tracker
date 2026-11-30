@@ -100,9 +100,8 @@ and app state are user-scoped.
   state through the page-level callback.
 - Avoid adding global state unless prop/state flow becomes genuinely
   unmanageable.
-- Keep user-scoped routes as the normal frontend path. Default/global album
-  endpoints exist for compatibility, but active profile views should prefer
-  `/api/users/{user_slug}/...` through `albumApi.js`.
+- Pass the route profile explicitly to profile-scoped requests through
+  `albumApi.js`. Profile API routes use `/api/users/{user_slug}/...`.
 
 ## Testing Expectations
 

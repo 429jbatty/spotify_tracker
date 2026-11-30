@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useParams } from "react-router-dom";
 import { Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +16,7 @@ import { deleteAlbum } from "../services/albumApi";
 import { StatusMessage } from "./albumEditor/FormBits";
 
 function AlbumDeleteDialog({ album, disabled, onAlbumDeleted, onDataChanged }) {
+  const { userSlug } = useParams();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(null);
@@ -25,7 +27,7 @@ function AlbumDeleteDialog({ album, disabled, onAlbumDeleted, onDataChanged }) {
     setPending(true);
     setError(null);
     try {
-      await deleteAlbum(album.id);
+      await deleteAlbum(userSlug, album.id);
       await onDataChanged?.();
       setOpen(false);
       onAlbumDeleted?.(album);

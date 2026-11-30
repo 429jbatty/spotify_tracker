@@ -100,7 +100,6 @@ backend/app/
     spotify_access_service.py
     spotify_oauth_service.py
     public_activity_service.py
-    admin_user_service.py
     credit_fact_service.py
 ```
 
@@ -146,7 +145,6 @@ to the same folder unless they start with `backend/app/`.
 | `credit_intelligence_service.py` | Connections feature decomposition shown above |
 | `credit_fact_service.py` | Keep as small maintenance service; colocate later only if useful |
 | `public_activity_service.py` | Keep as one cohesive module |
-| `admin_user_service.py` | Keep as one small administrative module |
 
 Retain the existing package markers as appropriate; avoid re-export scaffolding.
 The mapping accounts for all 38 non-marker modules.

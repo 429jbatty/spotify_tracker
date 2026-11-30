@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { mergeAlbum, updateAlbum } from "../../services/albumApi";
 import { Field, StatusMessage } from "./FormBits";
@@ -12,6 +13,7 @@ import {
 } from "./formUtils";
 
 function AlbumEditForm({ album, onAlbumUpdated, onDataChanged }) {
+  const { userSlug } = useParams();
   const [form, setForm] = useState({});
   const [pending, setPending] = useState(false);
   const [mergePending, setMergePending] = useState(false);
@@ -66,7 +68,7 @@ function AlbumEditForm({ album, onAlbumUpdated, onDataChanged }) {
       }
 
       setMessage(null);
-      const updated = await updateAlbum(album.id, buildMetadataPayload(form));
+      const updated = await updateAlbum(userSlug, album.id, buildMetadataPayload(form));
       onAlbumUpdated(updated);
       await onDataChanged?.();
       setMessage("Metadata saved.");
@@ -89,7 +91,7 @@ function AlbumEditForm({ album, onAlbumUpdated, onDataChanged }) {
     setMergePending(true);
     setError(null);
     try {
-      const updated = await mergeAlbum(album.id, mergeCandidate.id);
+      const updated = await mergeAlbum(userSlug, album.id, mergeCandidate.id);
       onAlbumUpdated(updated);
       await onDataChanged?.();
       setMergeCandidate(null);

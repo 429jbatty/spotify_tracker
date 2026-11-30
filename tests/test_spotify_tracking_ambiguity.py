@@ -9,18 +9,17 @@ from backend.app.database.models import User
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.spotify_tracking_records import TrackingCompletion
-from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_write
 from backend.app.services.spotify_tracking import preparation
 from backend.app.services.spotify_tracking.models import TrackingConflict
-from tests.database_helpers import connect_spotify_fixture
+from tests.database_helpers import connect_spotify_fixture, ensure_test_profile
 from tests.spotify_tracking_fixture import SpotifyTrackingFixture
 
 
 class SpotifyCatalogAmbiguityTests(SpotifyTrackingFixture):
     def add_competing_catalog_albums(self):
         with self.sessions() as session:
-            other = UserRepository(session).ensure_user(slug="other")
+            other = ensure_test_profile(session, slug="other")
             session.commit()
             self.add_album(session, group="first-group")
             return self.add_album(session, user_id=other.id, group="second-group")
@@ -108,7 +107,7 @@ class SpotifyCatalogAmbiguityTests(SpotifyTrackingFixture):
 
     def test_metadata_miss_or_weak_result_preserves_a_deferred_release_group(self):
         with self.sessions() as session:
-            other = UserRepository(session).ensure_user(slug="other")
+            other = ensure_test_profile(session, slug="other")
             session.commit()
             self.add_album(session, user_id=other.id, group="first-group")
             reserved_id = self.add_album(session, title="Record [second-g]", group="unrelated-group")

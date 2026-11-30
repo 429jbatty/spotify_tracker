@@ -2,7 +2,9 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  createAlbum,
   createUser,
+  fetchAlbumState,
   fetchCurrentAccount,
   storeGoogleSessionFromFragment,
 } from "./albumApi";
@@ -46,5 +48,29 @@ describe("account session storage", () => {
       headers: expect.objectContaining({ Authorization: "Bearer google-token" }),
     }));
     expect(localStorage.getItem("spotify_tracker_auth_session")).toBe("google-token");
+  });
+});
+
+describe("profile-scoped requests", () => {
+  it("requires a profile before making an album request", async () => {
+    const fetch = respondWith({});
+
+    await expect(fetchAlbumState()).rejects.toThrow("Select a profile");
+    await expect(createAlbum(undefined, {})).rejects.toThrow("Select a profile");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("uses the supplied profile for each read and write", async () => {
+    const fetch = respondWith({});
+    const album = { artist: "Artist", name: "Album" };
+
+    await fetchAlbumState("first-listener");
+    await createAlbum("second-listener", album);
+
+    expect(fetch).toHaveBeenNthCalledWith(1, "/api/users/first-listener/album-state", expect.any(Object));
+    expect(fetch).toHaveBeenNthCalledWith(2, "/api/users/second-listener/albums", expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify(album),
+    }));
   });
 });

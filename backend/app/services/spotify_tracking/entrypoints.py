@@ -12,7 +12,6 @@ from structlog.contextvars import bound_contextvars
 
 from backend.app.authorization import AuthorizedProfile
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
-from backend.app.database.repositories.user_repository import DEFAULT_USER_SLUG
 from backend.app.job_database import job_session_factory
 from backend.app.persistence_logging import database_error_fields
 from backend.app.services.spotify_access_service import SpotifySyncAccessUnavailable
@@ -28,11 +27,6 @@ _EXPECTED_ERRORS = (
     TrackingConflict, TrackingDisconnected, TrackingProfileNotFound, SpotifySyncAccessUnavailable,
 )
 _BATCH_ERRORS = (*_EXPECTED_ERRORS, TrackingFailed)
-
-
-def run_tracking_for_default_user() -> dict[str, int]:
-    with job_session_factory() as sessions:
-        return sync_scheduled_profile(DEFAULT_USER_SLUG, open_session=sessions)
 
 
 def run_tracking_for_all_users() -> dict[str, dict[str, int | str]]:

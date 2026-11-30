@@ -8,11 +8,10 @@ from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema, seed_album_state
+from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
 from backend.app.database.models import Album
 from backend.app.database.repositories.album_catalog import AlbumCatalog
 from backend.app.database.repositories.album_state import AlbumStateRepository
-from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services.artwork_cache_service import (
     MAX_ARTWORK_BYTES,
     ArtworkCacheService,
@@ -50,7 +49,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
         engine = create_schema(database_url)
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
         session = session_factory()
-        user = UserRepository(session).ensure_default_user()
+        user = ensure_test_profile(session, slug="sample-profile")
         seed_album_state(session, user, sample_album_state())
         return session, AlbumCatalog(session)
 
@@ -64,7 +63,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
 
             try:
                 results = service.cache_missing_artwork(repository)
-                loaded = AlbumStateRepository(session, UserRepository(session).ensure_default_user()).load()
+                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
                 album = loaded["completed_albums"]["Artist - Album"]
                 output_path = Path(temp_dir) / album["local_image_path"]
 
@@ -104,7 +103,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
 
             try:
                 results = service.cache_missing_artwork(repository)
-                loaded = AlbumStateRepository(session, UserRepository(session).ensure_default_user()).load()
+                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
                 album = loaded["completed_albums"]["Artist - Album"]
 
                 self.assertTrue(results[0].cached)
@@ -190,7 +189,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
 
             try:
                 results = service.cache_missing_artwork(repository)
-                loaded = AlbumStateRepository(session, UserRepository(session).ensure_default_user()).load()
+                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
             finally:
                 session.close()
 
@@ -217,7 +216,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
                     downloader=lambda url: (image_bytes(format="PNG"), "image/png"),
                 )
                 results = service.cache_missing_artwork(repository)
-                loaded = AlbumStateRepository(session, UserRepository(session).ensure_default_user()).load()
+                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
             finally:
                 session.close()
 
@@ -239,7 +238,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
 
             try:
                 results = service.cache_missing_artwork(repository)
-                loaded = AlbumStateRepository(session, UserRepository(session).ensure_default_user()).load()
+                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
             finally:
                 session.close()
 

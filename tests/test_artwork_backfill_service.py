@@ -5,10 +5,9 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema, seed_album_state
+from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
 from backend.app.database.models import Album
 from backend.app.database.repositories.album_catalog import AlbumCatalog
-from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services.artwork_backfill_service import ArtworkBackfillService
 
 
@@ -56,7 +55,7 @@ class ArtworkBackfillServiceTests(unittest.TestCase):
         engine = create_schema(database_url)
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
         session = session_factory()
-        user = UserRepository(session).ensure_default_user()
+        user = ensure_test_profile(session, slug="sample-profile")
         seed_album_state(session, user, state or album_state())
         return session, AlbumCatalog(session)
 

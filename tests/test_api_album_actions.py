@@ -7,7 +7,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import connect_spotify_fixture, create_schema, seed_album_state
+from tests.database_helpers import connect_spotify_fixture, create_schema, ensure_test_profile, seed_album_state
 from tests.google_account_fixture import create_google_account
 from backend.app.main import create_app
 from backend.app.database.models import Album
@@ -41,7 +41,7 @@ class ApiAlbumActionTests(unittest.TestCase):
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
         with session_factory() as session:
-            repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
+            repository = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile"))
             seed_album_state(session, repository.user, state or sample_album_state())
             album = next(iter(repository.load()["completed_albums"].values()))
             account = create_google_account(session, email="owner@example.com")
@@ -60,7 +60,7 @@ class ApiAlbumActionTests(unittest.TestCase):
         client.headers.update({"Authorization": f"Bearer {token}"})
         return client, album["id"], database_url
 
-    def test_legacy_album_mutation_uses_one_owner_authorized_session(self):
+    def test_album_mutation_uses_one_owner_authorized_session(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client, album_id, _ = self._client(temp_dir)
             sessions = client.app.state.session_factory
@@ -69,7 +69,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 other_token = auth_service.create_session(session, account=account)
                 session.commit()
 
-            path = f"/api/albums/{album_id}/listens"
+            path = f"/api/users/sample-profile/albums/{album_id}/listens"
             denied = client.post(
                 path,
                 headers={"Authorization": f"Bearer {other_token}"},
@@ -102,7 +102,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                     "source": "musicbrainz",
                 },
             ):
-                response = client.post(f"/api/albums/{album_id}/refresh-metadata")
+                response = client.post(f"/api/users/sample-profile/albums/{album_id}/refresh-metadata")
 
             self.assertEqual(response.status_code, 200)
             payload = response.json()
@@ -134,7 +134,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
                 side_effect=update_identity_during_lookup,
             ):
-                response = client.post(f"/api/users/jacob/albums/{album_id}/refresh-metadata")
+                response = client.post(f"/api/users/sample-profile/albums/{album_id}/refresh-metadata")
 
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["release_year"], 2001)
@@ -152,9 +152,9 @@ class ApiAlbumActionTests(unittest.TestCase):
                 "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
                 side_effect=LookupError("No metadata returned."),
             ):
-                response = client.post(f"/api/albums/{album_id}/refresh-metadata")
+                response = client.post(f"/api/users/sample-profile/albums/{album_id}/refresh-metadata")
 
-            state = client.get("/api/album-state").json()
+            state = client.get("/api/users/sample-profile/album-state").json()
             album = state["completed_albums"]["Artist - Old Title"]
 
         self.assertEqual(response.status_code, 502)
@@ -165,7 +165,7 @@ class ApiAlbumActionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             client, _, _ = self._client(temp_dir)
 
-            response = client.post("/api/albums", json={"artist": "Artist"})
+            response = client.post("/api/users/sample-profile/albums", json={"artist": "Artist"})
 
         self.assertEqual(response.status_code, 422)
 
@@ -178,7 +178,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 return_value={},
             ):
                 response = client.post(
-                    "/api/albums",
+                    "/api/users/sample-profile/albums",
                     json={
                         "artist": "New Artist",
                         "name": "New Album",
@@ -203,7 +203,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 return_value={},
             ):
                 response = client.post(
-                    "/api/albums",
+                    "/api/users/sample-profile/albums",
                     json={"artist": "New Artist", "name": "No Listen Album"},
                 )
 
@@ -229,7 +229,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 },
             ):
                 response = client.post(
-                    "/api/albums",
+                    "/api/users/sample-profile/albums",
                     json={"artist": "Input Artist", "name": "Input Album"},
                 )
 
@@ -256,7 +256,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 },
             ):
                 response = client.post(
-                    "/api/albums",
+                    "/api/users/sample-profile/albums",
                     json={"artist": "Input Artist", "name": "Input Album"},
                 )
 
@@ -291,7 +291,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 ),
             ):
                 response = client.post(
-                    "/api/albums",
+                    "/api/users/sample-profile/albums",
                     json={"artist": "New Artist", "name": "New Album"},
                 )
 
@@ -310,7 +310,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 side_effect=OSError("MusicBrainz is unavailable"),
             ):
                 response = client.post(
-                    "/api/albums",
+                    "/api/users/sample-profile/albums",
                     json={"artist": "New Artist", "name": "New Album"},
                 )
 
@@ -330,10 +330,10 @@ class ApiAlbumActionTests(unittest.TestCase):
                 "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
                 return_value={},
             ):
-                first_response = client.post("/api/albums", json=payload)
-                retry_response = client.post("/api/albums", json=payload)
+                first_response = client.post("/api/users/sample-profile/albums", json=payload)
+                retry_response = client.post("/api/users/sample-profile/albums", json=payload)
 
-            state = client.get("/api/album-state").json()
+            state = client.get("/api/users/sample-profile/album-state").json()
 
         self.assertEqual(first_response.status_code, 201)
         self.assertEqual(retry_response.status_code, 201)
@@ -360,10 +360,10 @@ class ApiAlbumActionTests(unittest.TestCase):
                 "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
                 side_effect=[{}, metadata],
             ):
-                first_response = client.post("/api/albums", json=payload)
-                retry_response = client.post("/api/albums", json=payload)
+                first_response = client.post("/api/users/sample-profile/albums", json=payload)
+                retry_response = client.post("/api/users/sample-profile/albums", json=payload)
 
-            state = client.get("/api/album-state").json()
+            state = client.get("/api/users/sample-profile/album-state").json()
 
         self.assertEqual(first_response.status_code, 201)
         self.assertEqual(retry_response.status_code, 201)
@@ -390,23 +390,23 @@ class ApiAlbumActionTests(unittest.TestCase):
                 "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
                 return_value={},
             ):
-                created = client.post("/api/albums", json=payload)
+                created = client.post("/api/users/sample-profile/albums", json=payload)
 
             with patch(
                 "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
                 return_value=canonical_metadata,
             ):
                 refreshed = client.post(
-                    f"/api/albums/{created.json()['id']}/refresh-metadata"
+                    f"/api/users/sample-profile/albums/{created.json()['id']}/refresh-metadata"
                 )
 
             with patch(
                 "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
                 return_value={},
             ):
-                retried = client.post("/api/albums", json=payload)
+                retried = client.post("/api/users/sample-profile/albums", json=payload)
 
-            state = client.get("/api/album-state").json()
+            state = client.get("/api/users/sample-profile/album-state").json()
 
         self.assertEqual(created.status_code, 201)
         self.assertEqual(refreshed.status_code, 200)
@@ -428,7 +428,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 ) as get_metadata,
             ):
                 response = client.post(
-                    "/api/albums",
+                    "/api/users/sample-profile/albums",
                     json={"artist": "New Artist", "name": "New Album"},
                 )
 
@@ -445,7 +445,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 return_value={},
             ):
                 response = client.post(
-                    "/api/albums",
+                    "/api/users/sample-profile/albums",
                     json={
                         "artist": "Artist",
                         "name": "Old Title",
@@ -461,7 +461,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
 
             response = client.patch(
-                f"/api/albums/{album_id}",
+                f"/api/users/sample-profile/albums/{album_id}",
                 json={"label": "New Label"},
             )
 
@@ -486,7 +486,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, first_id, _ = self._client(temp_dir, state=state)
             sessions = client.app.state.session_factory
             with sessions() as session:
-                user = UserRepository(session).require_user_by_slug("jacob")
+                user = UserRepository(session).require_user_by_slug("sample-profile")
                 user.spotify_sync_enabled = True
                 connect_spotify_fixture(
                     session, user_id=user.id, refresh_token="fixture-token", spotify_user_id="fixture-account",
@@ -499,23 +499,23 @@ class ApiAlbumActionTests(unittest.TestCase):
                     "track_spid": "track", "played_at": listened_at,
                 }]
                 spotify.return_value.fetch_album_facts.return_value = {"album_type": "album", "total_tracks": 1}
-                sync = client.post("/api/users/jacob/spotify/sync")
+                sync = client.post("/api/users/sample-profile/spotify/sync")
             self.assertEqual(sync.status_code, 200, sync.text)
-            records = client.get("/api/album-state").json()["completed_albums"]
+            records = client.get("/api/users/sample-profile/album-state").json()["completed_albums"]
             edition_id = records[edition_key]["id"]
             self.assertNotEqual(edition_id, first_id)
 
-            edited = client.patch(f"/api/albums/{edition_id}", json={"label": "Edited Label"})
+            edited = client.patch(f"/api/users/sample-profile/albums/{edition_id}", json={"label": "Edited Label"})
             self.assertEqual(edited.status_code, 200, edited.text)
             self.assertEqual(edited.json()["album_key"], edition_key)
             self.assertEqual(edited.json()["label"], "Edited Label")
 
             with sessions() as session:
-                library = AlbumLibrary(session, UserRepository(session).require_user_by_slug("jacob"))
+                library = AlbumLibrary(session, UserRepository(session).require_user_by_slug("sample-profile"))
                 self.assertEqual(library.replace_catalog_metadata_for_refresh(
                     edition_key, {**metadata, "label": "Refreshed Label"},
                 ), edition_key)
-            records = client.get("/api/album-state").json()["completed_albums"]
+            records = client.get("/api/users/sample-profile/album-state").json()["completed_albums"]
             self.assertEqual(records["Artist - Old Title"]["listen_history"], ["2026-04-01T10:00:00.000Z"])
             edition = records[edition_key]
             self.assertEqual(edition["listen_history"], [listened_at])
@@ -542,13 +542,13 @@ class ApiAlbumActionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             client, _, _ = self._client(temp_dir, state=state)
-            initial_state = client.get("/api/album-state").json()
+            initial_state = client.get("/api/users/sample-profile/album-state").json()
             duplicate_id = initial_state["completed_albums"][
                 "Jimi Hendrix - Electric Ladyland"
             ]["id"]
 
             response = client.patch(
-                f"/api/albums/{duplicate_id}",
+                f"/api/users/sample-profile/albums/{duplicate_id}",
                 json={"artist": "The Jimi Hendrix Experience"},
             )
 
@@ -579,7 +579,7 @@ class ApiAlbumActionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             client, _, _ = self._client(temp_dir, state=state)
-            initial_state = client.get("/api/album-state").json()
+            initial_state = client.get("/api/users/sample-profile/album-state").json()
             duplicate_id = initial_state["completed_albums"][
                 "Jimi Hendrix - Electric Ladyland"
             ]["id"]
@@ -588,10 +588,10 @@ class ApiAlbumActionTests(unittest.TestCase):
             ]["id"]
 
             response = client.post(
-                f"/api/albums/{duplicate_id}/merge",
+                f"/api/users/sample-profile/albums/{duplicate_id}/merge",
                 json={"target_album_id": canonical_id},
             )
-            refreshed_state = client.get("/api/album-state").json()
+            refreshed_state = client.get("/api/users/sample-profile/album-state").json()
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -610,7 +610,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
 
             response = client.post(
-                f"/api/albums/{album_id}/listens",
+                f"/api/users/sample-profile/albums/{album_id}/listens",
                 json={"listened_at": "2026-04-02T10:00:00.000Z"},
             )
 
@@ -625,11 +625,11 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
 
             response = client.put(
-                f"/api/albums/{album_id}/your-tags",
+                f"/api/users/sample-profile/albums/{album_id}/your-tags",
                 json={"your_tags": ["atmospheric", "cohesive"]},
             )
 
-            refreshed_state = client.get("/api/album-state").json()
+            refreshed_state = client.get("/api/users/sample-profile/album-state").json()
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["your_tags"], ["atmospheric", "cohesive"])
@@ -643,7 +643,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
 
             response = client.put(
-                f"/api/albums/{album_id}/your-tags",
+                f"/api/users/sample-profile/albums/{album_id}/your-tags",
                 json={"your_tags": ["made-up-tag"]},
             )
 
@@ -654,11 +654,11 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
 
             response = client.put(
-                f"/api/albums/{album_id}/your-feedback",
+                f"/api/users/sample-profile/albums/{album_id}/your-feedback",
                 json={"rating": 7, "notes": "Strong opener, weaker middle."},
             )
 
-            refreshed_state = client.get("/api/album-state").json()
+            refreshed_state = client.get("/api/users/sample-profile/album-state").json()
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["rating"], 7)
@@ -676,13 +676,13 @@ class ApiAlbumActionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             client, album_id, _ = self._client(temp_dir)
             client.post(
-                f"/api/albums/{album_id}/listens",
+                f"/api/users/sample-profile/albums/{album_id}/listens",
                 json={"listened_at": "2026-04-02T10:00:00.000Z"},
             )
 
             response = client.request(
                 "DELETE",
-                f"/api/albums/{album_id}/listens",
+                f"/api/users/sample-profile/albums/{album_id}/listens",
                 json={"listened_at": "2026-04-01T10:00:00.000Z"},
             )
 
@@ -695,7 +695,7 @@ class ApiAlbumActionTests(unittest.TestCase):
 
             response = client.request(
                 "DELETE",
-                f"/api/albums/{album_id}/listens",
+                f"/api/users/sample-profile/albums/{album_id}/listens",
                 json={"listened_at": "2026-04-03T10:00:00.000Z"},
             )
 
@@ -721,7 +721,7 @@ class ApiAlbumActionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             client, _, _ = self._client(temp_dir, state=state)
-            initial_state = client.get("/api/album-state").json()
+            initial_state = client.get("/api/users/sample-profile/album-state").json()
             duplicate_id = initial_state["completed_albums"][
                 "Jimi Hendrix - Electric Ladyland"
             ]["id"]
@@ -739,9 +739,9 @@ class ApiAlbumActionTests(unittest.TestCase):
                     "source": "musicbrainz",
                 },
             ):
-                response = client.post(f"/api/albums/{duplicate_id}/refresh-metadata")
+                response = client.post(f"/api/users/sample-profile/albums/{duplicate_id}/refresh-metadata")
 
-            refreshed_state = client.get("/api/album-state").json()
+            refreshed_state = client.get("/api/users/sample-profile/album-state").json()
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -766,8 +766,8 @@ class ApiAlbumActionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             client, album_id, _ = self._client(temp_dir)
 
-            response = client.delete(f"/api/albums/{album_id}")
-            refreshed_state = client.get("/api/album-state").json()
+            response = client.delete(f"/api/users/sample-profile/albums/{album_id}")
+            refreshed_state = client.get("/api/users/sample-profile/album-state").json()
 
         self.assertEqual(response.status_code, 204)
         self.assertEqual(refreshed_state["completed_albums"], {})
@@ -777,7 +777,7 @@ class ApiAlbumActionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             client, _, _ = self._client(temp_dir)
 
-            response = client.delete("/api/albums/999999")
+            response = client.delete("/api/users/sample-profile/albums/999999")
 
         self.assertEqual(response.status_code, 404)
 

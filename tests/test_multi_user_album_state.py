@@ -7,10 +7,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema, seed_album_state
+from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
 from tests.google_account_fixture import create_google_account
 from backend.app.main import create_app
-from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services import auth_service
 
 
@@ -49,7 +48,7 @@ class MultiUserAlbumStateTests(unittest.TestCase):
         engine = create_schema(database_url)
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
         with session_factory() as session:
-            seed_album_state(session, UserRepository(session).ensure_default_user(), sample_album_state())
+            seed_album_state(session, ensure_test_profile(session, slug="sample-profile"), sample_album_state())
 
         patcher = patch.dict(
             "os.environ",
@@ -83,11 +82,11 @@ class MultiUserAlbumStateTests(unittest.TestCase):
                 )
             self.assertEqual(friend_create_response.status_code, 201)
 
-            default_state = client.get("/api/album-state").json()
+            sample_state = client.get("/api/users/sample-profile/album-state").json()
             friend_state = client.get("/api/users/friend/album-state").json()
 
         self.assertEqual(
-            default_state["completed_albums"]["Artist - Shared Album"][
+            sample_state["completed_albums"]["Artist - Shared Album"][
                 "listen_history"
             ],
             ["2026-04-18T15:45:00.000Z"],
@@ -100,11 +99,11 @@ class MultiUserAlbumStateTests(unittest.TestCase):
         )
         self.assertEqual(friend_state["last_checked"], None)
 
-    def test_user_scoped_listen_mutation_does_not_touch_default_user(self):
+    def test_user_scoped_listen_mutation_leaves_other_profile_unchanged(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)
             _, friend_headers = self._create_user(client)
-            album_id = client.get("/api/album-state").json()["completed_albums"][
+            album_id = client.get("/api/users/sample-profile/album-state").json()["completed_albums"][
                 "Artist - Shared Album"
             ]["id"]
 
@@ -113,12 +112,12 @@ class MultiUserAlbumStateTests(unittest.TestCase):
                 json={"listened_at": "2026-04-19T12:00:00.000Z"},
                 headers=friend_headers,
             )
-            default_state = client.get("/api/album-state").json()
+            sample_state = client.get("/api/users/sample-profile/album-state").json()
             friend_state = client.get("/api/users/friend/album-state").json()
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            default_state["completed_albums"]["Artist - Shared Album"][
+            sample_state["completed_albums"]["Artist - Shared Album"][
                 "listen_history"
             ],
             ["2026-04-18T15:45:00.000Z"],
@@ -130,11 +129,11 @@ class MultiUserAlbumStateTests(unittest.TestCase):
             ["2026-04-19T12:00:00.000Z"],
         )
 
-    def test_user_scoped_tags_do_not_touch_default_user(self):
+    def test_user_scoped_tags_leave_other_profile_unchanged(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)
             _, friend_headers = self._create_user(client)
-            album_id = client.get("/api/album-state").json()["completed_albums"][
+            album_id = client.get("/api/users/sample-profile/album-state").json()["completed_albums"][
                 "Artist - Shared Album"
             ]["id"]
             with patch(
@@ -156,12 +155,12 @@ class MultiUserAlbumStateTests(unittest.TestCase):
                 json={"your_tags": ["atmospheric", "cohesive"]},
                 headers=friend_headers,
             )
-            default_state = client.get("/api/album-state").json()
+            sample_state = client.get("/api/users/sample-profile/album-state").json()
             friend_state = client.get("/api/users/friend/album-state").json()
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            default_state["completed_albums"]["Artist - Shared Album"]["your_tags"],
+            sample_state["completed_albums"]["Artist - Shared Album"]["your_tags"],
             [],
         )
         self.assertEqual(
@@ -169,11 +168,11 @@ class MultiUserAlbumStateTests(unittest.TestCase):
             ["atmospheric", "cohesive"],
         )
 
-    def test_user_scoped_feedback_does_not_touch_default_user(self):
+    def test_user_scoped_feedback_leaves_other_profile_unchanged(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)
             _, friend_headers = self._create_user(client)
-            album_id = client.get("/api/album-state").json()["completed_albums"][
+            album_id = client.get("/api/users/sample-profile/album-state").json()["completed_albums"][
                 "Artist - Shared Album"
             ]["id"]
             with patch(
@@ -195,15 +194,15 @@ class MultiUserAlbumStateTests(unittest.TestCase):
                 json={"rating": 9, "notes": "Locked in immediately."},
                 headers=friend_headers,
             )
-            default_state = client.get("/api/album-state").json()
+            sample_state = client.get("/api/users/sample-profile/album-state").json()
             friend_state = client.get("/api/users/friend/album-state").json()
 
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(
-            default_state["completed_albums"]["Artist - Shared Album"]["rating"]
+            sample_state["completed_albums"]["Artist - Shared Album"]["rating"]
         )
         self.assertIsNone(
-            default_state["completed_albums"]["Artist - Shared Album"]["notes"]
+            sample_state["completed_albums"]["Artist - Shared Album"]["notes"]
         )
         self.assertEqual(
             friend_state["completed_albums"]["Artist - Shared Album"]["rating"],

@@ -74,7 +74,7 @@ identity conflicts become `TrackingConflict`.
 
 Manual sync uses detached `AuthorizedProfile` authority. It verifies the same
 profile ID, UUID, and owner at read and under the commit lock, along with the
-Spotify grant. Default-user and all-user jobs require an active, sync-enabled
+Spotify grant. Single-profile and batch jobs require an active, sync-enabled
 profile and usable credentials. The [authorization reference](authorization.md#spotify-execution)
 describes the entry points. Each phase obtains a fresh session from the same
 application or standalone job session factory.
@@ -250,7 +250,7 @@ sessions, deterministic barriers, and mocked Spotify and MusicBrainz adapters.
   non-album exclusion, completion threshold, stale cleanup, and empty fetches.
   Cover valid, missing, and invalid legacy cursors and malformed catalog JSON.
 - Verify owner-only HTTP 200 and conflict 409, the existing count contract, and
-  that manual, default-user, and all-user commands share the writer without
+  that manual, single-profile, and batch commands share the writer without
   reinitializing the request database. Rehearse backup and cutover with the
   actual deployment units.
 

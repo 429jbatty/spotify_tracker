@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 
 from backend.app.database.engine import get_engine
+from backend.app.database.models import User
 from backend.app.database.repositories import spotify_tracking_state
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
@@ -23,9 +24,18 @@ def create_schema(database_url):
     return engine
 
 
-def load_default_album_state():
+def ensure_test_profile(session, *, slug: str, display_name: str | None = None) -> User:
+    profile = UserRepository(session).get_user_by_slug(slug)
+    if profile is None:
+        profile = User(slug=slug, display_name=display_name or slug, is_active=True)
+        session.add(profile)
+        session.flush()
+    return profile
+
+
+def load_profile_album_state(user_slug):
     with job_session() as session:
-        user = UserRepository(session).ensure_default_user()
+        user = UserRepository(session).require_user_by_slug(user_slug)
         return AlbumStateRepository(session, user).load()
 
 
@@ -53,7 +63,7 @@ def seed_album_state(session, user, state):
     )
 
 
-def seed_default_album_state(state):
+def seed_profile_album_state(state, *, user_slug):
     with job_session() as session:
-        user = UserRepository(session).ensure_default_user()
+        user = ensure_test_profile(session, slug=user_slug)
         seed_album_state(session, user, state)

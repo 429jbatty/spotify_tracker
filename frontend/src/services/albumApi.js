@@ -1,10 +1,14 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api";
-const SELECTED_USER_STORAGE_KEY = "spotify_tracker_user_slug";
 const AUTH_SESSION_STORAGE_KEY = "spotify_tracker_auth_session";
 const MANUAL_ALBUM_CREATE_TIMEOUT_MS = 12_000;
 
 function joinUrl(baseUrl, path) {
   return `${baseUrl.replace(/\/$/, "")}/${path.replace(/^\//, "")}`;
+}
+
+function profileApiPath(userSlug) {
+  if (!userSlug) throw new Error("Select a profile to continue.");
+  return `/users/${encodeURIComponent(userSlug)}`;
 }
 
 function authHeaders() {
@@ -103,9 +107,8 @@ async function requestForm(path, formData, options = {}) {
   return response.json();
 }
 
-export async function fetchAlbumState(userSlug = getSelectedUserSlug(), options = {}) {
-  if (userSlug) return requestJson(`/users/${userSlug}/album-state`, options);
-  return requestJson("/album-state", options);
+export async function fetchAlbumState(userSlug, options = {}) {
+  return requestJson(`${profileApiPath(userSlug)}/album-state`, options);
 }
 
 export async function fetchUsers() {
@@ -147,21 +150,21 @@ export async function fetchSplashData(options = {}) {
   return requestJson("/public/splash", options);
 }
 
-export async function fetchSpotifyStatus(userSlug = getSelectedUserSlug(), options = {}) {
+export async function fetchSpotifyStatus(userSlug, options = {}) {
   if (!userSlug) return { connected: false };
-  return requestJson(`/users/${userSlug}/spotify/status`, options);
+  return requestJson(`${profileApiPath(userSlug)}/spotify/status`, options);
 }
 
 export async function fetchRecurringContributors(
-  userSlug = getSelectedUserSlug(),
+  userSlug,
   { limit = 25, ...options } = {}
 ) {
   if (!userSlug) return null;
-  return requestJson(`/users/${userSlug}/connections/recurring?limit=${limit}`, options);
+  return requestJson(`${profileApiPath(userSlug)}/connections/recurring?limit=${limit}`, options);
 }
 
 export async function searchContributors(
-  userSlug = getSelectedUserSlug(),
+  userSlug,
   { query = "", limit = 25, offset = 0, ...options } = {}
 ) {
   if (!userSlug) return null;
@@ -170,11 +173,11 @@ export async function searchContributors(
     limit: String(limit),
     offset: String(offset),
   });
-  return requestJson(`/users/${userSlug}/connections/contributors?${params.toString()}`, options);
+  return requestJson(`${profileApiPath(userSlug)}/connections/contributors?${params.toString()}`, options);
 }
 
 export async function fetchConnectionGraph(
-  userSlug = getSelectedUserSlug(),
+  userSlug,
   {
     contributorLimit = 12,
     albumLimitPerContributor = 6,
@@ -191,13 +194,13 @@ export async function fetchConnectionGraph(
   });
   if (focusNodeId) params.set("focus_node_id", focusNodeId);
   return requestJson(
-    `/users/${userSlug}/connections/graph?${params.toString()}`,
+    `${profileApiPath(userSlug)}/connections/graph?${params.toString()}`,
     options
   );
 }
 
 export async function fetchAlbumConnectionGraph(
-  userSlug = getSelectedUserSlug(),
+  userSlug,
   { albumAId, albumBId, ...options } = {}
 ) {
   if (!userSlug || !albumAId || !albumBId) return null;
@@ -206,54 +209,51 @@ export async function fetchAlbumConnectionGraph(
     album_b_id: String(albumBId),
   });
   return requestJson(
-    `/users/${userSlug}/connections/album-connection?${params.toString()}`,
+    `${profileApiPath(userSlug)}/connections/album-connection?${params.toString()}`,
     options
   );
 }
 
 export async function fetchCreditPersonDetail(
   personKey,
-  userSlug = getSelectedUserSlug(),
+  userSlug,
   options = {}
 ) {
   if (!userSlug || !personKey) return null;
   return requestJson(
-    `/users/${userSlug}/connections/people/${encodeURIComponent(personKey)}`,
+    `${profileApiPath(userSlug)}/connections/people/${encodeURIComponent(personKey)}`,
     options
   );
 }
 
-export async function spotifyConnectUrl(userSlug = getSelectedUserSlug()) {
+export async function spotifyConnectUrl(userSlug) {
   if (!userSlug) return null;
-  const payload = await requestJson(`/users/${userSlug}/spotify/connect`, {
+  const payload = await requestJson(`${profileApiPath(userSlug)}/spotify/connect`, {
     method: "POST",
   });
   return payload.authorize_url;
 }
 
-export async function syncSpotifyNow(userSlug = getSelectedUserSlug()) {
-  return requestJson(`/users/${userSlug}/spotify/sync`, {
+export async function syncSpotifyNow(userSlug) {
+  return requestJson(`${profileApiPath(userSlug)}/spotify/sync`, {
     method: "POST",
   });
 }
 
-export async function disconnectSpotify(userSlug = getSelectedUserSlug()) {
-  return requestJson(`/users/${userSlug}/spotify`, { method: "DELETE" });
+export async function disconnectSpotify(userSlug) {
+  return requestJson(`${profileApiPath(userSlug)}/spotify`, { method: "DELETE" });
 }
 
-export async function refreshAlbumMetadata(albumId, payload = {}) {
-  const userSlug = getSelectedUserSlug();
-  return requestJson(`/users/${userSlug}/albums/${albumId}/refresh-metadata`, {
+export async function refreshAlbumMetadata(userSlug, albumId, payload = {}) {
+  return requestJson(`${profileApiPath(userSlug)}/albums/${albumId}/refresh-metadata`, {
     method: "POST",
     body: JSON.stringify(payload),
   });
 }
 
-export async function createAlbum(payload) {
-  const userSlug = getSelectedUserSlug();
-  if (!userSlug) throw new Error("Sign in to add an album.");
+export async function createAlbum(userSlug, payload) {
   return requestJsonWithTimeout(
-    `/users/${userSlug}/albums`,
+    `${profileApiPath(userSlug)}/albums`,
     {
       method: "POST",
       body: JSON.stringify(payload),
@@ -262,123 +262,95 @@ export async function createAlbum(payload) {
   );
 }
 
-export async function updateAlbum(albumId, payload) {
-  const userSlug = getSelectedUserSlug();
-  return requestJson(`/users/${userSlug}/albums/${albumId}`, {
+export async function updateAlbum(userSlug, albumId, payload) {
+  return requestJson(`${profileApiPath(userSlug)}/albums/${albumId}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
   });
 }
 
-export async function addAlbumListen(albumId, listenedAt) {
-  const userSlug = getSelectedUserSlug();
-  if (!userSlug) throw new Error("Sign in to edit an album.");
-  return requestJson(`/users/${userSlug}/albums/${albumId}/listens`, {
+export async function addAlbumListen(userSlug, albumId, listenedAt) {
+  return requestJson(`${profileApiPath(userSlug)}/albums/${albumId}/listens`, {
     method: "POST",
     body: JSON.stringify({ listened_at: listenedAt }),
   });
 }
 
-export async function deleteAlbumListen(albumId, listenedAt) {
-  const userSlug = getSelectedUserSlug();
-  if (!userSlug) throw new Error("Sign in to edit an album.");
-  return requestJson(`/users/${userSlug}/albums/${albumId}/listens`, {
+export async function deleteAlbumListen(userSlug, albumId, listenedAt) {
+  return requestJson(`${profileApiPath(userSlug)}/albums/${albumId}/listens`, {
     method: "DELETE",
     body: JSON.stringify({ listened_at: listenedAt }),
   });
 }
 
-export async function mergeAlbum(albumId, targetAlbumId) {
-  const userSlug = getSelectedUserSlug();
-  return requestJson(`/users/${userSlug}/albums/${albumId}/merge`, {
+export async function mergeAlbum(userSlug, albumId, targetAlbumId) {
+  return requestJson(`${profileApiPath(userSlug)}/albums/${albumId}/merge`, {
     method: "POST",
     body: JSON.stringify({ target_album_id: targetAlbumId }),
   });
 }
 
-export async function updateAlbumUserTags(albumId, yourTags) {
-  const userSlug = getSelectedUserSlug();
-  if (!userSlug) throw new Error("Sign in to edit an album.");
-  return requestJson(`/users/${userSlug}/albums/${albumId}/your-tags`, {
+export async function updateAlbumUserTags(userSlug, albumId, yourTags) {
+  return requestJson(`${profileApiPath(userSlug)}/albums/${albumId}/your-tags`, {
     method: "PUT",
     body: JSON.stringify({ your_tags: yourTags }),
   });
 }
 
-export async function updateAlbumUserFeedback(albumId, payload) {
-  const userSlug = getSelectedUserSlug();
-  if (!userSlug) throw new Error("Sign in to edit an album.");
-  return requestJson(`/users/${userSlug}/albums/${albumId}/your-feedback`, {
+export async function updateAlbumUserFeedback(userSlug, albumId, payload) {
+  return requestJson(`${profileApiPath(userSlug)}/albums/${albumId}/your-feedback`, {
     method: "PUT",
     body: JSON.stringify(payload),
   });
 }
 
-export async function deleteAlbum(albumId) {
-  const userSlug = getSelectedUserSlug();
-  return requestJson(`/users/${userSlug}/albums/${albumId}`, {
+export async function deleteAlbum(userSlug, albumId) {
+  return requestJson(`${profileApiPath(userSlug)}/albums/${albumId}`, {
     method: "DELETE",
   });
 }
 
-export async function previewImport(payload, userSlug = getSelectedUserSlug()) {
-  if (!userSlug) throw new Error("Select a user before importing history.");
-  return requestJson(`/users/${userSlug}/imports/preview`, {
+export async function previewImport(payload, userSlug) {
+  return requestJson(`${profileApiPath(userSlug)}/imports/preview`, {
     method: "POST",
     body: JSON.stringify(payload),
   });
 }
 
-export async function commitImport(payload, userSlug = getSelectedUserSlug()) {
-  if (!userSlug) throw new Error("Select a user before importing history.");
-  return requestJson(`/users/${userSlug}/imports/commit`, {
+export async function commitImport(payload, userSlug) {
+  return requestJson(`${profileApiPath(userSlug)}/imports/commit`, {
     method: "POST",
     body: JSON.stringify(payload),
   });
 }
 
-export async function uploadSpotifyImportZip(file, userSlug = getSelectedUserSlug()) {
-  if (!userSlug) throw new Error("Select a user before importing history.");
+export async function uploadSpotifyImportZip(file, userSlug) {
   const formData = new FormData();
   formData.append("file", file);
-  return requestForm(`/users/${userSlug}/imports/spotify/upload`, formData, {
+  return requestForm(`${profileApiPath(userSlug)}/imports/spotify/upload`, formData, {
     method: "POST",
   });
 }
 
-export async function fetchImportHistory(userSlug = getSelectedUserSlug()) {
+export async function fetchImportHistory(userSlug) {
   if (!userSlug) return [];
-  return requestJson(`/users/${userSlug}/imports`);
+  return requestJson(`${profileApiPath(userSlug)}/imports`);
 }
 
-export async function fetchImportReview(userSlug = getSelectedUserSlug()) {
+export async function fetchImportReview(userSlug) {
   if (!userSlug) return [];
-  return requestJson(`/users/${userSlug}/imports/review`);
+  return requestJson(`${profileApiPath(userSlug)}/imports/review`);
 }
 
-export async function deleteImportSession(importSessionId, userSlug = getSelectedUserSlug()) {
-  if (!userSlug) throw new Error("Select a user before deleting an import.");
-  return requestJson(`/users/${userSlug}/imports/${importSessionId}`, {
+export async function deleteImportSession(importSessionId, userSlug) {
+  return requestJson(`${profileApiPath(userSlug)}/imports/${importSessionId}`, {
     method: "DELETE",
   });
 }
 
-export async function resolveImportReview(reviewItemId, payload, userSlug = getSelectedUserSlug()) {
-  if (!userSlug) throw new Error("Select a user before resolving imported rows.");
-  return requestJson(`/users/${userSlug}/imports/review/${reviewItemId}/resolve`, {
+export async function resolveImportReview(reviewItemId, payload, userSlug) {
+  return requestJson(`${profileApiPath(userSlug)}/imports/review/${reviewItemId}/resolve`, {
     method: "POST",
     body: JSON.stringify(payload),
   });
-}
-
-function getSelectedUserSlug() {
-  return window.localStorage.getItem(SELECTED_USER_STORAGE_KEY);
-}
-
-export function setSelectedUserSlug(userSlug) {
-  if (userSlug) {
-    window.localStorage.setItem(SELECTED_USER_STORAGE_KEY, userSlug);
-  } else {
-    window.localStorage.removeItem(SELECTED_USER_STORAGE_KEY);
-  }
 }
