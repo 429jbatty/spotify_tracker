@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
 from tests.database_helpers import create_schema, seed_album_state
+from tests.google_account_fixture import create_google_account
 from backend.app.main import create_app
 from backend.app.database.models import Album
 from backend.app.database.repositories.album_library import AlbumLibrary
@@ -44,11 +45,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
             seed_album_state(session, repository.user, state or sample_album_state())
             album = next(iter(repository.load()["completed_albums"].values()))
-            account = auth_service.create_account(
-                session,
-                email="owner@example.com",
-                password="correct-horse-battery-staple",
-            )
+            account = create_google_account(session, email="owner@example.com")
             repository.user.owner_account_id = account.id
             token = auth_service.create_session(session, account=account)
             session.commit()
@@ -69,9 +66,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
             sessions = client.app.state.session_factory
             with sessions() as session:
-                account = auth_service.create_account(
-                    session, email="other@example.test", password="fixture-password",
-                )
+                account = create_google_account(session, email="other@example.test")
                 other_token = auth_service.create_session(session, account=account)
                 session.commit()
 

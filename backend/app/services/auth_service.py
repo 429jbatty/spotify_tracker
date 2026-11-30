@@ -84,8 +84,7 @@ def complete_google_sign_in(session: Session, *, code: str, state: str, settings
             repository.link_google_subject(account, subject)
         else:
             account = repository.create_account(
-                email=normalized_email, google_subject=subject,
-                password_hash=_disabled_password_marker(), created_at=_now(),
+                email=normalized_email, google_subject=subject, created_at=_now(),
             )
     return account, create_session(session, account=account)
 
@@ -100,21 +99,6 @@ def create_session(session: Session, *, account: Account) -> str:
     token = secrets.token_urlsafe(32)
     AccountRepository(session).record_session(account_id=account.id, token_hash=_token_hash(token), created_at=_now())
     return token
-
-
-def create_account(session: Session, *, email: str, password: str) -> Account:
-    """Compatibility helper for tests and data fixtures; it is not an auth flow.
-
-    Production accounts are created exclusively by :func:`complete_google_sign_in`.
-    """
-    repository = AccountRepository(session)
-    normalized_email = _normalize_email(email)
-    if repository.find_by_email(normalized_email):
-        raise ValueError("An account already exists for this email address.")
-    return repository.create_account(
-        email=normalized_email, google_subject=f"fixture:{secrets.token_urlsafe(16)}",
-        password_hash=_disabled_password_marker(), created_at=_now(),
-    )
 
 
 def require_account(session: Session, *, authorization: str | None) -> Account:
@@ -251,7 +235,7 @@ def prebind_profile_owner(session: Session, *, user_slug: str, account_email: st
     account = repository.find_by_email(normalized_email)
     if account is None:
         account = repository.create_account(
-            email=normalized_email, password_hash=_disabled_password_marker(), created_at=_now(),
+            email=normalized_email, created_at=_now(),
         )
 
     _require_account_without_other_profile(repository, account=account, user=user)
@@ -263,7 +247,6 @@ def account_payload(session: Session, account: Account) -> dict:
     profiles = AccountRepository(session).profile_names_for_account(account.id)
     return {
         "email": account.email,
-        "profile_slugs": [slug for slug, _ in profiles],
         "profiles": [
             {"slug": slug, "display_name": display_name}
             for slug, display_name in profiles
@@ -278,10 +261,6 @@ def _require_google_settings(settings: Settings) -> None:
 
 def _is_expired(created_at: str) -> bool:
     return datetime.fromisoformat(created_at) + GOOGLE_STATE_TTL < datetime.now(timezone.utc)
-
-
-def _disabled_password_marker() -> str:
-    return f"google-only${secrets.token_urlsafe(24)}"
 
 
 def _bearer_token(authorization: str | None) -> str | None:

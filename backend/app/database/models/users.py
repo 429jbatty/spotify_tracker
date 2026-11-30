@@ -33,8 +33,6 @@ class User(Base):
     owner_account_id: Mapped[int | None] = mapped_column(
         ForeignKey("accounts.id"),
         nullable=True,
-        index=True,
-        unique=True,
     )
     spotify_sync_enabled: Mapped[bool] = mapped_column(
         Boolean,

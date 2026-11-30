@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from tests.database_helpers import create_schema
+from tests.google_account_fixture import create_google_account
 from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
 )
@@ -60,11 +61,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
             )
 
             with session_factory() as session:
-                account = auth_service.create_account(
-                    session,
-                    email="friend@example.com",
-                    password="correct-horse-battery-staple",
-                )
+                account = create_google_account(session, email="friend@example.com")
                 user = UserRepository(session).create_user(
                     slug="friend",
                     display_name="Friend",
@@ -104,9 +101,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
             sessions = sessionmaker(bind=engine, autoflush=False)
             state_hash = spotify_oauth_service._state_hash("callback-state")
             with sessions() as session:
-                account = auth_service.create_account(
-                    session, email="friend@example.com", password="fixture-password",
-                )
+                account = create_google_account(session, email="friend@example.com")
                 user = UserRepository(session).create_user(
                     slug="friend", display_name="Friend", owner_account_id=account.id,
                 )
@@ -145,9 +140,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                 sessions = sessionmaker(bind=engine, autoflush=False)
                 state_hash = spotify_oauth_service._state_hash("callback-state")
                 with sessions() as session:
-                    account = auth_service.create_account(
-                        session, email="owner@example.test", password="fixture-password",
-                    )
+                    account = create_google_account(session, email="owner@example.test")
                     user = UserRepository(session).create_user(
                         slug="listener", display_name="Listener", owner_account_id=account.id,
                     )
@@ -189,11 +182,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
             session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
             with session_factory() as session:
-                account = auth_service.create_account(
-                    session,
-                    email="ineligible@example.com",
-                    password="correct-horse-battery-staple",
-                )
+                account = create_google_account(session, email="ineligible@example.com")
                 user = UserRepository(session).create_user(
                     slug="ineligible",
                     display_name="Ineligible",
@@ -235,7 +224,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                 self.addCleanup(engine.dispose)
                 sessions = sessionmaker(bind=engine, autoflush=False)
                 with sessions() as session:
-                    account = auth_service.create_account(session, email="owner@example.test", password="fixture")
+                    account = create_google_account(session, email="owner@example.test")
                     authorization = f"Bearer {auth_service.create_session(session, account=account)}"
                     user = UserRepository(session).create_user(
                         slug="listener", display_name="Listener", owner_account_id=account.id,
@@ -292,7 +281,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
             created_at = datetime.now(timezone.utc).isoformat()
 
             with sessions() as session:
-                account = auth_service.create_account(session, email="owner@example.test", password="fixture")
+                account = create_google_account(session, email="owner@example.test")
                 user = UserRepository(session).create_user(
                     slug="listener", display_name="Listener", owner_account_id=account.id,
                 )
@@ -341,11 +330,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
             )
 
             with session_factory() as session:
-                account = auth_service.create_account(
-                    session,
-                    email="friend@example.com",
-                    password="correct-horse-battery-staple",
-                )
+                account = create_google_account(session, email="friend@example.com")
                 user = UserRepository(session).create_user(
                     slug="friend",
                     display_name="Friend",

@@ -123,6 +123,13 @@ initiating account still owns the profile. Checkpoint and failure-status
 writes both validate under the same lock that protects their effects.
 Credential changes and successful checkpoints rotate the tracking generation.
 
+## Account responses
+
+`GET /api/auth/me` returns the account email and `profiles`, a list of owned
+profiles with `slug` and `display_name`. After Google sign-in, the profile
+list directs the user to their profile or to profile setup. Profile creation
+opens the profile using the slug returned by `POST /api/users`.
+
 ## Schema upgrade
 
 [Alembic revision `0002`](../backend/app/database/migrations/versions/0002_profile_uuid.py)

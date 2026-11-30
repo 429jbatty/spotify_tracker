@@ -263,8 +263,8 @@ class DatabaseSchemaTests(unittest.TestCase):
                     [("jacob", "Jacob", 1, 0)],
                 )
                 db.executescript("""
-                    INSERT INTO accounts (id, email, password_hash, created_at)
-                    VALUES (1, 'owner@example.test', 'disabled', '2026-01-01');
+                    INSERT INTO accounts (id, email, created_at)
+                    VALUES (1, 'owner@example.test', '2026-01-01');
                     UPDATE users SET display_name='Existing', owner_account_id=1,
                         spotify_sync_enabled=1 WHERE slug='jacob';
                     INSERT INTO users (id, slug, display_name, is_active, profile_uuid)
@@ -278,9 +278,6 @@ class DatabaseSchemaTests(unittest.TestCase):
                     CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT);
                     INSERT INTO app_state VALUES ('last_checked', 'retired-cursor');
                 """)
-                # Databases upgraded in place enforce ownership via the partial
-                # index. Fresh ORM-created tables also have a redundant index.
-                db.execute("DROP INDEX ix_users_owner_account_id")
                 before = list(db.iterdump())
 
             create_schema(url).dispose()
@@ -305,8 +302,8 @@ class DatabaseSchemaTests(unittest.TestCase):
                 with self.assertRaises(sqlite3.IntegrityError):
                     db.execute(insert_album, ("duplicate", "group"))
 
-                db.execute("""INSERT INTO accounts (id, email, password_hash, created_at)
-                              VALUES (1, 'owner@example.test', 'disabled', '2026-01-01')""")
+                db.execute("""INSERT INTO accounts (id, email, created_at)
+                              VALUES (1, 'owner@example.test', '2026-01-01')""")
                 add_user = (
                     "INSERT INTO users (slug, display_name, is_active, owner_account_id, profile_uuid) "
                     "VALUES (?, 'Profile', 1, ?, ?)"

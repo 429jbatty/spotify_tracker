@@ -41,7 +41,7 @@ class DatabaseMigrationTests(unittest.TestCase):
 
         self.assertEqual(self._schema_signature(self.engine), self._schema_signature(original))
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0003")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
             self.assertEqual(connection.scalar(text("SELECT display_name FROM users WHERE slug = 'jacob'")), "Jacob")
             self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
@@ -249,6 +249,76 @@ class DatabaseMigrationTests(unittest.TestCase):
             self.assertEqual(connection.exec_driver_sql("SELECT id FROM albums_in_progress ORDER BY id").all(),
                              [(12,), (13,)])
 
+    def test_password_retirement_preserves_google_accounts_and_references(self):
+        self._populate_baseline()
+        with patch.dict(os.environ, {"DATABASE_URL": self.url}):
+            command.upgrade(alembic_config(), "0003")
+        profile_uuids = self._profile_uuids()
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE accounts SET google_subject = 'google-owner' WHERE id = 9")
+            connection.exec_driver_sql(
+                "INSERT INTO accounts (id, email, password_hash, created_at) "
+                "VALUES (11, 'prebound@example.test', 'old-hash', '2026-01-02')"
+            )
+            connection.exec_driver_sql("UPDATE users SET owner_account_id = 11 WHERE id = 6")
+            connection.exec_driver_sql(
+                "INSERT INTO account_sessions (account_id, token_hash, created_at) "
+                "VALUES (9, 'bearer-hash', '2026-01-01')"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO profile_ownership_assignments (user_id, account_id, assigned_by, assigned_at) "
+                "VALUES (6, 11, 'operator_prebind', '2026-01-02')"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO spotify_oauth_states (user_id, account_id, state_hash, created_at) "
+                "VALUES (5, 9, 'oauth-hash', '2026-01-01')"
+            )
+
+        initialize_database(self.engine)
+        self.assertEqual(self._profile_uuids(), profile_uuids)
+        with self.engine.connect() as connection:
+            self.assertNotIn("password_hash", {column["name"] for column in inspect(connection).get_columns("accounts")})
+            indexes = {index["name"] for index in inspect(connection).get_indexes("users")}
+            self.assertIn("uq_users_owner_account_id", indexes)
+            self.assertNotIn("ix_users_owner_account_id", indexes)
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT id, email, google_subject FROM accounts ORDER BY id"
+            ).all(), [(9, "owner@example.test", "google-owner"), (11, "prebound@example.test", None)])
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT id, owner_account_id FROM users ORDER BY id"
+            ).all(), [(5, 9), (6, 11)])
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT account_id, token_hash FROM account_sessions"
+            ).all(), [(9, "bearer-hash")])
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT user_id, account_id, assigned_by FROM profile_ownership_assignments"
+            ).all(), [(6, 11, "operator_prebind")])
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT user_id, account_id, state_hash FROM spotify_oauth_states"
+            ).all(), [(5, 9, "oauth-hash")])
+            self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
+            self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
+            with self.assertRaisesRegex(IntegrityError, "profile UUID is immutable"):
+                connection.exec_driver_sql("UPDATE users SET profile_uuid = 'changed' WHERE id = 5")
+            with self.assertRaises(IntegrityError):
+                connection.exec_driver_sql("UPDATE users SET owner_account_id = 9 WHERE id = 6")
+
+        with patch.dict(os.environ, {"DATABASE_URL": self.url}):
+            command.downgrade(alembic_config(), "0003")
+        self.assertEqual(self._profile_uuids(), profile_uuids)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT id, password_hash FROM accounts ORDER BY id"
+            ).all(), [(9, "retired"), (11, "retired")])
+            password_column = next(
+                column for column in inspect(connection).get_columns("accounts") if column["name"] == "password_hash"
+            )
+            self.assertFalse(password_column["nullable"])
+            indexes = {index["name"] for index in inspect(connection).get_indexes("users")}
+            self.assertIn("ix_users_owner_account_id", indexes)
+            self.assertIn("uq_users_owner_account_id", indexes)
+            self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
+
     def test_empty_version_table_does_not_bypass_legacy_guard(self):
         with self.engine.begin() as connection:
             connection.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)")
@@ -260,7 +330,7 @@ class DatabaseMigrationTests(unittest.TestCase):
         config = alembic_config()
         revisions = Path(config.get_main_option("script_location")) / "versions"
         config.set_main_option("version_locations", os.pathsep.join([str(revisions), str(self.directory)]))
-        (self.directory / "0004_test_revision.py").write_text(dedent(body))
+        (self.directory / "0005_test_revision.py").write_text(dedent(body))
         return patch("backend.app.database.migration_runtime.alembic_config", return_value=config)
 
     def test_later_batch_revision_preserves_listens_constraints_and_foreign_keys(self):
@@ -279,8 +349,8 @@ class DatabaseMigrationTests(unittest.TestCase):
             from alembic import op
             import sqlalchemy as sa
 
-            revision = "0004"
-            down_revision = "0003"
+            revision = "0005"
+            down_revision = "0004"
 
             def upgrade():
                 with op.batch_alter_table("album_listens", recreate="always") as batch:
@@ -291,7 +361,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             initialize_database(self.engine)
 
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0005")
             self.assertEqual(
                 connection.execute(text("SELECT id, album_id, listened_at, source, provenance FROM album_listens")).all(),
                 [(50, 10, "2026-01-01", "manual", "manual")],
@@ -312,8 +382,8 @@ class DatabaseMigrationTests(unittest.TestCase):
             from alembic import op
             import sqlalchemy as sa
 
-            revision = "0004"
-            down_revision = "0003"
+            revision = "0005"
+            down_revision = "0004"
 
             def upgrade():
                 op.create_table("partial_upgrade", sa.Column("id", sa.Integer(), primary_key=True))
@@ -325,7 +395,7 @@ class DatabaseMigrationTests(unittest.TestCase):
         initialize_database(self.engine)
         self.assertFalse(inspect(self.engine).has_table("partial_upgrade"))
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0003")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
 
     def test_migration_cannot_commit_invalid_foreign_keys(self):
         self._populate_baseline()
@@ -333,8 +403,8 @@ class DatabaseMigrationTests(unittest.TestCase):
         with self._add_test_revision("""
             from alembic import op
 
-            revision = "0004"
-            down_revision = "0003"
+            revision = "0005"
+            down_revision = "0004"
 
             def upgrade():
                 op.execute("UPDATE album_listens SET user_id = 999 WHERE id = 50")
@@ -343,7 +413,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 initialize_database(self.engine)
 
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0003")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
             self.assertEqual(connection.scalar(text("SELECT user_id FROM album_listens WHERE id = 50")), 5)
             self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
 
@@ -377,7 +447,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 child.stdout.close()
 
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0003")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 1)
 
     def test_file_lock_times_out_before_starting_sqlite_initialization(self):
@@ -399,5 +469,5 @@ class DatabaseMigrationTests(unittest.TestCase):
             first.result(timeout=5)
             second.result(timeout=5)
         with engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0003")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 1)

@@ -114,14 +114,10 @@ function SplashPage({
 
   const featuredUsers = payload?.featured_users || EMPTY_ARRAY;
   const recentActivity = payload?.recent_activity || EMPTY_ARRAY;
-  const canCreateProfile = authLoaded && (!authenticatedAccount || authenticatedAccount.profile_slugs?.length === 0);
-  const profileSetupIncomplete = authLoaded
-    && Boolean(authenticatedAccount)
-    && authenticatedAccount.profile_slugs?.length === 0;
-  const opensAfterSignIn = openCreateProfileAfterSignIn
-    && authLoaded
-    && Boolean(authenticatedAccount)
-    && authenticatedAccount.profile_slugs?.length === 0;
+  const hasOwnedProfile = (authenticatedAccount?.profiles?.length ?? 0) > 0;
+  const canCreateProfile = authLoaded && !hasOwnedProfile;
+  const profileSetupIncomplete = canCreateProfile && Boolean(authenticatedAccount);
+  const opensAfterSignIn = openCreateProfileAfterSignIn && profileSetupIncomplete;
   const profileDialogOpen = createProfileOpen || opensAfterSignIn;
 
   const handleExplore = () => {
@@ -165,7 +161,6 @@ function SplashPage({
 
       return {
         ...currentAccount,
-        profile_slugs: [user.slug],
         profiles: [{ slug: user.slug, display_name: user.display_name }],
       };
     });

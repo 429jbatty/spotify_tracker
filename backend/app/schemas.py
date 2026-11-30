@@ -30,7 +30,6 @@ class OwnedProfile(BaseModel):
 
 class AuthenticatedAccount(BaseModel):
     email: str
-    profile_slugs: list[str] = Field(default_factory=list)
     profiles: list[OwnedProfile] = Field(default_factory=list)
 
 

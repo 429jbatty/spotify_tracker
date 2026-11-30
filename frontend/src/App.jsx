@@ -19,6 +19,7 @@ import {
   beginGoogleSignIn,
   fetchCurrentAccount,
   getOwnedProfileSlugs,
+  profileSlugs,
   signOut,
   setSelectedUserSlug,
   storeGoogleSessionFromFragment,
@@ -210,7 +211,7 @@ function UserRoute({ view }) {
     fetchCurrentAccount()
       .then((account) => {
         setAuthenticatedAccount(account);
-        setOwnedProfileSlugs(account.profile_slugs || []);
+        setOwnedProfileSlugs(profileSlugs(account.profiles));
       })
       .catch(() => {
         setAuthenticatedAccount(null);
@@ -577,11 +578,11 @@ function GoogleAuthCallback() {
       try {
         storeGoogleSessionFromFragment();
         const account = await fetchCurrentAccount();
-        const profileSlugs = account.profile_slugs || [];
-        const destination = profileSlugs.length === 0
+        const profiles = account.profiles ?? [];
+        const destination = profiles.length === 0
           ? "/?create_profile=1"
-          : profileSlugs.length === 1
-            ? profilePath(profileSlugs[0], PROFILE_ROUTES.discovery)
+          : profiles.length === 1
+            ? profilePath(profiles[0].slug, PROFILE_ROUTES.discovery)
             : "/?ownership_error=multiple_profiles";
         navigate(destination, { replace: true });
       } catch {

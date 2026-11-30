@@ -18,6 +18,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.engine import get_engine
 from tests.database_helpers import create_schema, seed_album_state
+from tests.google_account_fixture import create_google_account
 from backend.app.database.models import (
     Album,
     AlbumCreditFact,
@@ -115,11 +116,7 @@ class ApiImportTests(unittest.TestCase):
         with session_factory() as session:
             user = UserRepository(session).ensure_default_user()
             seed_album_state(session, user, state or sample_album_state())
-            account = auth_service.create_account(
-                session,
-                email="owner@example.com",
-                password="correct-horse-battery-staple",
-            )
+            account = create_google_account(session, email="owner@example.com")
             user.owner_account_id = account.id
             token = auth_service.create_session(session, account=account)
             session.commit()
@@ -143,11 +140,7 @@ class ApiImportTests(unittest.TestCase):
         engine = get_engine(database_url)
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
         with session_factory() as session:
-            account = auth_service.create_account(
-                session,
-                email=f"{slug}@example.com",
-                password="correct-horse-battery-staple",
-            )
+            account = create_google_account(session, email=f"{slug}@example.com")
             session.add(
                 User(
                     slug=slug,

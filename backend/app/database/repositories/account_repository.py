@@ -33,10 +33,10 @@ class AccountRepository:
         return self.session.get(Account, account_id)
 
     def create_account(
-        self, *, email: str, password_hash: str, created_at: str, google_subject: str | None = None,
+        self, *, email: str, created_at: str, google_subject: str | None = None,
     ) -> Account:
         account = Account(
-            email=email, password_hash=password_hash, created_at=created_at, google_subject=google_subject,
+            email=email, created_at=created_at, google_subject=google_subject,
         )
         self.session.add(account)
         self.session.flush()

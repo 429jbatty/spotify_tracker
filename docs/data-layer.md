@@ -92,6 +92,12 @@ Revision `0003` discards tracking partials marked complete and removes their
 the cursor, and checkpoint account attribution are preserved. Downgrade adds
 back a nullable column and cannot recover the discarded rows.
 
+Revision `0004` removes the unused account password column and redundant full
+owner index. Google identities, prebound accounts without a subject, bearer
+sessions, and ownership records remain in place. The partial unique owner
+index still enforces one profile per account. Downgrading restores the old
+column with a retired placeholder and recreates the old index.
+
 Apply the reviewed migration to a populated, disposable database before
 deploying it.
 

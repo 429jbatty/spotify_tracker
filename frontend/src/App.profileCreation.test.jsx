@@ -16,7 +16,8 @@ import {
   spotifyConnectUrl,
 } from "./services/albumApi";
 
-vi.mock("./services/albumApi", () => ({
+vi.mock("./services/albumApi", async (importOriginal) => ({
+  profileSlugs: (await importOriginal()).profileSlugs,
   createUser: vi.fn(),
   disconnectSpotify: vi.fn(),
   fetchAlbumState: vi.fn(),
@@ -76,7 +77,7 @@ describe("profile creation route", () => {
   });
 
   it("sends a first-time Google account directly to profile creation", async () => {
-    fetchCurrentAccount.mockResolvedValueOnce({ profile_slugs: [] });
+    fetchCurrentAccount.mockResolvedValueOnce({ profiles: [] });
     render(
       <MemoryRouter initialEntries={["/auth/callback"]}>
         <App />
@@ -90,7 +91,9 @@ describe("profile creation route", () => {
   });
 
   it("routes an invalid multi-profile account to an ownership error", async () => {
-    fetchCurrentAccount.mockResolvedValueOnce({ profile_slugs: ["first", "second"] });
+    fetchCurrentAccount.mockResolvedValueOnce({
+      profiles: [{ slug: "first", display_name: "First" }, { slug: "second", display_name: "Second" }],
+    });
     render(
       <MemoryRouter initialEntries={["/auth/callback"]}>
         <App />
@@ -119,7 +122,7 @@ describe("profile creation route", () => {
   it("starts Spotify authorization from an empty owned profile", async () => {
     const user = userEvent.setup();
     fetchUsers.mockResolvedValue([{ slug: "owner", display_name: "Owner" }]);
-    fetchCurrentAccount.mockResolvedValue({ profile_slugs: ["owner"] });
+    fetchCurrentAccount.mockResolvedValue({ profiles: [{ slug: "owner", display_name: "Owner" }] });
     fetchAlbumState.mockResolvedValue({ completed_albums: {} });
     fetchSpotifyStatus.mockResolvedValue({ connected: false, spotify_sync_eligible: true });
     spotifyConnectUrl.mockResolvedValue(null);

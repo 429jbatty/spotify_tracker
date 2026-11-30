@@ -15,6 +15,7 @@ from backend.app.database.schema import initialize_database
 from backend.app.dependencies import get_session_factory
 from backend.app.main import create_app
 from backend.app.services import auth_service
+from tests.google_account_fixture import create_google_account
 
 
 class AuthorizationFixture(unittest.TestCase):
@@ -55,7 +56,7 @@ class AuthorizationFixture(unittest.TestCase):
             self.account_headers = self.assign_account(session, name="unowned")
 
     def assign_account(self, session, *, name, profile_id=None):
-        account = auth_service.create_account(session, email=f"{name}@fixture.test", password="unused")
+        account = create_google_account(session, email=f"{name}@fixture.test")
         if profile_id is not None:
             session.get(User, profile_id).owner_account_id = account.id
         token = auth_service.create_session(session, account=account)

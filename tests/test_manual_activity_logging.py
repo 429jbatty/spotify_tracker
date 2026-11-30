@@ -12,6 +12,7 @@ from structlog.contextvars import get_contextvars
 
 from backend.app.authorization import AuthorizedProfile
 from tests.database_helpers import create_schema
+from tests.google_account_fixture import create_google_account
 from backend.app.main import create_app
 from backend.app.database.models import Album, AlbumListen, UserAlbum
 from backend.app.database.repositories.album_library import AlbumLibrary
@@ -29,7 +30,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
         self.sessions = sessionmaker(bind=self.engine, autoflush=False, autocommit=False)
         with self.sessions() as session:
             repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
-            account = auth_service.create_account(session, email="owner@example.com", password="unused")
+            account = create_google_account(session, email="owner@example.com")
             repository.user.owner_account_id = account.id
             self.user_id = repository.user.id
             token = auth_service.create_session(session, account=account)

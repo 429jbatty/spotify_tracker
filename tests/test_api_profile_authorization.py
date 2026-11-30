@@ -11,6 +11,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.engine import get_engine
 from tests.database_helpers import create_schema
+from tests.google_account_fixture import create_google_account
 from backend.app.main import create_app
 from backend.app.database.models import Album, AlbumCreditFact, SpotifyOAuthState
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
@@ -33,7 +34,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
     def _create_profile(self, client, *, slug, email):
         session_factory = sessionmaker(bind=get_engine(os.environ["DATABASE_URL"]))
         with session_factory() as session:
-            account = auth_service.create_account(session, email=email, password="unused")
+            account = create_google_account(session, email=email)
             token = auth_service.create_session(session, account=account)
             session.commit()
         response = client.post(
@@ -141,7 +142,10 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
         self.assertEqual(anonymous_delete.status_code, 401)
         self.assertEqual(cross_account_delete.status_code, 403)
         self.assertEqual(current_account.status_code, 200)
-        self.assertEqual(current_account.json()["profile_slugs"], ["owner"])
+        self.assertEqual(current_account.json(), {
+            "email": "owner@example.com",
+            "profiles": [{"slug": "owner", "display_name": "Owner"}],
+        })
 
     def test_logout_revokes_the_current_session(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -185,11 +189,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)
             with sessionmaker(bind=get_engine(os.environ["DATABASE_URL"]))() as session:
-                account = auth_service.create_account(
-                    session,
-                    email="new@example.com",
-                    password="unused",
-                )
+                account = create_google_account(session, email="new@example.com")
                 token = auth_service.create_session(session, account=account)
                 session.commit()
 

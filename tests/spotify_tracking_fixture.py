@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from backend.app.authorization import AuthorizedProfile
 from backend.app.database.engine import session_factory_for
-from backend.app.database.models import Account, User
+from backend.app.database.models import User
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
@@ -16,6 +16,7 @@ from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_read
 from backend.app.services.spotify_tracking import entrypoints, workflow
 from tests.database_helpers import create_schema, seed_tracking_progress
+from tests.google_account_fixture import create_google_account
 
 
 class SpotifyTrackingFixture(unittest.TestCase):
@@ -33,9 +34,7 @@ class SpotifyTrackingFixture(unittest.TestCase):
         self.second = (now - timedelta(minutes=2)).isoformat()
         self.third = (now - timedelta(minutes=1)).isoformat()
         with self.sessions() as session:
-            account = Account(email="owner@example.test", password_hash="fixture", created_at=self.old)
-            session.add(account)
-            session.flush()
+            account = create_google_account(session, email="owner@example.test", created_at=self.old)
             self.actor_id = account.id
             self.user_id = self.create_connected_user(session, "listener", self.actor_id)
             user = session.get(User, self.user_id)

@@ -13,13 +13,17 @@ function authHeaders() {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-function storeAuthenticatedSession(payload) {
+export function profileSlugs(profiles) {
+  return (profiles ?? []).map(({ slug }) => slug);
+}
+
+function storeAuthenticatedSession(payload, profiles = payload?.profiles) {
   if (payload?.session_token) {
     window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, payload.session_token);
   }
   window.localStorage.setItem(
     OWNED_PROFILE_STORAGE_KEY,
-    JSON.stringify(payload?.profile_slugs || [payload?.slug].filter(Boolean))
+    JSON.stringify(profileSlugs(profiles))
   );
   return payload;
 }
@@ -138,10 +142,11 @@ export async function fetchUsers() {
 }
 
 export async function createUser(payload) {
-  return storeAuthenticatedSession(await requestJson("/users", {
+  const user = await requestJson("/users", {
     method: "POST",
     body: JSON.stringify(payload),
-  }));
+  });
+  return storeAuthenticatedSession(user, [user]);
 }
 
 export async function beginGoogleSignIn() {
@@ -152,10 +157,7 @@ export function storeGoogleSessionFromFragment(fragment = window.location.hash) 
   const params = new URLSearchParams(fragment.replace(/^#/, ""));
   const sessionToken = params.get("session_token");
   if (!sessionToken) throw new Error("Google sign-in did not return a session.");
-  return storeAuthenticatedSession({
-    session_token: sessionToken,
-    profile_slugs: [],
-  });
+  return storeAuthenticatedSession({ session_token: sessionToken });
 }
 
 export async function fetchCurrentAccount() {

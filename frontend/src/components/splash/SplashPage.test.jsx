@@ -42,7 +42,6 @@ describe("SplashPage", () => {
     fetchSplashData.mockResolvedValue({ featured_users: [], recent_activity: [] });
     fetchCurrentAccount.mockResolvedValue({
       email: "person@example.com",
-      profile_slugs: ["jacob"],
       profiles: [{ slug: "jacob", display_name: "Jacob" }],
     });
 
@@ -68,7 +67,6 @@ describe("SplashPage", () => {
     fetchSplashData.mockResolvedValue({ featured_users: [], recent_activity: [] });
     fetchCurrentAccount.mockResolvedValue({
       email: "person@example.com",
-      profile_slugs: ["private-listener"],
       profiles: [{ slug: "private-listener", display_name: "Private Listener" }],
     });
 
@@ -103,7 +101,6 @@ describe("SplashPage", () => {
     fetchSplashData.mockResolvedValue({ featured_users: [], recent_activity: [] });
     fetchCurrentAccount.mockResolvedValue({
       email: "person@example.com",
-      profile_slugs: [],
       profiles: [],
     });
 
@@ -130,7 +127,6 @@ describe("SplashPage", () => {
     fetchSplashData.mockResolvedValue({ featured_users: [], recent_activity: [] });
     fetchCurrentAccount.mockResolvedValue({
       email: "person@example.com",
-      profile_slugs: [],
       profiles: [],
     });
 
