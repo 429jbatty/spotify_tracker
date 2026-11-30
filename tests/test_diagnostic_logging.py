@@ -21,7 +21,7 @@ from backend.app.authorization import AuthorizedProfile
 from backend.app.schemas import ManualAlbumCreate
 from backend.app.services import auth_service, lastfm_import_client, manual_album_service, metadata_refresh_logging
 from backend.app.routers import auth, spotify
-from backend.app.services.artwork_cache_service import ArtworkCacheService
+from backend.app.services.artwork.cache import ArtworkCacheService
 from backend.app.services.spotify_tracking import entrypoints
 from backend.app.services.spotify_tracking.models import TrackingFailed
 

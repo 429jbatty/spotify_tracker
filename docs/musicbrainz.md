@@ -3,9 +3,8 @@
 Album metadata and artwork are retrieved from MusicBrainz and the Cover Art
 Archive. The frontend should not call MusicBrainz directly.
 
-This document describes how lookup works today. It is intentionally descriptive,
-not aspirational: if the current behavior is flawed, that flaw is documented
-here so future changes can target it directly.
+This document describes current metadata lookup and the implemented
+[artwork workflow design](#artwork-workflow-design).
 
 ## Main Modules
 
@@ -20,8 +19,11 @@ here so future changes can target it directly.
   enriched-release selection helper.
 - `metadata_refresh_service.py`: refresh orchestration that updates stored
   metadata while preserving listen history and user data.
-- `backend/app/services/artwork_cache_service.py`: downloads remote artwork
-  into local media storage and records `local_image_path`.
+- `backend/app/services/artwork/cache.py`: downloads remote artwork
+  and writes originals and WebP variants to local media storage.
+- `backend/app/services/artwork/backfill.py` resolves missing remote covers.
+  `backend/app/services/artwork/maintenance.py` runs catalog cache maintenance
+  and supplies the guarded artwork checkpoint used by both operations.
 
 ## Benchmark
 
@@ -254,6 +256,123 @@ Archive through `musicbrainzngs`:
 5. URLs are normalized from `http://` to `https://`.
 6. Cover art `ResponseError` returns `None`; `NetworkError` is caught in the
    resolver so metadata refresh can continue without artwork.
+
+## Artwork Workflow Design
+
+**Status: implemented.** Artwork is shared catalog data. Its purpose is to show
+the best available cover for an album, recover missing covers from an already
+identified MusicBrainz release, and make locally cached covers fast to display.
+These operations only update artwork fields. Existing metadata matching and
+refresh workflows continue to supply cover URLs where applicable.
+
+| Capability | Current caller and supported behavior |
+| --- | --- |
+| Display a cover | Album state, public activity, and Connections prefer a catalog local path when one is recorded. A stored remote URL is also available where the API exposes it. FastAPI serves `/media/artwork`, and the UI derives responsive URLs for recognized hashed covers. Display performs no provider lookup or cache write. |
+| Discover a missing remote cover | `make backfill-artwork` previews by default. It looks up the stored release MBID, then its release group when appropriate. Apply can save the URL alone or also cache it. An existing remote URL is preserved. |
+| Cache or optimize a cover | `make cache-artwork` uses existing local files or a stored remote URL. Run `python -m one_time_scripts._cache_artwork --existing-only` to optimize recorded local files without downloading. Repeat runs reuse complete files. |
+| Fill gaps after an import | Completed Spotify and Last.fm imports attempt a bounded backfill of linked albums. Artwork failure leaves the import and its listens completed. |
+
+### Selection and ownership
+
+Keep two caller-facing operations. Backfill coordinates cover discovery for the
+CLI and the import worker. Cache maintenance iterates the catalog for the cache
+CLI and invokes the same single-album file cache used by backfill. Put these
+operations in `artwork/backfill.py` and `artwork/maintenance.py`, with the
+single-album file code in `artwork/cache.py`. Both operations use the same
+guarded catalog update.
+The CLI owns its job session and output. The worker owns import progress and
+warnings. FastAPI continues serving the files.
+
+Use the existing `AlbumCatalog` scalar projection (ID/key, release and
+release-group MBIDs, both URL fields, local path). Global backfill selects
+albums with an MBID and missing remote URLs. Explicit IDs select those albums
+even if they yield a skipped result. An explicitly empty list selects nothing.
+Keep the existing album-key order and apply the limit to selected albums.
+For large imports, select at most 100 distinct linked albums in album-key order
+at the database boundary. Keep import-session scoping in the import repository
+using both import session ID and user ID, and avoid binding every linked ID
+into a second query. Apply SQL DISTINCT and album-key LIMIT before materializing
+the selection; independently retain the total distinct count for import logs.
+
+### One album, one checkpoint
+
+1. Load scalar candidates and end the read transaction. Both CLI and worker
+   call the artwork operation at a clean session boundary. The worker commits
+   its artwork-start log first. Provider lookup, downloading and all file work
+   occur while the session has no active transaction.
+2. Skip discovery when a URL is already present or both MBIDs are missing.
+   Otherwise use the existing MusicBrainz cover helpers for release and
+   release-group lookup, including their existing retry and error behavior.
+   Preserve their response-error-as-miss and exhausted-network-error behavior;
+   a raised network error does not trigger release-group fallback.
+   Preview may perform that lookup and reports what it found. Apply with
+   `--no-cache-local` skips the file cache.
+3. Cache mode prefers a usable local file (including the existing legacy
+   naming convention) and falls back to the stored HTTP(S) URL when needed.
+   Use `remote_image_url` before the legacy `image_url`. Optimize-only passes
+   an explicit no-download choice through to the single-album cache, including
+   when a selected file disappears. Only reuse contained regular files inside
+   the configured artwork directory, including originals and variants. Enforce
+   the existing 20 MiB and 25-million pixel limits on input, using a bounded
+   read for local files as well as downloads before decoding.
+4. Preserve the content-hashed original and the 240px/640px WebP naming
+   contract. A recorded hashed cover with its two regular variant files is a
+   cheap hit. Publish newly generated files with same-directory temporary files
+   and atomic replacement. The catalog can reference a new hashed path only
+   after all three files exist. A failed legacy upgrade may keep its existing
+   regular file and report the optimization failure, not a complete cache hit.
+   A disappeared or rejected file cannot be reported as successfully preserved.
+   Treat directory creation and variant publication errors as ordinary cache
+   failures so a discovered remote URL can still be committed.
+5. When the prepared artwork fields differ, use a single conditional UPDATE
+   through `AlbumCatalog` in a fresh transaction. Match the candidate's ID, key,
+   MBIDs, both URL fields and local path, including NULLs. Set just the new
+   artwork fields. A zero row count means the album changed or disappeared.
+   Skip it and preserve the concurrent result. Commit a successful update once
+   for that album. This avoids a separate locked read. A same-path hit needs
+   no database update.
+6. Backfill sets both URL fields when it finds a cover. An ordinary cache
+   failure still checkpoints that remote URL and returns `updated_cache_failed`.
+   Report success only after commit. A database error rolls back the current
+   album and propagates to the batch caller. Earlier commits survive, and files
+   published before a failed checkpoint can remain on disk. Report the usual
+   per-album lookup, cache and skip outcomes for commands and imports.
+7. The import worker rolls back a failed session before writing its warning.
+   If warning persistence also fails, roll back again so final summary/logging
+   can safely read the already-completed import. Use the existing structured
+   events and diagnostics. [Logging conventions](logging.md)
+
+### Implementation and acceptance
+
+- Replace the two committing catalog setters and both batch callers together.
+  Use a second SQLite session to edit a URL or release identity during injected
+  provider work. Assert that the first session has no active transaction during
+  that work, and that the concurrent edit survives. In WAL mode a second writer
+  can succeed even while a reader is active, so the edit alone cannot verify
+  the read boundary. Check that an unrelated edit survives a successful apply.
+- Exercise preview, remote-only apply, provider miss/failure and local-cache
+  failure with mocked provider and file operations. Verify output counters,
+  both URL fields, and unchanged local path on failure.
+- Cover a cheap repeated hit, legacy upgrade/failure, an optimize-only file
+  disappearing, byte and pixel bounds, rejected paths, and partial variant
+  publication. Retain responsive URLs and static cache headers.
+- Verify an empty and an oversized import scope, rollback after a failed
+  checkpoint, and the completed import status after both successful and failed
+  warning persistence. Run focused cache, catalog, import and logging tests,
+  then the full backend suite. Compare first and repeat runs on disposable
+  covers using provider call counts and catalog update counts.
+
+Automatic replacement of a usable local cover after a metadata refresh and
+garbage collection of unused files remain separate product decisions.
+
+On a disposable batch of 24 covers (eight remote, eight legacy and eight
+already optimized), the first run made eight mocked downloads and sixteen
+catalog updates. The repeat run made zero downloads and zero catalog updates.
+The fixture completed in about 450 ms and 5 ms respectively on one local run.
+Those measurements exclude external provider latency.
+
+Both command entry points ran against a disposable database. The full backend
+suite ran 458 tests with one skip, the opt-in live MusicBrainz test.
 
 ## Last.fm Import Metadata Cache
 

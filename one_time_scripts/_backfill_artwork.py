@@ -4,7 +4,7 @@ from backend.app.database.repositories.album_catalog import AlbumCatalog
 from backend.app.job_database import job_session
 from backend.app.config import get_settings
 from backend.app.logging_config import configure_logging
-from backend.app.services.artwork_backfill_service import ArtworkBackfillService
+from backend.app.services.artwork.backfill import ArtworkBackfillService
 
 
 def _parser() -> argparse.ArgumentParser:

@@ -56,7 +56,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
             self.assertIsNone(users.find_by_slug(" Listening Friend "))
             self.assertIs(users.get_user_by_slug(" Listening Friend "), user)
 
-    def test_empty_artwork_scope_uses_missing_art_filter(self):
+    def test_omitted_artwork_scope_uses_missing_art_filter_and_empty_scope_selects_nothing(self):
         with self.sessions() as session:
             library = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
             complete = library.add_album({
@@ -73,8 +73,8 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
                 [row["id"] for row in catalog.artwork_inventory()],
                 [complete["id"], missing["id"], unidentified["id"]],
             )
-            self.assertEqual(catalog.artwork_backfill_candidates(), catalog.artwork_backfill_candidates(ids=[]))
-            self.assertEqual([row["id"] for row in catalog.artwork_backfill_candidates(ids=[])], [missing["id"]])
+            self.assertEqual([row["id"] for row in catalog.artwork_backfill_candidates()], [missing["id"]])
+            self.assertEqual(catalog.artwork_backfill_candidates(ids=[]), [])
             self.assertEqual(
                 [row["id"] for row in catalog.artwork_backfill_candidates(ids=[unidentified["id"], complete["id"]])],
                 [complete["id"], unidentified["id"]],

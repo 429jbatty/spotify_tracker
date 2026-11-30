@@ -37,7 +37,7 @@ and app state are user-scoped.
   `completion.py`, and user Spotify API calls in `backend/app/clients/spotify_user.py`.
 - MusicBrainz metadata: use `album_metadata_service.py` for matching/shaping
   and `musicbrainz_client.py` for API calls, retries, and rate limiting.
-- Artwork caching: use `backend/app/services/artwork_cache_service.py` and the
+- Artwork caching: use `backend/app/services/artwork/cache.py` and the
   `MEDIA_DIR`/`DATA_DIR` settings.
 - Imports: use `backend/app/routers/imports.py` for HTTP boundaries and
   `backend/app/services/import_service.py` for public entry points and worker

@@ -31,6 +31,34 @@ separate concepts across every layer.
 | Database models/infrastructure | Table definitions; engine/session creation, schema initialization and SQLite settings | Product workflows or presentation |
 | External clients | Provider-specific requests, retries, rate limits and responses | Direct application database writes or decisions belonging to a workflow |
 
+## Feature package convention
+
+`services/` owns application use cases and feature-specific logic. Provider
+transport belongs in clients, persistence in repositories, and HTTP handling at
+the application boundary. Small cohesive operations may remain single modules.
+
+- Make caller-facing operations easy to find. Use `entrypoints.py` when a
+  feature has a common boundary for several operations or calling contexts;
+  otherwise a descriptively named operation module can be the entry point.
+  Package docstrings identify those modules. Do not add forwarding facades solely
+  to create a uniform filename.
+- Name internal modules for their responsibilities. Use `workflow.py` for a
+  coordinated workflow when it warrants a separate module, and `models.py` for
+  types shared across the feature. Neither file is mandatory.
+- Make external calls, file operations, session lifetime, and commit/checkpoint
+  ownership visible at the relevant boundary. Pass loaded data to calculations
+  where practical. Workflows may have different transaction shapes.
+- Callers use the feature's operations rather than its internal helpers.
+  Repositories and provider clients do not call back into workflows. Keep
+  HTTP-specific validation and error translation at the HTTP boundary.
+
+Connections exposes its reads in `connections/entrypoints.py`; its other
+modules own aggregation, path search, and response shaping. Artwork exposes
+backfill in `artwork/backfill.py` and catalog caching in `artwork/maintenance.py`.
+The [artwork workflow](musicbrainz.md#artwork-workflow-design) uses a single
+guarded checkpoint per album. A discovered remote URL can still be saved when
+local caching fails.
+
 ## Transactions and sessions
 
 - The API app or standalone job owns the engine; each request, worker or job

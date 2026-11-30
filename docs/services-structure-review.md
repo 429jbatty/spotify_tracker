@@ -1,11 +1,13 @@
 # Services structure review
 
-**Status: service destination map proposed; redesign principles agreed.**
+**Status: service destination map proposed. Tracking, Connections and artwork
+have been implemented.**
 The original review covered all 38 application
 modules under `backend/app/services/` (41 Python files including package markers).
 This is a destination map for future workflow work, not authorization for an
 app-wide move. The [tracking proposal](spotify-tracking-structure-proposal.md)
-records the completed first slice. The remaining destinations are proposals.
+records the completed tracking slice. Other destinations remain proposals unless
+identified as moved below. A move alone does not complete a workflow review.
 
 ## Verdict
 
@@ -18,6 +20,8 @@ records the completed first slice. The remaining destinations are proposals.
   an explicit owner, such as metadata or database infrastructure.
 - Folder moves improve ownership and navigation; mixed responsibilities still
   need deliberate function boundaries and tests.
+
+Feature package conventions are documented in [application boundaries](architecture-boundaries.md#feature-package-convention).
 
 ## Workflow redesign principles
 
@@ -83,6 +87,7 @@ backend/app/
     artwork/
       cache.py
       backfill.py
+      maintenance.py
     library/
       manual.py
       activity.py
@@ -91,7 +96,7 @@ backend/app/
       sessions.py
       profiles.py
     connections/
-      queries.py
+      entrypoints.py
       contributors.py
       album_pairs.py
       paths.py
@@ -108,8 +113,8 @@ backend/app/
 | Area | Evidence and implication |
 | --- | --- |
 | Tracking | The original `derive.py` mixed legacy policy, fetching, completion rules, and enrichment. The tracking slice now separates provider work in `preparation.py` from supplied-data rules in `completion.py`. |
-| Connections | `credit_intelligence_service.py` is 1,364 lines covering query orchestration, contributor aggregation, pathfinding, and payload formatting. Decompose within the feature. Queries already use repositories; no additional persistence rewrite is implied. |
-| Artwork | `ArtworkStaticFiles` is FastAPI HTTP infrastructure. Cache code also mixes image/file operations with catalog batch maintenance. Relocation and responsibility extraction are separate tasks. |
+| Connections | The `connections/` feature package coordinates scoped reads, contributor selection, graph exploration and path search. Its read repository narrows person details and direct album connections to relevant credits. |
+| Artwork | `ArtworkStaticFiles` is FastAPI HTTP infrastructure. The cache handles files for one album. Artwork maintenance owns catalog iteration and the guarded checkpoint shared with backfill. |
 | Spotify | User-token tracking, OAuth connection lifecycle, and application-credential catalog lookup serve different use cases. Do not combine them solely because they use Spotify. |
 | Imports | The existing package is useful. `matching.py` can trigger remote metadata resolution and cache staging through `AlbumLookup`; it is not entirely pure calculation. ZIP parsing is local import behavior, not a remote client. |
 | Authentication | Google sign-in, bearer sessions, profile ownership/creation, and operator binding can form a small feature package. Preserve current HTTP outcomes and transaction behavior during moves. |
@@ -140,9 +145,9 @@ to the same folder unless they start with `backend/app/`.
 | `auth_service.py` | Eventually `auth/google_sign_in.py`, `auth/sessions.py`, and `auth/profiles.py` |
 | `manual_album_service.py`, `user_activity_logging.py` | `library/manual.py`, `library/activity.py` |
 | `metadata_refresh_logging.py` | `metadata/refresh.py`; it owns a guarded refresh workflow, not only logging |
-| `artwork_cache_service.py`, `artwork_backfill_service.py` | `artwork/cache.py`, `artwork/backfill.py` |
-| `artwork_static_files.py` | `backend/app/artwork_static_files.py`, outside services |
-| `credit_intelligence_service.py` | Connections feature decomposition shown above |
+| Former `artwork_cache_service.py`, `artwork_backfill_service.py` | Moved to `artwork/cache.py` and `artwork/backfill.py`. `artwork/maintenance.py` coordinates catalog caching and guarded updates. |
+| Former `artwork_static_files.py` | Moved to `backend/app/artwork_static_files.py`, outside services. |
+| Former `credit_intelligence_service.py` | Replaced by the `connections/` feature modules shown above |
 | `credit_fact_service.py` | Keep as small maintenance service; colocate later only if useful |
 | `public_activity_service.py` | Keep as one cohesive module |
 
@@ -180,5 +185,5 @@ The mapping accounts for all 38 non-marker modules.
   Preserve the explicit requirements of each workflow plan; update callers and
   mock targets, and intentionally revise tests when supported behavior changes.
 
-This map records the completed tracking work and the proposed destinations for
-the remaining workflows.
+This map records the completed tracking, Connections, and artwork work and the
+proposed destinations for the remaining workflows.

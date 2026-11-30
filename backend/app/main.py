@@ -11,7 +11,7 @@ from backend.app.request_logging import RequestLoggingMiddleware
 from backend.app.config import get_settings
 from backend.app.database.engine import get_engine, session_factory_for
 from backend.app.database.schema import initialize_database
-from backend.app.services.artwork_static_files import ArtworkStaticFiles
+from backend.app.artwork_static_files import ArtworkStaticFiles
 from backend.app.routers import (
     auth,
     credit_intelligence,

@@ -1,11 +1,17 @@
-import structlog
+"""Coordinate artwork lookup, caching, and catalog updates for a batch."""
+
 from dataclasses import asdict, dataclass
 from typing import Callable
 
 import musicbrainz_client
-from backend.app.services.artwork_cache_service import ArtworkCacheService
+import structlog
 
 from backend.app.database.repositories.album_catalog import AlbumCatalog
+from backend.app.database.transactions import begin_read
+from backend.app.persistence_logging import database_error_fields
+
+from .cache import ArtworkCacheService
+from .maintenance import ARTWORK_CHANGED, apply_artwork
 
 logger = structlog.get_logger(__name__)
 
@@ -59,10 +65,9 @@ class ArtworkBackfillService:
         summary = ArtworkBackfillSummary()
         stage = "select"
         try:
-            albums = catalog.artwork_backfill_candidates(
-                ids=album_ids,
-                limit=limit,
-            )
+            with catalog.session.begin():
+                begin_read(catalog.session)
+                albums = catalog.artwork_backfill_candidates(ids=album_ids, limit=limit)
             summary.total = len(albums)
             stage = "process"
             for album in albums:
@@ -78,7 +83,8 @@ class ArtworkBackfillService:
             logger.error(
                 "artwork_backfill_failed", mode="apply" if apply else "preview",
                 stage=stage, processed=len(results), error_type=type(exc).__name__,
-                partial_commits_possible=apply and stage == "process", **asdict(summary),
+                partial_commits_possible=apply and stage == "process",
+                **asdict(summary), **database_error_fields(exc),
             )
             raise
         logger.info(
@@ -142,36 +148,29 @@ class ArtworkBackfillService:
                 remote_image_url=remote_image_url,
             )
 
-        catalog.set_remote_artwork(album_id, remote_image_url)
-        applied_album = {
-            **album,
-            "image_url": remote_image_url,
-            "remote_image_url": remote_image_url,
-        }
         local_image_path = None
+        cache_error = None
         if cache_local:
-            cache_result = self.cache_service.cache_album_artwork(applied_album)
-            if cache_result.cached and cache_result.local_image_path:
-                catalog.set_local_artwork(
-                    album_id,
-                    cache_result.local_image_path,
-                )
+            cache_result = self.cache_service.cache_album_artwork({
+                **album, "image_url": remote_image_url, "remote_image_url": remote_image_url,
+            })
+            if cache_result.optimized:
                 local_image_path = cache_result.local_image_path
-            elif cache_result.error:
-                return ArtworkBackfillResult(
-                    album_id=album_id,
-                    album_key=album_key,
-                    status="updated_cache_failed",
-                    remote_image_url=remote_image_url,
-                    error=cache_result.error,
-                )
+            else:
+                cache_error = cache_result.error or "Artwork could not be cached."
+
+        if not apply_artwork(catalog, album, remote_url=remote_image_url, local_path=local_image_path):
+            return ArtworkBackfillResult(
+                album_id=album_id, album_key=album_key, status="skipped", error=ARTWORK_CHANGED,
+            )
 
         return ArtworkBackfillResult(
             album_id=album_id,
             album_key=album_key,
-            status="updated",
+            status="updated_cache_failed" if cache_error else "updated",
             remote_image_url=remote_image_url,
             local_image_path=local_image_path,
+            error=cache_error,
         )
 
 

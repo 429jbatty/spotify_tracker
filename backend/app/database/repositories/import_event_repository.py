@@ -4,7 +4,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from backend.app.database.models import ImportedListeningEvent
+from backend.app.database.models import Album, ImportedListeningEvent
 
 
 SPOTIFY_CANDIDATE_INSERT_BATCH_SIZE = 500
@@ -171,13 +171,23 @@ def record_candidate_result(
     event.error_message = error
 
 
-def linked_album_ids(session: Session, import_session_id: int) -> list[int]:
-    return list(session.scalars(
-        select(ImportedListeningEvent.album_id)
-        .where(
-            ImportedListeningEvent.import_session_id == import_session_id,
-            ImportedListeningEvent.album_id.is_not(None),
-        )
+def linked_album_selection(
+    session: Session, import_session_id: int, user_id: int, *, limit: int,
+) -> tuple[int, list[int]]:
+    """Count linked albums and select a bounded prefix by album key."""
+    scope = (
+        ImportedListeningEvent.import_session_id == import_session_id,
+        ImportedListeningEvent.user_id == user_id,
+    )
+    count = session.scalar(
+        select(func.count(func.distinct(ImportedListeningEvent.album_id))).where(*scope)
+    )
+    ids = session.scalars(
+        select(Album.id)
+        .join(ImportedListeningEvent, ImportedListeningEvent.album_id == Album.id)
+        .where(*scope)
         .distinct()
-        .order_by(ImportedListeningEvent.album_id)
-    ))
+        .order_by(Album.album_key)
+        .limit(limit)
+    ).all()
+    return count, list(ids)
