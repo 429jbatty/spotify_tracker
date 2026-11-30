@@ -24,6 +24,9 @@ _ARTWORK_COLUMNS = (
     Album.id, Album.album_key, Album.artist, Album.name, Album.release_group_mbid,
     Album.release_mbid, Album.image_url, Album.remote_image_url, Album.local_image_path,
 )
+_ARTWORK_URL_FIELDS = ("image_url", "remote_image_url")
+_RELEASE_DATE_FIELDS = ("release_year", "release_month", "release_day")
+_EMPTY_METADATA_VALUES = (None, "", [], {})
 
 TRACKING_IDENTITY_COLUMNS = (Album.id, Album.artist, Album.name, Album.release_group_mbid, Album.source)
 
@@ -191,20 +194,22 @@ class AlbumCatalog:
 
     def enrich(self, album: Album, incoming: dict[str, Any], *, only_missing: bool = False) -> None:
         merged = catalog_record(album)
+        incoming = {key: value for key, value in incoming.items() if value not in _EMPTY_METADATA_VALUES}
         if only_missing:
-            # Artwork URLs are a pair. Keep whichever remote artwork is already selected.
-            has_artwork = merged.get("image_url") or merged.get("remote_image_url")
-            incoming = {
-                key: value for key, value in incoming.items()
-                if value not in (None, "", [], {}) and merged.get(key) in (None, "", [], {})
-                and not (has_artwork and key in ("image_url", "remote_image_url"))
-            }
+            protected_fields = {key for key, value in merged.items() if value not in _EMPTY_METADATA_VALUES}
+            if protected_fields.intersection(_ARTWORK_URL_FIELDS):
+                protected_fields.update(_ARTWORK_URL_FIELDS)
+            # Fill date precision only when the incoming date confirms every stored component.
+            if not incoming.get("release_year") or any(
+                incoming.get(field) != merged[field]
+                for field in protected_fields.intersection(_RELEASE_DATE_FIELDS)
+            ):
+                protected_fields.update(_RELEASE_DATE_FIELDS)
+            incoming = {key: value for key, value in incoming.items() if key not in protected_fields}
             if not incoming:
                 return
             merged = preserve_manual_input_identity(album, merged)
-        for key, value in incoming.items():
-            if value not in (None, "", [], {}):
-                merged[key] = value
+        merged.update(incoming)
         # A source spelling cannot replace an established display identity.
         merged["artist"] = album.artist
         merged["name"] = album.name

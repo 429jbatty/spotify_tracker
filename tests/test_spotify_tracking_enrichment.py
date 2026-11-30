@@ -27,6 +27,7 @@ class SpotifyMetadataFillTests(SpotifyTrackingFixture):
             "artist": "Artist", "name": "Record", "source": "musicbrainz",
             "artist_mbid": "artist-id", "release_group_mbid": "record-group", "release_mbid": "record-release",
             "image_url": "https://example.test/cover.jpg", "label": "Provider label", "release_year": 2001,
+            "release_month": 6, "release_day": 12,
             "tracklist": [{"title": "Track", "credits": [["Producer", "producer"]]}],
             "_musicbrainz_match": {"confidence": 95},
         }
@@ -43,7 +44,8 @@ class SpotifyMetadataFillTests(SpotifyTrackingFixture):
         self.assertEqual(record["artist_mbid"], "artist-id")
         self.assertEqual(record["image_url"], "/media/artwork/cached.webp")
         self.assertEqual(record["remote_image_url"], self.match["image_url"])
-        self.assertEqual((record["label"], record["release_year"]), ("Existing label", 1999))
+        self.assertEqual(record["label"], "Existing label")
+        self.assertEqual((record["release_year"], record["release_month"], record["release_day"]), (1999, None, None))
         self.assertEqual((record["source"], record["entry_source"]), ("manual", "manual"))
         self.assertEqual((record["listen_history"], record["rating"], record["notes"]), ([self.first], None, None))
         other = self.state(self.other_id)["completed_albums"]["Artist - Record"]
@@ -57,6 +59,26 @@ class SpotifyMetadataFillTests(SpotifyTrackingFixture):
             self.assertEqual(credit.person_name, "Producer")
             listen = session.scalar(select(AlbumListen).where(AlbumListen.user_id == self.user_id))
             self.assertEqual(listen.source, "manual")
+
+    def test_matching_release_year_allows_filling_month_and_day(self):
+        self.metadata.return_value = {**self.match, "release_year": 1999}
+        self.spotify.fetch_recent_tracks.return_value = [self.play(self.first)]
+        self.run_sync()
+
+        record = self.state()["completed_albums"]["Artist - Record"]
+        self.assertEqual((record["release_year"], record["release_month"], record["release_day"]), (1999, 6, 12))
+
+    def test_conflicting_release_month_preserves_existing_date_precision(self):
+        with self.sessions() as session:
+            album = session.get(Album, self.album_id)
+            album.release_month = 5
+            session.commit()
+        self.metadata.return_value = {**self.match, "release_year": 1999}
+        self.spotify.fetch_recent_tracks.return_value = [self.play(self.first)]
+        self.run_sync()
+
+        record = self.state()["completed_albums"]["Artist - Record"]
+        self.assertEqual((record["release_year"], record["release_month"], record["release_day"]), (1999, 5, None))
 
     def test_existing_remote_artwork_is_preserved_even_when_only_one_url_is_present(self):
         with self.sessions() as session:

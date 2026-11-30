@@ -147,10 +147,11 @@ fresh, high-confidence MusicBrainz release-group match. The canonical
 artist/title must agree with the shared row. A row without a release group also
 requires agreement with the Spotify artist/title. Conflicting existing MBIDs
 prevent the fill. Keep populated values, the shared key, provenance, existing
-artwork URLs, local artwork, and user feedback. The checkpoint rebuilds changed
-credit facts in the same transaction as the fill and new listen. Repeat hints,
-lookup misses, and saved identity alone skip enrichment. Count newly staged
-memberships that actually commit for
+artwork URLs, local artwork, and user feedback. Fill missing release-date
+components only when MusicBrainz confirms every stored component. The
+checkpoint rebuilds changed credit facts in the same transaction as the fill
+and new listen. Repeat hints, lookup misses, and saved identity alone skip
+enrichment. Count newly staged memberships that actually commit for
 `net_album_count_change`. Keep `tracks_fetched` as the number of fetched plays
 and `completed_albums` as the number of resolved completion candidates, including
 ones whose exact timestamps already exist. `deferred_completions` counts all
