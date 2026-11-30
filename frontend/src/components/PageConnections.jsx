@@ -557,11 +557,18 @@ function PersonDetailSheet({
   );
 }
 
-export default function PageConnections({ albums, selectedUser, onOpenAlbum }) {
+export default function PageConnections({ selectedUser, ...props }) {
+  const profileSlug = selectedUser?.slug;
+  return <ProfileConnections key={profileSlug} selectedUserSlug={profileSlug} {...props} />;
+}
+
+function ProfileConnections({ albums, selectedUserSlug, onOpenAlbum }) {
   const [payload, setPayload] = useState(null);
   const [graphPayload, setGraphPayload] = useState(null);
-  const [loadError, setLoadError] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [recurringError, setRecurringError] = useState(null);
+  const [graphError, setGraphError] = useState(null);
+  const [recurringLoading, setRecurringLoading] = useState(true);
+  const [graphLoading, setGraphLoading] = useState(true);
   const [selectedContributor, setSelectedContributor] = useState(null);
   const [personDetail, setPersonDetail] = useState(null);
   const [personDetailError, setPersonDetailError] = useState(null);
@@ -599,17 +606,32 @@ export default function PageConnections({ albums, selectedUser, onOpenAlbum }) {
         || left.name.localeCompare(right.name)
       ));
   }, [albums]);
-  const selectedUserSlug = selectedUser?.slug;
-
   useEffect(() => () => {
     connectionRequestIdRef.current += 1;
     connectionControllerRef.current?.abort();
     connectionControllerRef.current = null;
     contributorSearchControllerRef.current?.abort();
     contributorSearchControllerRef.current = null;
-    setContributorFocusKey("");
-    setContributorSearchLoading(false);
-    setContributorSearchResults([]);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedUserSlug) return undefined;
+    const controller = new AbortController();
+
+    fetchRecurringContributors(selectedUserSlug, { limit: 25, signal: controller.signal })
+      .then((response) => {
+        if (!controller.signal.aborted) setPayload(response);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          setRecurringError(error.message || "Connections could not be loaded.");
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setRecurringLoading(false);
+      });
+
+    return () => controller.abort();
   }, [selectedUserSlug]);
 
   useEffect(() => {
@@ -617,8 +639,8 @@ export default function PageConnections({ albums, selectedUser, onOpenAlbum }) {
     const controller = new AbortController();
 
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setLoading(true);
-    setLoadError(null);
+    setGraphLoading(true);
+    setGraphError(null);
     const graphOptions = graphFocusNodeId
       ? {
           contributorLimit: 18,
@@ -634,23 +656,16 @@ export default function PageConnections({ albums, selectedUser, onOpenAlbum }) {
           signal: controller.signal,
         };
 
-    Promise.all([
-      fetchRecurringContributors(selectedUserSlug, {
-        limit: 25,
-        signal: controller.signal,
-      }),
-      fetchConnectionGraph(selectedUserSlug, graphOptions),
-    ])
-      .then(([recurringResponse, graphResponse]) => {
-        setPayload(recurringResponse);
-        setGraphPayload(graphResponse);
+    fetchConnectionGraph(selectedUserSlug, graphOptions)
+      .then((response) => {
+        if (!controller.signal.aborted) setGraphPayload(response);
       })
       .catch((error) => {
         if (controller.signal.aborted) return;
-        setLoadError(error.message || "Connections could not be loaded.");
+        setGraphError(error.message || "Connections could not be loaded.");
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted) setGraphLoading(false);
       });
 
     return () => controller.abort();
@@ -700,6 +715,9 @@ export default function PageConnections({ albums, selectedUser, onOpenAlbum }) {
 
   const activePayload = payload?.user_slug === selectedUserSlug ? payload : null;
   const activeGraphPayload = graphPayload?.user_slug === selectedUserSlug ? graphPayload : null;
+  const activeConnection = albumConnection?.user_slug === selectedUserSlug ? albumConnection : null;
+  const loading = recurringLoading || graphLoading;
+  const loadError = recurringError || graphError;
   const results = activePayload?.results || [];
   const topConnector = results[0] || null;
   const albumStart = firstGraphAlbumNode(activeGraphPayload);
@@ -881,17 +899,17 @@ export default function PageConnections({ albums, selectedUser, onOpenAlbum }) {
           </div>
         )}
 
-        {!loading && !loadError && results.length === 0 && (
+        {!loading && !loadError && results.length === 0 && !activeConnection && (
           <EmptyState reason={activePayload?.insufficient_data_reason} />
         )}
 
-        {results.length > 0 && (
+        {(activeConnection || (results.length > 0 && activeGraphPayload)) && (
           <div ref={graphSectionRef}>
             <ConnectionsGraph
-              albumConnection={albumConnection}
+              albumConnection={activeConnection}
               focusNodeId={graphFocusNodeId}
-              graph={albumConnection || activeGraphPayload}
-              isUpdating={loading}
+              graph={activeConnection || activeGraphPayload}
+              isUpdating={!activeConnection && graphLoading}
               onFocusNode={(nodeId) => {
                 setActiveMode(null);
                 setAlbumConnection(null);

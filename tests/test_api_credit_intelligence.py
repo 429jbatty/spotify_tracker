@@ -5,12 +5,14 @@ from urllib.parse import quote
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from sqlalchemy import delete, select
 from sqlalchemy.orm import sessionmaker
 
 from tests.database_helpers import create_schema
 from backend.app.main import create_app
 from backend.app.database.models import Album, AlbumCreditFact, AlbumListen, User, UserAlbum
-from backend.app.services import credit_intelligence_service
+from backend.app.database.repositories.connection_repository import ConnectionRepository
+from backend.app.services.connections import entrypoints, paths
 
 
 class ApiCreditIntelligenceTests(unittest.TestCase):
@@ -505,6 +507,67 @@ class ApiCreditIntelligenceTests(unittest.TestCase):
         )
         self.assertNotIn("Friend Album", [node["label"] for node in album_nodes])
 
+    def test_focused_album_is_retained_under_both_album_caps(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client = self._client(temp_dir)
+            response = client.get(
+                "/api/users/listener/connections/graph"
+                "?focus_node_id=album:3&contributor_limit=1&album_limit_per_contributor=1&album_limit=1"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual([node["id"] for node in payload["nodes"] if node["type"] == "album"], ["album:3"])
+        self.assertEqual([edge["target"] for edge in payload["edges"]], ["album:3"])
+
+    def test_direct_and_person_reads_only_materialize_relevant_credits(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client = self._client(temp_dir)
+            credit_rows = ConnectionRepository.credit_rows
+            read_albums = []
+
+            def inspect_rows(repository, **filters):
+                rows = credit_rows(repository, **filters)
+                read_albums.append({row.album_id for row in rows})
+                return rows
+
+            with patch.object(ConnectionRepository, "credit_rows", inspect_rows):
+                direct = client.get("/api/users/listener/connections/album-connection?album_a_id=1&album_b_id=2")
+                person = client.get("/api/users/listener/connections/people/mbid:producer-1")
+
+        self.assertEqual(direct.status_code, 200)
+        self.assertEqual(person.status_code, 200)
+        self.assertEqual(read_albums, [{1, 2}, {1, 2, 3}])
+
+    def test_pair_preserves_direct_evidence_and_describes_each_role(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client = self._client(temp_dir)
+            with client.app.state.session_factory() as session:
+                credit = session.scalar(select(AlbumCreditFact).where(
+                    AlbumCreditFact.album_id == 2, AlbumCreditFact.person_key == "mbid:producer-1",
+                ))
+                credit.role_bucket = "engineering"
+                credit.raw_role = "engineer"
+                session.add(self._fact(
+                    session.get(Album, 2), "mbid:producer-1", "Producer One", "producer-1", "other",
+                    flags=["miscellaneous_evidence"],
+                ))
+                session.commit()
+            direct = client.get("/api/users/listener/connections/album-connection?album_a_id=1&album_b_id=2")
+            indirect = client.get("/api/users/listener/connections/album-connection?album_a_id=2&album_b_id=5")
+
+        self.assertEqual(direct.status_code, 200)
+        self.assertEqual(indirect.status_code, 200)
+        step = direct.json()["best_path"]["steps"][0]
+        self.assertEqual(step["from_album_role_buckets"], {"producer": 1})
+        self.assertEqual(step["to_album_role_buckets"], {"engineering": 1, "other": 1})
+        self.assertIn("miscellaneous_evidence", step["contributor"]["quality_flags"])
+        self.assertIn("Album One (producer) to Album Two (engineering)", step["explanation"])
+        step = indirect.json()["best_path"]["steps"][0]
+        self.assertEqual(step["contributor"]["person_key"], "mbid:producer-1")
+        self.assertEqual(step["from_album_role_buckets"], {"engineering": 1})
+        self.assertNotIn("miscellaneous_evidence", step["contributor"]["quality_flags"])
+
     def test_album_connection_graph_returns_direct_shared_contributors(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)
@@ -631,9 +694,9 @@ class ApiCreditIntelligenceTests(unittest.TestCase):
     def test_album_connection_graph_reports_time_limited_search_without_claiming_no_path(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)
-            with patch.object(credit_intelligence_service, "MAX_ALBUM_CONNECTION_SEARCH_SECONDS", 0):
+            with patch.object(entrypoints, "MAX_ALBUM_CONNECTION_SEARCH_SECONDS", 0):
                 response = client.get(
-                    "/api/users/listener/connections/album-connection?album_a_id=2&album_b_id=6"
+                    "/api/users/listener/connections/album-connection?album_a_id=2&album_b_id=5"
                 )
 
         self.assertEqual(response.status_code, 200)
@@ -646,9 +709,9 @@ class ApiCreditIntelligenceTests(unittest.TestCase):
     def test_album_connection_graph_enforces_deterministic_state_budget(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)
-            with patch.object(credit_intelligence_service, "MAX_ALBUM_CONNECTION_SEARCH_STATES", 0):
+            with patch.object(paths, "MAX_ALBUM_CONNECTION_SEARCH_STATES", 0):
                 response = client.get(
-                    "/api/users/listener/connections/album-connection?album_a_id=2&album_b_id=6"
+                    "/api/users/listener/connections/album-connection?album_a_id=2&album_b_id=5"
                 )
 
         self.assertEqual(response.status_code, 200)
@@ -658,6 +721,83 @@ class ApiCreditIntelligenceTests(unittest.TestCase):
         self.assertEqual(payload["search_limited_reason"], "state_limit")
         self.assertEqual(payload["search_states_examined"], 0)
         self.assertEqual(payload["search_edges_examined"], 0)
+
+    def test_hub_expansion_limit_does_not_claim_no_path(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client = self._client(temp_dir)
+            with patch.object(paths, "MAX_ALBUM_CONNECTION_ALBUMS_PER_CONTRIBUTOR", 1):
+                response = client.get(
+                    "/api/users/listener/connections/album-connection?album_a_id=2&album_b_id=6"
+                )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["search_status"], "limited")
+        self.assertEqual(payload["search_limited_reason"], "expansion_limit")
+        self.assertFalse(payload["no_path"])
+        self.assertIsNone(payload["best_path"])
+
+    def test_album_without_credits_returns_both_albums_even_with_no_search_budget(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client = self._client(temp_dir)
+            with client.app.state.session_factory() as session:
+                session.execute(delete(AlbumCreditFact).where(AlbumCreditFact.album_id == 6))
+                session.commit()
+            with (
+                patch.object(entrypoints, "MAX_ALBUM_CONNECTION_SEARCH_SECONDS", 0),
+                patch.object(entrypoints, "find_indirect_paths", side_effect=AssertionError("Unnecessary traversal")),
+            ):
+                response = client.get(
+                    "/api/users/listener/connections/album-connection?album_a_id=2&album_b_id=6"
+                )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["no_path"])
+        self.assertEqual(payload["search_status"], "complete")
+        self.assertEqual({node["album_id"] for node in payload["nodes"]}, {2, 6})
+        self.assertEqual(payload["search_states_examined"], 0)
+
+    def test_indirect_search_excludes_bridges_outside_the_selected_library(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client = self._client(temp_dir)
+            with client.app.state.session_factory() as session:
+                friend_id = session.scalar(select(User.id).where(User.slug == "friend"))
+                session.add_all(UserAlbum(user_id=friend_id, album_id=album_id) for album_id in (2, 5))
+                session.commit()
+            comparison = "?album_a_id=2&album_b_id=5"
+            listener = client.get(f"/api/users/listener/connections/album-connection{comparison}")
+            friend = client.get(f"/api/users/friend/connections/album-connection{comparison}")
+
+        self.assertEqual(listener.status_code, 200)
+        self.assertEqual(friend.status_code, 200)
+        self.assertEqual(listener.json()["best_path"]["album_ids"], [2, 3, 5])
+        self.assertTrue(friend.json()["no_path"])
+        self.assertEqual({node["album_id"] for node in friend.json()["nodes"]}, {2, 5})
+
+    def test_pair_reads_keep_one_snapshot_across_concurrent_membership_and_credit_changes(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client = self._client(temp_dir)
+            session_factory = client.app.state.session_factory
+            credit_rows = ConnectionRepository.credit_rows
+
+            def remove_album_before_credit_read(repository, **filters):
+                with session_factory() as writer:
+                    writer.execute(delete(UserAlbum).where(
+                        UserAlbum.user_id == repository.profile_id, UserAlbum.album_id == 2,
+                    ))
+                    writer.execute(delete(AlbumCreditFact).where(AlbumCreditFact.album_id == 2))
+                    writer.commit()
+                return credit_rows(repository, **filters)
+
+            url = "/api/users/listener/connections/album-connection?album_a_id=1&album_b_id=2"
+            with patch.object(ConnectionRepository, "credit_rows", remove_album_before_credit_read):
+                snapshot = client.get(url)
+            updated = client.get(url)
+
+        self.assertEqual(snapshot.status_code, 200)
+        self.assertEqual(snapshot.json()["best_path"]["hop_count"], 1)
+        self.assertEqual(updated.status_code, 404)
 
     def test_album_connection_graph_is_user_scoped(self):
         with tempfile.TemporaryDirectory() as temp_dir:
