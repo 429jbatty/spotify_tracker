@@ -1,8 +1,12 @@
 """Use provider-boundary mutations to exercise authorization after slow work."""
 
+import asyncio
+from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 from uuid import UUID
 
+import httpx
 from sqlalchemy import func, select
 
 from backend.app.database.models import Account, Album, ImportedListeningEvent, ImportSession, User, UserAlbum
@@ -91,7 +95,7 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
                     with self.sessions() as session:
                         AlbumLibrary(session, session.get(User, self.outside_id)).add_listen(album_id, "2026-01-01")
 
-                def refresh(existing, **kwargs):
+                def refresh(artist, title, **kwargs):
                     self.assertEqual(self.open_request_sessions, 0)
                     with self.sessions() as session:
                         library = AlbumLibrary(session, session.get(User, self.listener_id))
@@ -101,9 +105,9 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
                             library.remove_album(album_id)
                         elif operation == "change owner":
                             self.unbind_listener()
-                    return {**existing, "label": "Old metadata result"}
+                    return {"artist": artist, "name": title, "label": "Old metadata result"}
 
-                with patch.object(metadata_refresh_logging.metadata_refresh_service, "refresh_album_record", side_effect=refresh):
+                with patch.object(metadata_refresh_logging.metadata_refresh_service.metadata_service, "get_album_metadata", side_effect=refresh):
                     response = self.client.post(
                         f"/api/users/listener/albums/{album_id}/refresh-metadata", headers=self.listener_headers,
                     )
@@ -184,6 +188,51 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
         dispatch.assert_not_called()
         with self.sessions() as session:
             self.assertEqual(session.scalar(select(func.count()).select_from(ImportSession)), 0)
+
+    def test_cancelled_zip_request_keeps_queued_artifact_and_dispatches_worker(self):
+        hashing = Event()
+        resume_hash = Event()
+        dispatched = Event()
+        file_sha256 = spotify_source._file_sha256
+
+        def pause_hash(path):
+            checksum = file_sha256(path)
+            hashing.set()
+            if not resume_hash.wait(timeout=5):
+                raise RuntimeError("Test did not release ZIP hashing")
+            return checksum
+
+        async def cancel_request():
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=self.app), base_url="http://test",
+            ) as client:
+                request = asyncio.create_task(client.post(
+                    "/api/users/listener/imports/spotify/upload", headers=self.listener_headers,
+                    files={"file": ("history.zip", b"fixture archive", "application/zip")},
+                ))
+                try:
+                    self.assertTrue(await asyncio.to_thread(hashing.wait, 5))
+                    request.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await request
+                finally:
+                    resume_hash.set()
+                self.assertTrue(await asyncio.to_thread(dispatched.wait, 5))
+
+        def capture_dispatch(*args):
+            dispatched.set()
+
+        with (
+            patch.object(spotify_source, "_file_sha256", side_effect=pause_hash),
+            patch.object(imports, "_start_import_background_worker", side_effect=capture_dispatch) as dispatch,
+        ):
+            asyncio.run(cancel_request())
+
+        with self.sessions() as session:
+            queued = session.scalars(select(ImportSession)).one()
+            self.assertEqual((queued.user_id, queued.status), (self.listener_id, "queued"))
+            self.assertEqual(Path(queued.artifact_path).read_bytes(), b"fixture archive")
+            dispatch.assert_called_once_with(queued.id, self.tracked_session)
 
     def test_accepted_import_runs_after_owner_changes(self):
         with patch.object(imports, "_start_import_background_worker") as dispatch:

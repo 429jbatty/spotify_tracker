@@ -59,7 +59,6 @@ class UserRepository:
         slug: str,
         display_name: str,
         owner_account_id: int | None = None,
-        commit: bool = True,
     ) -> User:
         normalized_slug = _normalize_slug(slug)
         if self.find_by_slug(normalized_slug):
@@ -72,10 +71,7 @@ class UserRepository:
             owner_account_id=owner_account_id,
         )
         self.session.add(user)
-        if commit:
-            self.session.commit()
-        else:
-            self.session.flush()
+        self.session.commit()
         return user
 
     def find_by_slug(self, stored_slug: str) -> User | None:

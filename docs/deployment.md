@@ -246,9 +246,9 @@ artwork before it restarts the API.
    path outside the checkout. Substitute that path in the
    [SQLite backup procedure](data-layer.md#artwork-backfill) and verify the copy
    with `PRAGMA integrity_check`.
-4. Run the normal deploy with the timer stopped. Verify the checkout revision
-   and that the API serves the local health check successfully. Remove the
-   proxy gate and run `sudo systemctl start spotify-tracker-worker.timer`.
+4. Run the normal deploy. The script starts the API, checks localhost health,
+   and starts `spotify-tracker-worker.timer` after that check passes. Verify
+   the checkout revision and service status before removing the proxy gate.
 
 Repeat the quiescence steps and take a separate backup before a code rollback
 or database restore. Restore the on-disk SQLite database while all writers are

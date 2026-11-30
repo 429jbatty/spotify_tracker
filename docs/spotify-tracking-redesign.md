@@ -95,17 +95,20 @@ uses the partial's `last_played` and removes it from returned progress.
 
 Preparation uses an unambiguous exact-key membership hint to skip repeat
 enrichment. Otherwise it calls the shared MusicBrainz metadata service once per
-source artist/title per sync. An empty match can create a fallback with Spotify
-artist/title, `entry_source=spotify_sync`, and `source=unknown`. Provider failures reach the sanitized workflow boundary.
+source artist/title per sync. MusicBrainz can select a catalog identity only
+when the lookup meets the canonical confidence threshold. A lookup miss or
+weak match can create a fallback with Spotify artist/title,
+`entry_source=spotify_sync`, and `source=unknown`. Provider failures reach
+the sanitized workflow boundary.
 The album-state read projection computes recent albums from persisted listens.
 
 The checkpoint retains Spotify album ID, source artist/title, and listen time
 when the catalog offers no safe match. These listens already reached the
 threshold and do not expire with partials. Preparation retries each saved
 completion through the same identity resolution on the next sync, even on an
-empty Spotify page. If an earlier lookup identified a MusicBrainz release
-group, its identity still guides matching after a lookup miss. Repeated
-completions for one Spotify album keep their separate listen timestamps.
+empty Spotify page. If an earlier confident lookup identified a MusicBrainz
+release group, that identity still guides matching after a miss or weak result.
+Repeated completions for one Spotify album keep their separate listen timestamps.
 
 Keep individual intents when Spotify album IDs map to one album. Use SQLite
 `ON CONFLICT DO NOTHING` on `(user_id, album_id, listened_at)`. Preserve
@@ -218,7 +221,8 @@ for the data removed by that revision and its downgrade limits.
 Use the [one-time cutover runbook](deployment.md#one-time-spotify-tracking-cutover)
 to gate all API traffic, suspend standalone writers, verify import workers have
 exited, and establish exclusive access for any final legacy sync. Back up
-SQLite after all writers stop and keep the timer paused through verification.
+SQLite after all writers stop. The deploy script starts the worker timer
+after the upgraded API passes its local health check.
 
 ## Validation and acceptance
 

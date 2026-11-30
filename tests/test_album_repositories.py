@@ -71,6 +71,26 @@ class AlbumStateRepositoryTests(unittest.TestCase):
         engine = create_schema(database_url)
         return sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
+    def test_staging_the_same_listen_twice_counts_once_and_rolls_back(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session_factory = self._session_factory(temp_dir)
+            with session_factory() as session:
+                user = UserRepository(session).ensure_default_user()
+                library = AlbumLibrary(session, user)
+                created = library.add_album({"artist": "Artist", "name": "Record"})
+                album_id = created.change.album_id
+                album = library.catalog.require_by_id(album_id)
+                listened_at = "2026-04-18T18:00:00Z"
+
+                self.assertEqual(library.stage_album_listen(album, listened_at).listens_added, (listened_at,))
+                self.assertEqual(library.stage_album_listen(album, listened_at).listens_added, ())
+                self.assertEqual(library.listen_timestamps(album_id), [listened_at])
+                session.rollback()
+
+            with session_factory() as session:
+                library = AlbumLibrary(session, UserRepository(session).ensure_default_user())
+                self.assertEqual(library.listen_timestamps(album_id), [])
+
     def test_load_album_state_includes_progress_listens_and_metadata(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)

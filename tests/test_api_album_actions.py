@@ -94,7 +94,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.refresh_album_record",
+                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
                 return_value={
                     "artist": "Artist",
                     "name": "Canonical Title",
@@ -110,7 +110,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             self.assertEqual(payload["release_year"], 2001)
             self.assertEqual(payload["listen_history"], ["2026-04-01T10:00:00.000Z"])
 
-    def test_scoped_refresh_keeps_manual_identity_updated_during_remote_lookup(self):
+    def test_scoped_refresh_merges_against_catalog_updates_during_remote_lookup(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             state = sample_album_state()
             state["completed_albums"]["Artist - Old Title"]["_manual_input_identity"] = "original"
@@ -120,15 +120,18 @@ class ApiAlbumActionTests(unittest.TestCase):
             def update_identity_during_lookup(*_args, **_kwargs):
                 with sessions() as other_session:
                     album = other_session.get(Album, album_id)
-                    album.metadata_json = {**album.metadata_json, "_manual_input_identity": "concurrent"}
+                    album.label = "Concurrent label"
+                    album.metadata_json = {
+                        **album.metadata_json, "_manual_input_identity": "concurrent", "genres": ["Jazz"],
+                    }
                     other_session.commit()
                 return {
-                    "artist": "Artist", "name": "Old Title", "release_year": 2001,
+                    "artist": "Artist", "name": "Old Title", "release_year": 2001, "label": None,
                     "source": "musicbrainz",
                 }
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.refresh_album_record",
+                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
                 side_effect=update_identity_during_lookup,
             ):
                 response = client.post(f"/api/users/jacob/albums/{album_id}/refresh-metadata")
@@ -138,13 +141,15 @@ class ApiAlbumActionTests(unittest.TestCase):
             with sessions() as session:
                 album = session.get(Album, album_id)
                 self.assertEqual(album.metadata_json["_manual_input_identity"], "concurrent")
+                self.assertEqual(album.metadata_json["genres"], ["Jazz"])
+                self.assertEqual(album.label, "Concurrent label")
 
     def test_failed_refresh_does_not_partially_update_album(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client, album_id, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.refresh_album_record",
+                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
                 side_effect=LookupError("No metadata returned."),
             ):
                 response = client.post(f"/api/albums/{album_id}/refresh-metadata")
@@ -388,7 +393,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 created = client.post("/api/albums", json=payload)
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.refresh_album_record",
+                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
                 return_value=canonical_metadata,
             ):
                 refreshed = client.post(
@@ -725,7 +730,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             ]["id"]
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.refresh_album_record",
+                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
                 return_value={
                     "artist": "The Jimi Hendrix Experience",
                     "name": "Electric Ladyland",

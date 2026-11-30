@@ -1,6 +1,7 @@
 """Staged membership and listen operations shared by library and tracking writes."""
 
 from sqlalchemy import delete, select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from backend.app.database.models import Album, AlbumListen, UserAlbum
@@ -38,13 +39,13 @@ def find_listen(session: Session, user_id: int, album_id: int, timestamp: str) -
 
 
 def stage_listen_if_new(session: Session, user_id: int, album: Album, timestamp: str) -> bool:
-    """Check persisted timestamps before staging a listen."""
-    if find_listen(session, user_id, album.id, timestamp) is not None:
-        return False
-    session.add(AlbumListen(
+    """Insert a listen in the current transaction and report whether it was new."""
+    statement = insert(AlbumListen).values(
         user_id=user_id, album_id=album.id, listened_at=timestamp, source=album.source,
-    ))
-    return True
+    ).on_conflict_do_nothing(
+        index_elements=[AlbumListen.user_id, AlbumListen.album_id, AlbumListen.listened_at]
+    )
+    return session.execute(statement).rowcount == 1
 
 
 def delete_memberships_and_listens(session: Session, user_id: int, album_ids: list[int]) -> None:

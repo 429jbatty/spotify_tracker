@@ -132,8 +132,10 @@ class GoogleAuthCallbackApiTests(unittest.TestCase):
             redirect = urlsplit(response.headers["location"])
             self.assertEqual((redirect.netloc, redirect.path), ("frontend.test", "/auth/callback"))
             fragment = parse_qs(redirect.fragment)
-            self.assertEqual(fragment["email"], ["person@example.com"])
+            self.assertEqual(set(fragment), {"session_token"})
             token = fragment["session_token"][0]
+            account_response = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+            self.assertEqual(account_response.json()["email"], "person@example.com")
             with sessions() as session:
                 account = auth_service.require_account(session, authorization=f"Bearer {token}")
                 self.assertEqual(account.google_subject, "google-subject")

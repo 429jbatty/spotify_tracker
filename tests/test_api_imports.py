@@ -563,8 +563,8 @@ class ApiImportTests(unittest.TestCase):
             )
             artifact_path = Path(temp_dir) / "uploaded.zip"
 
-            async def replace_profile_during_upload(upload):
-                await upload.close()
+            def replace_profile_during_upload(upload):
+                upload.file.close()
                 artifact_path.write_bytes(b"staged archive")
                 with job_session(database_url, initialize=False) as session:
                     user = UserRepository(session).require_user_by_slug("original-owner")

@@ -269,8 +269,7 @@ transaction ends. The observations in C4 and C5 describe the original code.
 The [tracking implementation plan](spotify-tracking-structure-proposal.md) owns
 the agreed boundaries, explicit requirements, removals, intentional behavior
 changes, and acceptance criteria for the completed tracking slice. Its decisions
-supersede the initial assessment where they conflict. The [short implementation
-prompt](spotify-tracking-implementation-prompt.md) records the handoff.
+supersede the initial assessment where they conflict.
 
 The isolated backend suite ran 421 tests on Python 3.10.6 with one opt-in live
 provider test skipped. An independent review approved the implementation after
@@ -319,24 +318,20 @@ remain later work.
 - Report actual mechanisms eliminated separately from code moved. The plan's
   simplification criteria govern completion, not the old test count or filenames.
 
-## Validation baseline
+## Validation
 
-The initial investigation passed 52 focused tests across these modules, using
-the main checkout's Python virtual environment because this worktree has none:
+Run `make test` with an isolated SQLite database and mocked providers. For
+focused coverage, run the current tracking and profile authorization tests:
 
 ```sh
-/Users/jacobbattenberg/Documents/github/spotify_tracker/.venv/bin/python -m unittest \
+./.venv/bin/python -m unittest \
   tests.test_spotify_tracking_service \
   tests.test_spotify_tracking_checkpoint \
   tests.test_spotify_tracking_transitions \
+  tests.test_spotify_tracking_completion \
   tests.test_api_profile_authorization \
-  tests.test_spotify_oauth_service \
-  tests.test_tracking -q
+  tests.test_spotify_oauth_service -q
 ```
-
-For implementation, add focused regression coverage for each changed contract
-and run the full backend suite (`make test`, with `PYTHON` overridden to an
-available environment if needed). Preserve mocked provider boundaries.
 
 The broader workflow inventory remains in
 [router-boundary-inventory.md](router-boundary-inventory.md). This plan covers

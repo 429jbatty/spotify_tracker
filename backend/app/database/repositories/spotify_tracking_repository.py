@@ -5,16 +5,17 @@ from json import JSONDecodeError
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session, load_only
 
 from backend.app.album_identity import normalized_artist_title_identity, release_group_identity
-from backend.app.database.models import Album, AlbumListen, User, UserSpotifyCredentials
+from backend.app.database.models import Album, User, UserSpotifyCredentials
 from backend.app.database.repositories import spotify_tracking_state
 from backend.app.database.repositories.album_catalog import (
     AlbumCatalog, TRACKING_IDENTITY_COLUMNS, credit_source_signature,
 )
-from backend.app.database.repositories.album_library_entries import ensure_membership, find_membership
+from backend.app.database.repositories.album_library_entries import (
+    ensure_membership, find_membership, stage_listen_if_new,
+)
 from backend.app.database.repositories.album_records import normalize_album_record
 from backend.app.database.repositories.spotify_tracking_records import (
     StagedListen, TrackingCatalogAmbiguity, TrackingGuard, TrackingIdentityConflict,
@@ -87,12 +88,7 @@ class SpotifyTrackingRepository:
             if membership_added and not catalog_added and can_fill_metadata and metadata:
                 credits_changed = self._fill_musicbrainz_metadata(catalog, album, artist, title, metadata)
 
-        statement = insert(AlbumListen).values(
-            user_id=user_id, album_id=album.id, listened_at=listened_at, source=album.source,
-        ).on_conflict_do_nothing(
-            index_elements=[AlbumListen.user_id, AlbumListen.album_id, AlbumListen.listened_at]
-        )
-        self.session.execute(statement)
+        stage_listen_if_new(self.session, user_id, album, listened_at)
         return StagedListen(album.id, membership_added, credits_changed)
 
     def _fill_musicbrainz_metadata(

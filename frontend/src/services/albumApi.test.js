@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createUser,
   fetchCurrentAccount,
-  getOwnedProfileSlugs,
   storeGoogleSessionFromFragment,
 } from "./albumApi";
 
@@ -24,26 +23,28 @@ function respondWith(payload) {
 }
 
 describe("account session storage", () => {
-  it("stores owned slugs from profile entries after Google sign-in", async () => {
+  it("gets profile ownership from the current account after Google sign-in", async () => {
     const account = { email: "owner@example.test", profiles: [{ slug: "owner", display_name: "Owner" }] };
     const fetch = respondWith(account);
     localStorage.setItem("spotify_tracker_owned_profiles", '["old-profile"]');
 
     storeGoogleSessionFromFragment("#session_token=google-token");
-    expect(getOwnedProfileSlugs()).toEqual([]);
     expect(await fetchCurrentAccount()).toEqual(account);
     expect(fetch).toHaveBeenCalledWith("/api/auth/me", expect.objectContaining({
       headers: expect.objectContaining({ Authorization: "Bearer google-token" }),
     }));
-    expect(getOwnedProfileSlugs()).toEqual(["owner"]);
+    expect(localStorage.getItem("spotify_tracker_owned_profiles")).toBeNull();
   });
 
-  it("stores the new profile slug and session from the profile creation response", async () => {
-    const user = { slug: "created", display_name: "Created", session_token: "created-token" };
-    respondWith(user);
+  it("keeps using the Google session when creating a profile", async () => {
+    const user = { slug: "created", display_name: "Created" };
+    const fetch = respondWith(user);
+    storeGoogleSessionFromFragment("#session_token=google-token");
 
     expect(await createUser({ slug: "created", display_name: "Created" })).toEqual(user);
-    expect(localStorage.getItem("spotify_tracker_auth_session")).toBe("created-token");
-    expect(getOwnedProfileSlugs()).toEqual(["created"]);
+    expect(fetch).toHaveBeenCalledWith("/api/users", expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: "Bearer google-token" }),
+    }));
+    expect(localStorage.getItem("spotify_tracker_auth_session")).toBe("google-token");
   });
 });

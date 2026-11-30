@@ -6,14 +6,14 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.engine import get_engine
 from tests.database_helpers import connect_spotify_fixture, create_schema
 from tests.google_account_fixture import create_google_account
 from backend.app.main import create_app
-from backend.app.database.models import Album, AlbumCreditFact, SpotifyOAuthState
+from backend.app.database.models import AccountSession, Album, AlbumCreditFact, SpotifyOAuthState
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services import auth_service, spotify_oauth_service
@@ -46,6 +46,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             headers={"Authorization": f"Bearer {token}"},
         )
         self.assertEqual(response.status_code, 201)
+        self.assertNotIn("session_token", response.json())
         return {"Authorization": f"Bearer {token}"}
 
     def _create_album(self, client, *, slug, headers, artist, name):
@@ -147,12 +148,18 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             "profiles": [{"slug": "owner", "display_name": "Owner"}],
         })
 
-    def test_logout_revokes_the_current_session(self):
+    def test_profile_creation_reuses_original_session_for_owner_access_and_logout(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)
             owner_headers = self._create_profile(
                 client, slug="owner", email="owner@example.com"
             )
+
+            account = client.get("/api/auth/me", headers=owner_headers)
+            self.assertEqual(account.json()["profiles"], [{"slug": "owner", "display_name": "Owner"}])
+            self.assertEqual(client.get("/api/users/owner/export", headers=owner_headers).status_code, 200)
+            with sessionmaker(bind=get_engine(os.environ["DATABASE_URL"]))() as session:
+                self.assertEqual(session.scalar(select(func.count()).select_from(AccountSession)), 1)
 
             logged_out = client.post("/api/auth/logout", headers=owner_headers)
             current_account = client.get("/api/auth/me", headers=owner_headers)
@@ -441,7 +448,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             )
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.refresh_album_record"
+                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata"
             ) as refresh:
                 refresh_response = client.post(
                     f"/api/users/alice/albums/{bob_album_id}/refresh-metadata",

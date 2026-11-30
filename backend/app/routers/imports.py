@@ -1,13 +1,11 @@
-import threading
 import logging
-
-import structlog
-from structlog.contextvars import bound_contextvars
+import threading
 import uuid
 from pathlib import Path
 
+import structlog
 from fastapi import APIRouter, File, HTTPException, UploadFile, status
-from starlette.concurrency import run_in_threadpool
+from structlog.contextvars import bound_contextvars
 
 from backend.app.config import get_settings
 from backend.app.database.engine import SessionFactory
@@ -96,20 +94,17 @@ def commit_user_import(
 
 
 @router.post("/spotify/upload", response_model=ImportCommitResponse)
-async def upload_spotify_import(
+def upload_spotify_import(
     profile: DetachedOwnedProfile,
     session_factory: AppSessions,
     file: UploadFile = File(...),
 ) -> ImportCommitResponse:
+    # A single synchronous request worker owns the file through queueing and dispatch.
     try:
-        artifact_path = await _store_spotify_zip_upload(file)
+        artifact_path = _store_spotify_zip_upload(file)
         try:
-            response = await run_in_threadpool(
-                import_service.create_spotify_import_session,
-                session_factory,
-                profile,
-                artifact_path=str(artifact_path),
-                original_filename=file.filename,
+            response = import_service.create_spotify_import_session(
+                session_factory, profile, artifact_path=str(artifact_path), original_filename=file.filename,
             )
         except BaseException:
             artifact_path.unlink(missing_ok=True)
@@ -120,6 +115,12 @@ async def upload_spotify_import(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
     _start_import_background_worker(response.import_session_id, session_factory)
+    if response.duplicate_of_import_session_id is not None:
+        structlog.get_logger(__name__).warning(
+            "spotify_import_duplicate_archive", user_id=profile.profile_id,
+            import_session_id=response.import_session_id,
+            duplicate_of_session_id=response.duplicate_of_import_session_id,
+        )
     return response
 
 
@@ -177,7 +178,7 @@ def get_spotify_import_diagnostics(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
 
-async def _store_spotify_zip_upload(file: UploadFile) -> Path:
+def _store_spotify_zip_upload(file: UploadFile) -> Path:
     settings = get_settings()
     filename = file.filename or ""
     if not filename.casefold().endswith(".zip"):
@@ -194,13 +195,13 @@ async def _store_spotify_zip_upload(file: UploadFile) -> Path:
     try:
         try:
             with artifact_path.open("wb") as output:
-                while chunk := await file.read(1024 * 1024):
+                while chunk := file.file.read(1024 * 1024):
                     bytes_written += len(chunk)
                     if bytes_written > max_bytes:
                         raise ValueError("Spotify ZIP upload is too large.")
                     output.write(chunk)
         finally:
-            await file.close()
+            file.file.close()
         if bytes_written == 0:
             raise ValueError("Spotify ZIP upload is empty.")
     except BaseException:

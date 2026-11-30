@@ -2,9 +2,9 @@
 
 **Status: implemented.** This plan records the tracking portion of group 3 in
 the [review plan](spotify-tracking-code-review.md). Baseline:
-PR 59, commit `3bf6f9a524ce722546e3776d16c1f32429ab9054`. Account for subsequent
-changes before implementation. The [implementation prompt](spotify-tracking-implementation-prompt.md)
-is the short execution handoff; this plan owns the design and acceptance criteria.
+PR 59, commit `3bf6f9a524ce722546e3776d16c1f32429ab9054`. The
+[current workflow](spotify-tracking-redesign.md) records runtime behavior and
+links to the rollout procedure.
 
 Make live tracking easier to follow and modify by exposing side effects,
 consolidating responsibilities, and deleting replaced mechanisms. Apply the
@@ -127,7 +127,7 @@ framework, parallel requests, or swallowed provider errors.
 | Unexpected failure status | Workflow conditionally commits status in a fresh locked session only while the captured guard still matches. |
 
 Retain shared transaction helpers, tracking-state persistence, and credential/
-restore invalidation. Do not add a unit-of-work layer, combine repositories
+connection-change invalidation. Do not add a unit-of-work layer, combine repositories
 solely to reduce their count, or rewrite unrelated `AlbumLibrary` command commits.
 See the existing [transaction contracts](data-layer.md#transaction-boundaries).
 
@@ -147,8 +147,8 @@ recheck ownership; scheduled runs remain trusted eligible jobs.
 | Root `tracking.py` | Move the one rule implementation to supplied-data completion functions; remove hidden I/O, clock reads, adapter envelope, and the root module. |
 | Root `spotify_manager.py` and `CredentialsManager` | Move the adapter and replace the stateless, one-use manager with a direct `create_user_spotify_client(refresh_token)` factory; delete both old paths. |
 | `_spotify_client` and credential dictionary assembly | Use the direct factory with existing `config.py` settings infrastructure and environment precedence. Do not layer a factory over old machinery or add a configuration hierarchy. Token refresh occurs after the snapshot session closes. |
-| `utils.get_local_credentials`, `load_state`, and `save_state` | Move configuration to its actual owner; migrate test-only state callers to test support using real repositories; delete root `utils.py`. Preserve meaningful restore/configuration coverage. |
-| Runtime `completion_logged` | Migrate stored state and normalize old restore input as below, then remove the field and normal-path branches. |
+| `utils.get_local_credentials`, `load_state`, and `save_state` | Move configuration to its actual owner; migrate test-only state callers to test support using real repositories; delete root `utils.py`. Preserve SQLite migration and configuration coverage. |
+| Runtime `completion_logged` | Migrate stored state, then remove the field and normal-path branches. |
 
 Migrate routers, jobs, fixtures, mock targets, operational logging references,
 and documentation together. Leave no forwarding facades or compatibility
@@ -165,23 +165,19 @@ from structural extraction, within this tracking task.
   completed partials, preserve unfinished partials and completed history,
   memberships, cursor, and account attribution, then drop the column. Leave
   historical migrations unchanged.
-- At snapshot restore, accept old input but discard completed partials and
-  ignore false/null flags on unfinished partials. Normalize before calculating
-  which persisted partials to retain or delete. Do not carry the flag through
-  normal calculations or shared persistence staging.
 - Remove the field from the ORM model, normal persistence, calculation, and
   declared API output schema. The current frontend has no references to it.
 - Completed partials disappear from emitted progress. In
   `test_empty_fetch_completes_eligible_partials_and_removes_stale_ones`, replace
   the assertion retaining `already-logged`; its removal is intentional. Verify
   no extra listen is created.
-- Test populated/fresh migrations, failure rollback, unfinished work and history
-  preservation, and old snapshot input. Document downgrade limitations; a
-  restored column does not reconstruct discarded completed partials.
+- Test populated and fresh migrations, failure rollback, and preservation of
+  unfinished work and completed history. A downgrade restores the column
+  without reconstructing discarded completed partials.
 
-Keep old-input handling at restore. Missing-generation and account-attribution
-initialization remain necessary for supported states, new profiles, and restores.
-Do not upgrade existing development or production databases during this task.
+Use the [SQLite backup and recovery procedure](deployment.md#recover-a-failed-deployment)
+for restores. Missing-generation and account-attribution initialization remain
+necessary for supported database states and new profiles.
 
 ## Excluded workflows
 
@@ -207,7 +203,7 @@ Add focused coverage for supplied-data calculation with fixed times; stale
 cutoff boundaries; ordering and unique tracks; per-run fact deduplication;
 no fact requests for surviving partials or baseline runs; empty-fetch behavior;
 unchanged snapshot inputs; provider failure without a successful checkpoint;
-and completed-state migration/restore normalization. Preserve count meanings.
+and migration of completed partial state. Preserve count meanings.
 
 Run `make test` with an available Python environment and `git diff --check`.
 Use temporary database/media directories and remove inherited `DATABASE_URL`

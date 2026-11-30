@@ -101,11 +101,6 @@ def _queue_spotify_import(
         )
     response = commit_response(import_session)
     session.commit()
-    if duplicate_session_id is not None:
-        structlog.get_logger(__name__).warning(
-            "spotify_import_duplicate_archive", user_id=user_id,
-            import_session_id=response.import_session_id, duplicate_of_session_id=duplicate_session_id,
-        )
     return response
 
 

@@ -63,22 +63,23 @@ def prepare_tracking(snapshot: TrackingSnapshot, spotify: SpotifyUserClient) -> 
         key = (artist, title)
         if hint is None and key not in metadata_by_title:
             metadata_by_title[key] = album_metadata_service.get_album_metadata(artist, title)
-        metadata = metadata_by_title.get(key)
+        metadata = metadata_by_title.get(key) if hint is None else None
+        confidence = album_metadata_service.metadata_match_confidence(metadata)
+        if confidence < album_metadata_service.CANONICAL_AUTO_APPLY_CONFIDENCE:
+            metadata = None
         release_group = release_group_identity(metadata.get("release_group_mbid")) if metadata else None
-        can_fill_metadata = bool(
-            release_group and metadata.get("artist") and metadata.get("name")
-            and album_metadata_service.metadata_match_confidence(metadata)
-            >= album_metadata_service.CANONICAL_AUTO_APPLY_CONFIDENCE
-        )
-        if release_group:
+        saved_identity = completion.musicbrainz_identity
+        can_fill_metadata = False
+        if saved_identity and release_group is None:
+            # A weak result or lookup miss cannot erase a previously identified release.
+            metadata = saved_identity
+        elif release_group:
             completion = replace(completion, musicbrainz_identity={
                 "release_group_mbid": release_group,
                 "artist": metadata.get("artist") or artist,
                 "name": metadata.get("name") or title,
             })
-        elif completion.musicbrainz_identity:
-            # A lookup miss cannot turn a previously identified album into a name-only match.
-            metadata = completion.musicbrainz_identity
+            can_fill_metadata = bool(metadata.get("artist") and metadata.get("name"))
         completions.append(CompletionIntent(completion, metadata, hint, can_fill_metadata))
 
     return PreparedTracking(len(tracks), completions, cursor, partials)

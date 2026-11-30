@@ -64,20 +64,20 @@ class DiagnosticLoggingTests(unittest.TestCase):
         album = SimpleNamespace(id=4, album_key="A - B", artist="A", name="B", release_group_mbid=None, local_image_path=None)
         profile = AuthorizedProfile(1, "profile-uuid", "listener", 5)
         repository.require_member.return_value = album
-        repository.record_for.return_value = {"artist": "A", "name": "B"}
         repository.replace_metadata.return_value = {"id": 4}
         with (
             patch.object(metadata_refresh_logging, "AlbumLibrary", return_value=repository),
             patch.object(metadata_refresh_logging, "read_profile_snapshot"),
             patch.object(metadata_refresh_logging, "begin_profile_write"),
-            patch.object(metadata_refresh_logging.metadata_refresh_service, "refresh_album_record") as refresh,
+            patch.object(metadata_refresh_logging, "catalog_record", return_value={"artist": "A", "name": "B", "label": "Existing"}),
+            patch.object(metadata_refresh_logging.metadata_refresh_service.metadata_service, "get_album_metadata") as refresh,
         ):
-            refresh.return_value = {"_refresh_warnings": ["warning"]}
+            refresh.return_value = {"label": None}
             with capture_logs() as events:
                 self.assertEqual(metadata_refresh_logging.refresh_album(profile, nullcontext, 4), {"id": 4})
             self.assertEqual([(e["event"], e["warning_count"]) for e in events], [("album_metadata_refreshed", 1)])
             repository.replace_metadata.side_effect = RuntimeError("secret URL")
-            refresh.return_value = {}
+            refresh.return_value = {"artist": "A", "name": "B"}
             with capture_logs() as events:
                 with self.assertRaises(RuntimeError):
                     metadata_refresh_logging.refresh_album(profile, nullcontext, 4)

@@ -12,6 +12,7 @@ import structlog
 from fastapi import HTTPException, status
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.authorization import AuthorizedProfile, ProfileAuthorityChanged
@@ -159,14 +160,15 @@ def require_profile_creation_eligibility(session: Session, *, account: Account) 
 
 def create_owned_profile(
     session: Session, *, account: Account, slug: str, display_name: str,
-) -> tuple[User, str]:
+) -> User:
     require_profile_creation_eligibility(session, account=account)
-    token = secrets.token_urlsafe(32)
-    user = AccountRepository(session).create_owned_profile(
-        slug=slug, display_name=display_name, account_id=account.id,
-        token_hash=_token_hash(token), created_at=_now(),
-    )
-    return user, token
+    try:
+        return UserRepository(session).create_user(
+            slug=slug, display_name=display_name, owner_account_id=account.id,
+        )
+    except IntegrityError as exc:
+        session.rollback()
+        raise ValueError("This Google account already owns a profile.") from exc
 
 
 def _require_account_without_other_profile(repository: AccountRepository, *, account: Account, user: User) -> None:

@@ -6,6 +6,7 @@ from backend.app.authorization import AuthorizedProfile
 from backend.app.database.engine import SessionFactory
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_operation_targets import AlbumTarget
+from backend.app.database.repositories.album_records import catalog_record
 from backend.app.services.auth_service import begin_profile_write, read_profile_snapshot
 
 logger = structlog.get_logger(__name__)
@@ -18,11 +19,10 @@ def refresh_album(
         library = AlbumLibrary(session, read_profile_snapshot(session, profile))
         album = library.require_member(album_id)
         target = AlbumTarget.from_album(album)
-        existing = library.record_for(album)
+        artist, title = album.artist, album.name
 
     try:
-        refreshed = metadata_refresh_service.refresh_album_record(existing, spotify_url=spotify_url)
-        warnings = refreshed.pop("_refresh_warnings", [])
+        provider_record = metadata_refresh_service.fetch_refreshed_metadata(artist, title, spotify_url=spotify_url)
         with sessions() as session:
             library = AlbumLibrary(session, begin_profile_write(session, profile))
             try:
@@ -31,7 +31,9 @@ def refresh_album(
                 raise ValueError("The album changed during metadata lookup. Please try again.") from exc
             if AlbumTarget.from_album(current) != target:
                 raise ValueError("The album changed during metadata lookup. Please try again.")
-            refreshed["local_image_path"] = current.local_image_path
+            refreshed, warnings = metadata_refresh_service.merge_refreshed_metadata(
+                catalog_record(current), provider_record,
+            )
             result = library.replace_metadata(album_id, refreshed)
     except Exception as exc:
         reason = metadata_refresh_service.classify_refresh_error(exc)

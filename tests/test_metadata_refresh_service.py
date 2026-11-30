@@ -292,7 +292,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
             ["2026-04-01T10:00:00.000Z"],
         )
 
-    def test_key_refresh_keeps_manual_identity_updated_during_remote_lookup(self):
+    def test_key_refresh_preserves_concurrent_values_when_provider_omits_fields(self):
         state = state_with_album()
         key = "Artist - Old Title"
         state["completed_albums"][key]["_manual_input_identity"] = "original"
@@ -301,10 +301,11 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         def update_identity_during_lookup(*_args, **_kwargs):
             with job_session(initialize=False) as other_session:
                 album = other_session.scalars(select(Album).where(Album.album_key == key)).one()
+                album.label = "Concurrent label"
                 album.metadata_json = {**album.metadata_json, "_manual_input_identity": "concurrent"}
                 other_session.commit()
             return {
-                "artist": "Artist", "name": "Old Title", "release_year": 2001,
+                "artist": "Artist", "name": "Old Title", "release_year": 2001, "label": None,
                 "source": "musicbrainz",
             }
 
@@ -318,6 +319,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         with job_session(initialize=False) as session:
             album = session.scalars(select(Album).where(Album.album_key == key)).one()
             self.assertEqual(album.release_year, 2001)
+            self.assertEqual(album.label, "Concurrent label")
             self.assertEqual(album.metadata_json["_manual_input_identity"], "concurrent")
 
     def test_refresh_all_albums_and_save_uses_direct_sqlite_updates(self):

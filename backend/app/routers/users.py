@@ -22,7 +22,6 @@ from backend.app.schemas import (
     UserAlbumFeedbackUpdate,
     User,
     UserCreate,
-    ProfileCreateResponse,
     UserAlbumTagsUpdate,
 )
 from backend.app.services import auth_service
@@ -44,13 +43,13 @@ def list_users(session: AppSession) -> list:
     return [_user_payload(user) for user in UserRepository(session).list_users_with_default()]
 
 
-@router.post("", response_model=ProfileCreateResponse, status_code=status.HTTP_201_CREATED)
-def create_user(session: AppSession, account: AuthenticatedAccount, request: UserCreate) -> object:
+@router.post("", response_model=User, status_code=status.HTTP_201_CREATED)
+def create_user(session: AppSession, account: AuthenticatedAccount, request: UserCreate) -> User:
     try:
-        user, token = auth_service.create_owned_profile(
+        user = auth_service.create_owned_profile(
             session, account=account, slug=request.slug, display_name=request.display_name,
         )
-        return ProfileCreateResponse(session_token=token, **_user_payload(user))
+        return User(**_user_payload(user))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 

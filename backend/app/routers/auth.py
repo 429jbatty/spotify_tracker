@@ -55,7 +55,7 @@ def google_callback(
         return _frontend_auth_error_redirect(settings.frontend_origin, reason)
     account, session_token = result
     logger.info("sign_in_succeeded", provider="google", account_id=account.id)
-    fragment = urlencode({"session_token": session_token, "email": account.email})
+    fragment = urlencode({"session_token": session_token})
     return RedirectResponse(url=f"{settings.frontend_origin.rstrip('/')}/auth/callback#{fragment}", status_code=status.HTTP_303_SEE_OTHER)
 
 

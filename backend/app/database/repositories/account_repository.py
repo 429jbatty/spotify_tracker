@@ -1,9 +1,7 @@
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.database.models import Account, AccountSession, GoogleOAuthState, ProfileOwnershipAssignment, User
-from backend.app.database.repositories.user_repository import UserRepository
 
 
 class AccountRepository:
@@ -74,20 +72,6 @@ class AccountRepository:
             .order_by(User.slug)
         )
         return [tuple(row) for row in rows]
-
-    def create_owned_profile(
-        self, *, slug: str, display_name: str, account_id: int, token_hash: str, created_at: str,
-    ) -> User:
-        try:
-            user = UserRepository(self.session).create_user(
-                slug=slug, display_name=display_name, owner_account_id=account_id, commit=False,
-            )
-            self.record_session(account_id=account_id, token_hash=token_hash, created_at=created_at)
-            self.session.commit()
-        except IntegrityError as exc:
-            self.session.rollback()
-            raise ValueError("This Google account already owns a profile.") from exc
-        return user
 
     def assign_profile_owner(
         self, *, user: User, account: Account, assigned_at: str, assigned_by: str,

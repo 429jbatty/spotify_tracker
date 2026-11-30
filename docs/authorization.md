@@ -1,7 +1,5 @@
 # Profile authorization
 
-**Status** — Implemented and independently reviewed as group 1 of the
-[Spotify tracking review plan](spotify-tracking-code-review.md#action-plan).
 The [route inventory](authorization-route-inventory.md) records the behavior
 and coverage of the 50 registered API routes.
 
@@ -63,18 +61,18 @@ service owns the rollback between those steps.
   and ownership. Creating an album or adding a listen can attach an existing
   shared catalog entry to the owner's own library.
 - Metadata refresh snapshots an album with a current membership before the
-  provider call. It checks the same album identity and membership before
-  applying metadata. Other album mutations retain their existing membership
-  and listen scoping.
+  provider call. Under the write lock it rechecks identity and membership,
+  then merges the provider fields into the current catalog record. Fields
+  omitted by the provider or returned as null retain their current values.
 - Last.fm preview reads its cursor, closes the session during the provider
   fetch, then checks authority in the read snapshot used to classify returned
   rows. The preview has no persisted effects.
 - Last.fm commit queues work under the write lock. ZIP upload authorizes
   before artifact storage and hashes the archive before taking the write
   lock. Queue creation holds that lock through the authority check and commit.
-  An authority conflict cleans up the unclaimed file. Workers start after
-  commit, and accepted jobs retain their existing profile-scoped execution
-  after an ownership change.
+  The synchronous ZIP request worker cleans up unclaimed files and dispatches
+  accepted imports after commit, including when the client disconnects during
+  queueing. Accepted jobs remain profile-scoped after an ownership change.
 - Import history, logs, diagnostics, review, and deletion scope their queries
   to the profile. Diagnostics reads stored events, metadata, and cache data.
   Review resolves the existing grouping and stages collection, feedback, and
@@ -128,10 +126,12 @@ Credential changes and successful checkpoints rotate the tracking generation.
 
 ## Account responses
 
-`GET /api/auth/me` returns the account email and `profiles`, a list of owned
-profiles with `slug` and `display_name`. After Google sign-in, the profile
-list directs the user to their profile or to profile setup. Profile creation
-opens the profile using the slug returned by `POST /api/users`.
+`GET /api/auth/me` returns the account email and `profiles`, a list containing
+at most one owned profile with `slug` and `display_name`. The frontend uses
+that response for owner controls and to route Google sign-in to the existing
+profile or profile setup. `POST /api/users` creates the profile using the
+existing bearer session and returns the profile record. That same bearer
+authorizes owner actions and is revoked by logout.
 
 ## Schema upgrade
 
@@ -169,10 +169,3 @@ See the [schema migration guide](data-layer.md#schema-migrations) and the
   exchange. Google sign-in and callback retain their separate state flow.
 - Manual and scheduled tracking callers select an explicit entry point.
   The default and all-user wrappers remain the standalone job boundaries.
-
-Review found no blocking issues. The implementation suite passed 407 tests
-with one opt-in live-provider test skipped; the independent reviewer also
-passed 47 focused tests and verified a populated baseline upgrade, UUID
-stability, dependent data, and foreign-key integrity. Alembic upgrade/check
-passed at `0002`. Existing development and production databases were not
-adopted or upgraded during this work.

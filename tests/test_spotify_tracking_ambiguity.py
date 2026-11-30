@@ -83,24 +83,54 @@ class SpotifyCatalogAmbiguityTests(SpotifyTrackingFixture):
             call(None), call(self.second), call(self.third), call(self.third),
         ])
 
-    def test_metadata_miss_does_not_drop_a_deferred_release_group(self):
+    def test_weak_provider_identity_cannot_resolve_competing_releases(self):
+        second_id = self.add_competing_catalog_albums()
+        self.spotify.fetch_recent_tracks.side_effect = [[self.play(self.first)], []]
+        self.metadata.return_value = {
+            "release_group_mbid": "second-group", "artist": "Wrong artist", "name": "Wrong title",
+            "_musicbrainz_match": {"confidence": 55},
+        }
+
+        self.assertEqual(self.run_sync()["deferred_completions"], 1)
+        self.assertEqual(self.snapshot().deferred_completions, (
+            TrackingCompletion("record", "Artist", "Record", self.first),
+        ))
+        self.assertEqual(self.state()["completed_albums"]["Artist - Record"]["listen_history"], [self.old])
+
+        self.metadata.return_value = {
+            "release_group_mbid": "second-group", "artist": "Artist", "name": "Record",
+            "_musicbrainz_match": {"confidence": 95},
+        }
+        self.assertEqual(self.run_sync()["completed_albums"], 1)
+        resolved = self.state()["completed_albums"]["Artist - Record [second-g]"]
+        self.assertEqual((resolved["id"], resolved["listen_history"]), (second_id, [self.first]))
+        self.assertEqual(self.snapshot().deferred_completions, ())
+
+    def test_metadata_miss_or_weak_result_preserves_a_deferred_release_group(self):
         with self.sessions() as session:
             other = UserRepository(session).ensure_user(slug="other")
             session.commit()
             self.add_album(session, user_id=other.id, group="first-group")
             reserved_id = self.add_album(session, title="Record [second-g]", group="unrelated-group")
 
-        self.spotify.fetch_recent_tracks.side_effect = [[self.play(self.first)], [], []]
-        self.metadata.return_value = {"release_group_mbid": "second-group"}
+        self.spotify.fetch_recent_tracks.side_effect = [[self.play(self.first)], [], [], []]
+        self.metadata.return_value = {
+            "release_group_mbid": "second-group", "artist": "Artist", "name": "Record",
+            "_musicbrainz_match": {"confidence": 95},
+        }
         self.assertEqual(self.run_sync()["deferred_completions"], 1)
         pending = self.snapshot().deferred_completions
         self.assertEqual(pending[0].musicbrainz_identity["release_group_mbid"], "second-group")
 
         with self.sessions() as session:
             self.add_album(session, group="first-group")
-        self.metadata.return_value = {}
-        self.assertEqual(self.run_sync()["deferred_completions"], 1)
-        self.assertEqual(self.snapshot().deferred_completions, pending)
+        for result in ({}, {
+            "release_group_mbid": "first-group", "artist": "Wrong artist", "name": "Wrong title",
+            "_musicbrainz_match": {"confidence": 55},
+        }):
+            self.metadata.return_value = result
+            self.assertEqual(self.run_sync()["deferred_completions"], 1)
+            self.assertEqual(self.snapshot().deferred_completions, pending)
         self.assertEqual(self.state()["completed_albums"]["Artist - Record"]["listen_history"], [self.old])
 
         with self.sessions() as session:

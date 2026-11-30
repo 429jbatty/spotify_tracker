@@ -19,10 +19,6 @@ class UserCreate(BaseModel):
     display_name: str
 
 
-class ProfileCreateResponse(User):
-    session_token: str
-
-
 class OwnedProfile(BaseModel):
     slug: str
     display_name: str
