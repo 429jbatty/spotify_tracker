@@ -4,9 +4,8 @@ SQLite owns durable state. The API creates one engine and session factory per
 application. A request opens a session for each unit of work. An import thread
 uses the application's factory to open its own session using the same database
 as the request that queued it. A standalone invocation owns and disposes its
-engine, and the Spotify batch opens a fresh session per profile. The legacy
-album routes use the same request session for the default-profile ownership
-check and the album operation.
+engine, and the Spotify batch opens a fresh session per profile. Scoped album
+routes resolve authorization from the requested profile slug.
 
 ## Checklist
 

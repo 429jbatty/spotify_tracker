@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useParams } from "react-router-dom";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { updateAlbumUserFeedback } from "../services/albumApi";
@@ -25,6 +26,7 @@ function RatingButton({ active, disabled, children, onClick }) {
 }
 
 function AlbumUserFeedbackForm({ album, onAlbumUpdated, onDataChanged }) {
+  const { userSlug } = useParams();
   const { toast } = useToast();
   const [rating, setRating] = useState(album.rating ?? null);
   const [notes, setNotes] = useState(album.notes ?? "");
@@ -42,7 +44,7 @@ function AlbumUserFeedbackForm({ album, onAlbumUpdated, onDataChanged }) {
   const saveFeedback = useCallback(async (payload, successMessage = null) => {
     setSaveState("saving");
     try {
-      const updatedAlbum = await updateAlbumUserFeedback(album.id, payload);
+      const updatedAlbum = await updateAlbumUserFeedback(userSlug, album.id, payload);
       onAlbumUpdated?.(updatedAlbum);
       await onDataChanged?.();
       setSaveState("saved");
@@ -60,7 +62,7 @@ function AlbumUserFeedbackForm({ album, onAlbumUpdated, onDataChanged }) {
         variant: "destructive",
       });
     }
-  }, [album.id, onAlbumUpdated, onDataChanged, toast]);
+  }, [album.id, onAlbumUpdated, onDataChanged, toast, userSlug]);
 
   useEffect(() => {
     if (notes === (album.notes ?? "")) return undefined;

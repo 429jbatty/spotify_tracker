@@ -34,7 +34,7 @@ dev:
 		sleep 0.5; \
 	done; \
 	if [ "$(HOME_MODE)" = "1" ]; then \
-		$(PYTHON) $(DEV_HOME_URLS) --backend-url "$(BACKEND_URL)" --frontend-port "$(FRONTEND_PORT)"; \
+		$(PYTHON) $(DEV_HOME_URLS) --frontend-port "$(FRONTEND_PORT)"; \
 	fi; \
 	$(MAKE) frontend & frontend_pid=$$!; \
 	trap 'kill $$backend_pid $$frontend_pid 2>/dev/null || true' INT TERM EXIT; \

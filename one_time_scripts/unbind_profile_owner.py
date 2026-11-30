@@ -14,7 +14,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Remove a profile's Google-account ownership binding without deleting either record."
     )
-    parser.add_argument("user_slug", help="Existing profile slug, for example jacob")
+    parser.add_argument("user_slug", help="Existing profile slug")
     args = parser.parse_args()
 
     with job_session() as session:

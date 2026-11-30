@@ -14,7 +14,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Pre-authorize a Google email to own an existing profile."
     )
-    parser.add_argument("user_slug", help="Existing profile slug, for example jacob")
+    parser.add_argument("user_slug", help="Existing profile slug")
     parser.add_argument("account_email", help="Google email allowed to claim the profile")
     args = parser.parse_args()
 

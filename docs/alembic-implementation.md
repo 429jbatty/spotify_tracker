@@ -54,7 +54,7 @@ authoritative definitions; compare production before adopting the baseline.
 6. **Test and document.** Test fresh creation, rejection and explicit adoption
    of an existing unversioned database, repeated startup, and a real later
    revision applied to populated data. Compare schema and partial indexes,
-   verify the default seed and foreign-key integrity, and cover simultaneous
+   verify empty startup and foreign-key integrity, and cover simultaneous
    initializers. Run `make test`; update data-layer and deployment guides with
    commands and recovery steps.
 

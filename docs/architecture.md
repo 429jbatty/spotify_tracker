@@ -8,21 +8,19 @@ and manual album actions.
 ## Runtime Flow
 
 ```text
-Spotify recent plays
-  -> backend/app/jobs/track_all_users.py or track_user.py
-  -> backend/app/services/spotify_tracking_service.py
-  -> tracking.py
-  -> album_metadata_service.py
-  -> AlbumStateRepository / AlbumLibrary / AlbumCatalog
-  -> SQLite
-  -> backend/app/main.py FastAPI app
-  -> frontend/src/services/albumApi.js
-  -> React components
+Spotify sync route or standalone tracking job
+  -> services/spotify_tracking/entrypoints.py
+  -> workflow.py
+     -> SQLite snapshot
+     -> preparation.py -> user Spotify client, completion rules, shared metadata service
+     -> SQLite checkpoint
+
+React components -> albumApi.js -> FastAPI -> SQLite
 ```
 
-The scheduled tracking job runs outside the FastAPI request path. FastAPI reads
-and mutates already-persisted state, while the worker periodically updates that
-state from Spotify.
+The scheduled job and the manual sync route call one tracking workflow. The
+workflow closes its SQLite read transaction before contacting Spotify and
+MusicBrainz, then commits the results in a fresh locked transaction.
 
 ## Source Layout
 
@@ -31,12 +29,13 @@ state from Spotify.
   actions, users, imports, authentication, credit intelligence, and Spotify OAuth/sync.
 - `backend/app/services/`: backend services for user admin, Spotify tracking,
   Spotify OAuth, imports, credit intelligence, and artwork caching.
+- `backend/app/clients/spotify_user.py`: user-token Spotify requests.
 - `backend/app/database/`: engine and schema initialization.
 - `backend/app/database/repositories/`: SQLite-backed persistence.
 - `backend/app/database/models/`: SQLAlchemy table definitions.
 - `backend/app/schemas.py`: Pydantic request and response contracts.
 - `backend/app/jobs/`: command-line worker entrypoints.
-- Root modules such as `tracking.py`, `album_metadata_service.py`,
+- Root modules such as `album_metadata_service.py`,
   `metadata_refresh_service.py`, and `musicbrainz_client.py`: active root-level
   service modules used by jobs, services, and one-time scripts.
 - `frontend/src/`: React app, API client, hooks, components, and UI primitives.

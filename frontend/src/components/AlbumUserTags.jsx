@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
@@ -26,6 +27,7 @@ function TagButton({ active, disabled, children, onClick }) {
 }
 
 function AlbumUserTags({ album, onAlbumUpdated, onDataChanged, onFilterSelect }) {
+  const { userSlug } = useParams();
   const { toast } = useToast();
   const [selectedTags, setSelectedTags] = useState(album.your_tags || []);
   const [savingTagId, setSavingTagId] = useState(null);
@@ -42,7 +44,7 @@ function AlbumUserTags({ album, onAlbumUpdated, onDataChanged, onFilterSelect })
 
     setSavingTagId(tagId);
     try {
-      const updatedAlbum = await updateAlbumUserTags(album.id, nextTags);
+      const updatedAlbum = await updateAlbumUserTags(userSlug, album.id, nextTags);
       setSelectedTags(updatedAlbum.your_tags || []);
       onAlbumUpdated?.(updatedAlbum);
       await onDataChanged?.();

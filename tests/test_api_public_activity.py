@@ -7,11 +7,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
 from backend.app.main import create_app
 from backend.app.database.models import User
-from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
+
+
 class PublicActivityApiTests(unittest.TestCase):
     def _client(self, temp_dir):
         database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
@@ -30,7 +31,8 @@ class PublicActivityApiTests(unittest.TestCase):
             inactive = User(slug="inactive", display_name="Inactive", is_active=False)
             session.add(inactive)
             session.commit()
-            AlbumStateRepository(session, UserRepository(session).ensure_user(slug="jacob", display_name="Jacob")).replace(
+            seed_album_state(
+                session, ensure_test_profile(session, slug="sample-profile", display_name="Sample Profile"),
                 {
                     "last_checked": None,
                     "albums_in_progress": {},
@@ -63,7 +65,8 @@ class PublicActivityApiTests(unittest.TestCase):
                     ],
                 }
             )
-            AlbumStateRepository(session, UserRepository(session).require_user_by_slug("friend")).replace(
+            seed_album_state(
+                session, UserRepository(session).require_user_by_slug("friend"),
                 {
                     "last_checked": None,
                     "albums_in_progress": {},
@@ -90,7 +93,8 @@ class PublicActivityApiTests(unittest.TestCase):
                     ],
                 }
             )
-            AlbumStateRepository(session, UserRepository(session).require_user_by_slug("smoke-test")).replace(
+            seed_album_state(
+                session, UserRepository(session).require_user_by_slug("smoke-test"),
                 {
                     "last_checked": None,
                     "albums_in_progress": {},
@@ -107,7 +111,8 @@ class PublicActivityApiTests(unittest.TestCase):
                     "most_recently_listened": ["Demo Artist - Demo Album"],
                 }
             )
-            AlbumStateRepository(session, UserRepository(session).require_user_by_slug("inactive")).replace(
+            seed_album_state(
+                session, UserRepository(session).require_user_by_slug("inactive"),
                 {
                     "last_checked": None,
                     "albums_in_progress": {},
@@ -169,7 +174,7 @@ class PublicActivityApiTests(unittest.TestCase):
                     "Newer Album",
                 ),
                 (
-                    "Jacob",
+                    "Sample Profile",
                     "2026-04-18T15:45:00.000Z",
                     "Artist One",
                     "Replay Album",
@@ -208,7 +213,7 @@ class PublicActivityApiTests(unittest.TestCase):
 
         self.assertEqual(
             [user["slug"] for user in payload["featured_users"]],
-            ["friend", "jacob", "smoke-test"],
+            ["friend", "sample-profile", "smoke-test"],
         )
         friend = payload["featured_users"][0]
         self.assertEqual(friend["display_name"], "Friend")
@@ -229,21 +234,21 @@ class PublicActivityApiTests(unittest.TestCase):
         self.assertEqual(friend["last_updated"], "2026-04-19T15:45:00.000Z")
         self.assertEqual(friend["recent_album_covers"], ["/media/artwork/newer.jpg"])
 
-        jacob = payload["featured_users"][1]
-        self.assertEqual(jacob["public_display_name"], "Jacob")
-        self.assertEqual(jacob["total_albums"], 2)
-        self.assertEqual(jacob["total_listens"], 3)
-        self.assertEqual(jacob["replay_rate_30d"], 0.5)
-        self.assertNotIn("profile_badge", jacob)
-        self.assertEqual(jacob["top_artist"], "Artist One")
-        self.assertEqual(jacob["top_artist_listen_count"], 3)
+        sample_profile = payload["featured_users"][1]
+        self.assertEqual(sample_profile["public_display_name"], "Sample Profile")
+        self.assertEqual(sample_profile["total_albums"], 2)
+        self.assertEqual(sample_profile["total_listens"], 3)
+        self.assertEqual(sample_profile["replay_rate_30d"], 0.5)
+        self.assertNotIn("profile_badge", sample_profile)
+        self.assertEqual(sample_profile["top_artist"], "Artist One")
+        self.assertEqual(sample_profile["top_artist_listen_count"], 3)
         self.assertEqual(
-            jacob["top_album"],
+            sample_profile["top_album"],
             {"title": "Replay Album", "artist": "Artist One", "listen_count": 2},
         )
-        self.assertEqual(jacob["most_listened_era"], {"label": "2010s", "listen_count": 2})
+        self.assertEqual(sample_profile["most_listened_era"], {"label": "2010s", "listen_count": 2})
         self.assertEqual(
-            jacob["most_replayed_recently"],
+            sample_profile["most_replayed_recently"],
             {
                 "title": "Replay Album",
                 "artist": "Artist One",
@@ -268,11 +273,11 @@ class PublicActivityApiTests(unittest.TestCase):
             ],
             [
                 ("Friend", "Newer Album", "2026-04-19T15:45:00.000Z"),
-                ("Jacob", "Replay Album", "2026-04-18T15:45:00.000Z"),
-                ("Jacob", "Older Album", "2026-04-18T15:45:00.000Z"),
+                ("Sample Profile", "Replay Album", "2026-04-18T15:45:00.000Z"),
+                ("Sample Profile", "Older Album", "2026-04-18T15:45:00.000Z"),
                 ("Friend", "Missing Art", "2026-04-17T15:45:00.000Z"),
                 ("smoke test", "Demo Album", "2026-04-16T15:45:00.000Z"),
-                ("Jacob", "Replay Album", "2026-04-01T15:45:00.000"),
+                ("Sample Profile", "Replay Album", "2026-04-01T15:45:00.000"),
             ],
         )
         self.assertTrue(all(item["type"] == "listen" for item in activity))
@@ -323,7 +328,8 @@ class PublicActivityApiTests(unittest.TestCase):
                         },
                     }
                 )
-                AlbumStateRepository(session, UserRepository(session).require_user_by_slug("listener")).replace(
+                seed_album_state(
+                    session, UserRepository(session).require_user_by_slug("listener"),
                     {
                         "last_checked": None,
                         "albums_in_progress": {},

@@ -5,7 +5,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
 from backend.app.database.models import (
     Album,
     AlbumCreditFact,
@@ -19,7 +19,6 @@ from backend.app.database.models import (
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
-from backend.app.services.admin_user_service import delete_user_by_slug
 
 
 def sample_album_state():
@@ -44,7 +43,7 @@ def sample_album_state():
     }
 
 
-class AdminUserServiceTests(unittest.TestCase):
+class ProfileDeletionTests(unittest.TestCase):
     def _session_factory(self, temp_dir):
         database_path = Path(temp_dir) / "tracker.sqlite"
         database_url = f"sqlite:///{database_path}"
@@ -55,8 +54,7 @@ class AdminUserServiceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
             with session_factory() as session:
-                default_repo = AlbumStateRepository(session, UserRepository(session).ensure_user(slug="jacob", display_name="Jacob"))
-                default_repo.replace(sample_album_state())
+                seed_album_state(session, ensure_test_profile(session, slug="sample-profile"), sample_album_state())
 
                 friend = UserRepository(session).create_user(
                     slug="friend",
@@ -120,7 +118,7 @@ class AdminUserServiceTests(unittest.TestCase):
                 shared_album_id = session.scalars(
                     select(Album.id).where(Album.album_key == "Artist - Shared Album")
                 ).one()
-                result = delete_user_by_slug(session, user_slug="friend")
+                result = UserRepository(session).delete_profile("friend")
 
                 remaining_users = list(session.scalars(select(User.slug)))
                 remaining_albums = list(session.scalars(select(Album.album_key)))
@@ -139,28 +137,18 @@ class AdminUserServiceTests(unittest.TestCase):
         self.assertEqual(result.deleted_user_app_state, 1)
         self.assertEqual(result.deleted_users, 1)
         self.assertEqual(result.orphaned_albums_removed, 1)
-        self.assertEqual(remaining_users, ["jacob"])
+        self.assertEqual(remaining_users, ["sample-profile"])
         self.assertIn("Artist - Shared Album", remaining_albums)
         self.assertNotIn("Friend Artist - Friend Only Album", remaining_albums)
         self.assertEqual(len(shared_album_memberships), 1)
         self.assertEqual(remaining_credit_facts, [])
 
-    def test_delete_jacob_like_any_other_profile(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            session_factory = self._session_factory(temp_dir)
-            with session_factory() as session:
-                UserRepository(session).ensure_user(slug="jacob", display_name="Jacob")
-
-                result = delete_user_by_slug(session, user_slug="jacob")
-                self.assertTrue(result.found)
-                self.assertEqual(UserRepository(session).list_users(), [])
-
     def test_delete_user_returns_not_found_when_missing(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
             with session_factory() as session:
-                UserRepository(session).ensure_user(slug="jacob", display_name="Jacob")
-                result = delete_user_by_slug(session, user_slug="missing-user")
+                ensure_test_profile(session, slug="sample-profile")
+                result = UserRepository(session).delete_profile("missing-user")
 
         self.assertFalse(result.found)
 

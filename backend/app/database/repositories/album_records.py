@@ -17,22 +17,13 @@ def album_display_key(artist: str, title: str) -> str:
     return f"{artist} - {title}"
 
 
-def normalize_album_record(
-    record: Any, key: str | None = None,
-) -> tuple[str, dict[str, Any]]:
+def normalize_album_record(record: Any) -> tuple[str, dict[str, Any]]:
     if not isinstance(record, dict):
         record = {}
-    if key is None:
-        key = album_display_key(record.get("artist", ""), record.get("name", ""))
-
-    if " - " in key:
-        artist, title = key.split(" - ", 1)
-        artist, title = artist or "Unknown Artist", title or "Unknown Album"
-    else:
-        artist, title = "Unknown Artist", key
-
-    artist = record.get("artist") or artist
-    title = record.get("name") or title
+    key = album_display_key(record.get("artist", ""), record.get("name", ""))
+    artist, title = key.split(" - ", 1)
+    artist = record.get("artist") or artist or "Unknown Artist"
+    title = record.get("name") or title or "Unknown Album"
     return album_display_key(artist, title), {
         **record,
         "artist": artist,
@@ -41,19 +32,6 @@ def normalize_album_record(
         "source": record.get("source") or "unknown",
         "entry_source": record.get("entry_source") or record.get("source") or "unknown",
     }
-
-
-def normalize_completed_albums(completed_albums: dict[str, Any]) -> dict[str, Any]:
-    normalized = {}
-    for key, record in completed_albums.items():
-        display_key, record = normalize_album_record(record, key)
-        existing = normalized.get(display_key)
-        if existing is not None:
-            record["listen_history"] = list(dict.fromkeys([
-                *existing["listen_history"], *record["listen_history"],
-            ]))
-        normalized[display_key] = record
-    return normalized
 
 
 def normalize_entry_source(value: str | None) -> str:

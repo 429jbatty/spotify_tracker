@@ -17,7 +17,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.engine import get_engine
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
+from tests.google_account_fixture import create_google_account
 from backend.app.database.models import (
     Album,
     AlbumCreditFact,
@@ -30,7 +31,6 @@ from backend.app.database.models import (
     User,
 )
 from backend.app.database.repositories.album_library import AlbumLibrary
-from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.job_database import job_session
 from backend.app.services import auth_service, import_service, spotify_catalog_service
@@ -114,14 +114,10 @@ class ApiImportTests(unittest.TestCase):
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
         with session_factory() as session:
-            repository = AlbumLibrary(session, UserRepository(session).ensure_user(slug="jacob", display_name="Jacob"))
-            AlbumStateRepository(session, repository.user).replace(state or sample_album_state())
-            account = auth_service.create_account(
-                session,
-                email="owner@example.com",
-                password="correct-horse-battery-staple",
-            )
-            repository.user.owner_account_id = account.id
+            user = ensure_test_profile(session, slug="sample-profile")
+            seed_album_state(session, user, state or sample_album_state())
+            account = create_google_account(session, email="owner@example.com")
+            user.owner_account_id = account.id
             token = auth_service.create_session(session, account=account)
             session.commit()
 
@@ -144,11 +140,7 @@ class ApiImportTests(unittest.TestCase):
         engine = get_engine(database_url)
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
         with session_factory() as session:
-            account = auth_service.create_account(
-                session,
-                email=f"{slug}@example.com",
-                password="correct-horse-battery-staple",
-            )
+            account = create_google_account(session, email=f"{slug}@example.com")
             session.add(
                 User(
                     slug=slug,
@@ -167,8 +159,9 @@ class ApiImportTests(unittest.TestCase):
             session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
             with session_factory() as session:
-                repository = AlbumLibrary(session, UserRepository(session).ensure_user(slug="jacob", display_name="Jacob"))
-                AlbumStateRepository(session, repository.user).replace(
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
+                seed_album_state(
+                    session, repository.user,
                     {
                         "last_checked": None,
                         "albums_in_progress": {},
@@ -497,7 +490,7 @@ class ApiImportTests(unittest.TestCase):
             client, _ = self._client(temp_dir)
 
             response = client.post(
-                "/api/users/jacob/imports/preview",
+                "/api/users/sample-profile/imports/preview",
                 json={"source": "csv"},
             )
 
@@ -510,7 +503,7 @@ class ApiImportTests(unittest.TestCase):
 
             with patch.dict("os.environ", {"LASTFM_API_KEY": ""}):
                 response = client.post(
-                    "/api/users/jacob/imports/preview",
+                    "/api/users/sample-profile/imports/preview",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
 
@@ -527,10 +520,10 @@ class ApiImportTests(unittest.TestCase):
 
             with patch("backend.app.routers.imports._start_import_background_worker") as start_worker:
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
-            history_response = client.get("/api/users/jacob/imports")
+            history_response = client.get("/api/users/sample-profile/imports")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "queued")
@@ -549,10 +542,10 @@ class ApiImportTests(unittest.TestCase):
 
             with patch("backend.app.routers.imports._start_import_background_worker") as start_worker:
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
-            history_response = client.get("/api/users/jacob/imports")
+            history_response = client.get("/api/users/sample-profile/imports")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["source"], "spotify_import")
@@ -570,15 +563,17 @@ class ApiImportTests(unittest.TestCase):
             )
             artifact_path = Path(temp_dir) / "uploaded.zip"
 
-            async def replace_profile_during_upload(upload):
-                await upload.close()
+            def replace_profile_during_upload(upload):
+                upload.file.close()
                 artifact_path.write_bytes(b"staged archive")
                 with job_session(database_url, initialize=False) as session:
                     user = UserRepository(session).require_user_by_slug("original-owner")
-                    reused_id = user.id
+                    reused_id, owner_id = user.id, user.owner_account_id
                     session.delete(user)
                     session.flush()
-                    session.add(User(id=reused_id, slug="replacement", display_name="Replacement"))
+                    session.add(User(
+                        id=reused_id, slug="original-owner", display_name="Replacement", owner_account_id=owner_id,
+                    ))
                     session.commit()
                 return artifact_path
 
@@ -592,8 +587,8 @@ class ApiImportTests(unittest.TestCase):
                     files={"file": ("history.zip", b"archive", "application/zip")},
                 )
 
-            self.assertEqual(response.status_code, 404)
-            self.assertIn("User not found: original-owner", response.json()["detail"])
+            self.assertEqual(response.status_code, 409)
+            self.assertIn("profile or its owner changed", response.json()["detail"])
             self.assertFalse(artifact_path.exists())
             start_worker.assert_not_called()
             with job_session(database_url, initialize=False) as session:
@@ -604,7 +599,7 @@ class ApiImportTests(unittest.TestCase):
             client, _ = self._client(temp_dir)
 
             response = client.post(
-                "/api/users/jacob/imports/spotify/upload",
+                "/api/users/sample-profile/imports/spotify/upload",
                 files={"file": ("history.txt", io.BytesIO(b"not a zip"), "text/plain")},
             )
 
@@ -616,7 +611,7 @@ class ApiImportTests(unittest.TestCase):
             client, _ = self._client(temp_dir)
             with patch.dict("os.environ", {"SPOTIFY_IMPORT_MAX_ZIP_BYTES": "10"}):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={
                         "file": (
                             "spotify.zip",
@@ -656,12 +651,12 @@ class ApiImportTests(unittest.TestCase):
 
             with patch("backend.app.routers.imports._start_import_background_worker"):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", buffer, "application/zip")},
                 )
                 with self.assertRaises(ValueError):
                     self._run_import_session(database_url, response.json()["import_session_id"])
-            history_response = client.get("/api/users/jacob/imports")
+            history_response = client.get("/api/users/sample-profile/imports")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(history_response.json()[0]["status"], "failed")
@@ -677,12 +672,12 @@ class ApiImportTests(unittest.TestCase):
                 {"SPOTIFY_IMPORT_MAX_UNCOMPRESSED_BYTES": "100"},
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 with self.assertRaises(ValueError):
                     self._run_import_session(database_url, response.json()["import_session_id"])
-            history_response = client.get("/api/users/jacob/imports")
+            history_response = client.get("/api/users/sample-profile/imports")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(history_response.json()[0]["status"], "failed")
@@ -697,12 +692,12 @@ class ApiImportTests(unittest.TestCase):
 
             with patch("backend.app.routers.imports._start_import_background_worker"):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", buffer, "application/zip")},
                 )
                 with self.assertRaises(ValueError):
                     self._run_import_session(database_url, response.json()["import_session_id"])
-            history_response = client.get("/api/users/jacob/imports")
+            history_response = client.get("/api/users/sample-profile/imports")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(history_response.json()[0]["status"], "failed")
@@ -719,12 +714,12 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-            history_response = client.get("/api/users/jacob/imports")
-            state_response = client.get("/api/album-state?user_slug=jacob")
+            history_response = client.get("/api/users/sample-profile/imports")
+            state_response = client.get("/api/users/sample-profile/album-state")
             spotify_event_count = self._spotify_event_count(database_url)
             imported_event_count = self._imported_event_count(database_url)
 
@@ -757,12 +752,12 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("traceable.zip", zip_file, "application/zip")},
                 )
                 import_session_id = response.json()["import_session_id"]
                 self._run_import_session(database_url, import_session_id)
-            history_response = client.get("/api/users/jacob/imports")
+            history_response = client.get("/api/users/sample-profile/imports")
             session_record = self._import_session_record(database_url, import_session_id)
             spotify_events = self._spotify_events_for_import(database_url, import_session_id)
 
@@ -832,7 +827,7 @@ class ApiImportTests(unittest.TestCase):
                 return_value=None,
             ) as metadata_lookup:
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={
                         "file": (
                             "spotify-2015-third-eye-blind-session.zip",
@@ -845,8 +840,8 @@ class ApiImportTests(unittest.TestCase):
                 started_at = time.perf_counter()
                 self._run_import_session(database_url, import_session_id)
                 elapsed_seconds = time.perf_counter() - started_at
-            history_response = client.get("/api/users/jacob/imports")
-            state_response = client.get("/api/album-state?user_slug=jacob")
+            history_response = client.get("/api/users/sample-profile/imports")
+            state_response = client.get("/api/users/sample-profile/album-state")
             spotify_events = self._spotify_events_for_import(database_url, import_session_id)
 
         history_item = history_response.json()[0]
@@ -908,12 +903,12 @@ class ApiImportTests(unittest.TestCase):
                 return_value=None,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("large.zip", zip_file, "application/zip")},
                 )
                 import_session_id = response.json()["import_session_id"]
                 self._run_import_session(database_url, import_session_id)
-            history_response = client.get("/api/users/jacob/imports")
+            history_response = client.get("/api/users/sample-profile/imports")
             spotify_event_count = self._spotify_event_count(database_url)
 
         self.assertEqual(response.status_code, 200)
@@ -935,19 +930,19 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 first_response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("first.zip", first_zip, "application/zip")},
                 )
                 first_id = first_response.json()["import_session_id"]
                 self._run_import_session(database_url, first_id)
                 second_response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("second.zip", second_zip, "application/zip")},
                 )
             second_id = second_response.json()["import_session_id"]
             second_record = self._import_session_record(database_url, second_id)
             logs_response = client.get(
-                f"/api/users/jacob/imports/{second_id}/logs?order=asc"
+                f"/api/users/sample-profile/imports/{second_id}/logs?order=asc"
             )
 
         self.assertEqual(first_response.status_code, 200)
@@ -974,12 +969,12 @@ class ApiImportTests(unittest.TestCase):
                 return_value=None,
             ):
                 first_response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("my_spotify_data.zip", first_zip, "application/zip")},
                 )
                 self._run_import_session(database_url, first_response.json()["import_session_id"])
                 second_response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("my_spotify_data (1).zip", second_zip, "application/zip")},
                 )
 
@@ -1005,11 +1000,11 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-            history_response = client.get("/api/users/jacob/imports")
+            history_response = client.get("/api/users/sample-profile/imports")
             spotify_event_count = self._spotify_event_count(database_url)
 
         self.assertEqual(response.status_code, 200)
@@ -1025,12 +1020,12 @@ class ApiImportTests(unittest.TestCase):
 
             with patch("backend.app.routers.imports._start_import_background_worker"):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-            history_response = client.get("/api/users/jacob/imports")
-            state_response = client.get("/api/album-state?user_slug=jacob")
+            history_response = client.get("/api/users/sample-profile/imports")
+            state_response = client.get("/api/users/sample-profile/album-state")
             imported_event_count = self._imported_event_count(database_url)
 
         self.assertEqual(response.status_code, 200)
@@ -1071,7 +1066,7 @@ class ApiImportTests(unittest.TestCase):
                 return_value=None,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
@@ -1098,11 +1093,11 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-            state_response = client.get("/api/album-state?user_slug=jacob")
+            state_response = client.get("/api/users/sample-profile/album-state")
 
         listen_history = state_response.json()["completed_albums"][
             "Existing Artist - Existing Album"
@@ -1132,12 +1127,12 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-            history_response = client.get("/api/users/jacob/imports")
-            state_response = client.get("/api/album-state?user_slug=jacob")
+            history_response = client.get("/api/users/sample-profile/imports")
+            state_response = client.get("/api/users/sample-profile/album-state")
             spotify_event_count = self._spotify_event_count(database_url)
             processed_count = self._imported_event_count(database_url, "processed_album_listen")
             duplicate_count = self._imported_event_count(database_url, "duplicate_listen")
@@ -1226,11 +1221,11 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ) as metadata_lookup:
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
+                history_response = client.get("/api/users/sample-profile/imports")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(metadata_lookup.call_count, 1)
@@ -1263,11 +1258,11 @@ class ApiImportTests(unittest.TestCase):
                 return_value=None,
             ) as metadata_lookup:
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
+                history_response = client.get("/api/users/sample-profile/imports")
                 review_count = self._imported_event_count(database_url, "candidate_review")
 
         self.assertEqual(response.status_code, 200)
@@ -1301,13 +1296,13 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Spotify catalog singles should not call MusicBrainz."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 import_session_id = response.json()["import_session_id"]
                 self._run_import_session(database_url, import_session_id)
-                history_response = client.get("/api/users/jacob/imports")
-                state_response = client.get("/api/users/jacob/album-state")
+                history_response = client.get("/api/users/sample-profile/imports")
+                state_response = client.get("/api/users/sample-profile/album-state")
                 spotify_events = self._spotify_events_for_import(database_url, import_session_id)
                 imported_event_count = self._imported_event_count(database_url)
 
@@ -1348,11 +1343,11 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Spotify catalog compilations should not call MusicBrainz."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
+                history_response = client.get("/api/users/sample-profile/imports")
                 imported_event_count = self._imported_event_count(database_url)
 
         summary = history_response.json()[0]["summary"]
@@ -1413,11 +1408,11 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
+                history_response = client.get("/api/users/sample-profile/imports")
             imported_events = self._imported_events_for_album(
                 database_url,
                 "Green Day",
@@ -1491,11 +1486,11 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ) as metadata_lookup:
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
+                history_response = client.get("/api/users/sample-profile/imports")
             listen_count = self._album_listen_count(database_url, "Green Day", "Dookie")
 
         summary = history_response.json()[0]["summary"]
@@ -1559,11 +1554,11 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
+                history_response = client.get("/api/users/sample-profile/imports")
             listen_count = self._album_listen_count(database_url, "Green Day", "Dookie")
 
         summary = history_response.json()[0]["summary"]
@@ -1631,11 +1626,11 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ) as metadata_lookup:
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
+                history_response = client.get("/api/users/sample-profile/imports")
             listen_count = self._album_listen_count(database_url, "Green Day", "Dookie")
 
         summary = history_response.json()[0]["summary"]
@@ -1667,11 +1662,11 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
+                history_response = client.get("/api/users/sample-profile/imports")
             listen_count = self._album_listen_count(
                 database_url,
                 "Threshold Artist",
@@ -1731,11 +1726,11 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
+                history_response = client.get("/api/users/sample-profile/imports")
             processed_count = self._imported_event_count(database_url, "processed_album_listen")
             duplicate_count = self._imported_event_count(database_url, "duplicate_listen")
 
@@ -1783,11 +1778,11 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
+                history_response = client.get("/api/users/sample-profile/imports")
 
         summary = history_response.json()[0]["summary"]
         self.assertEqual(response.status_code, 200)
@@ -1838,11 +1833,11 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Spotify partials should not fetch metadata."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
+                history_response = client.get("/api/users/sample-profile/imports")
             imported_event_count = self._imported_event_count(database_url)
             metadata_cache_count = self._metadata_cache_count(database_url)
 
@@ -1859,7 +1854,7 @@ class ApiImportTests(unittest.TestCase):
             engine = get_engine(database_url)
             session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
             with session_factory() as session:
-                repository = AlbumLibrary(session, UserRepository(session).ensure_user(slug="jacob", display_name="Jacob"))
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 import_session = ImportSession(
                     user_id=repository.user.id,
                     source=SPOTIFY_IMPORT_SOURCE,
@@ -1965,13 +1960,13 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("dookie.zip", zip_file, "application/zip")},
                 )
                 import_session_id = response.json()["import_session_id"]
                 self._run_import_session(database_url, import_session_id)
             diagnostics_response = client.get(
-                f"/api/users/jacob/imports/{import_session_id}/diagnostics",
+                f"/api/users/sample-profile/imports/{import_session_id}/diagnostics",
                 params={"artist": "Green Day", "album": "Dookie"},
             )
 
@@ -2015,14 +2010,14 @@ class ApiImportTests(unittest.TestCase):
                 return_value=None,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 import_session_id = response.json()["import_session_id"]
                 self._run_import_session(database_url, import_session_id)
-            history_response = client.get("/api/users/jacob/imports")
+            history_response = client.get("/api/users/sample-profile/imports")
             logs_response = client.get(
-                f"/api/users/jacob/imports/{import_session_id}/logs?order=asc"
+                f"/api/users/sample-profile/imports/{import_session_id}/logs?order=asc"
             )
             log_count = self._import_log_count(database_url, import_session_id)
 
@@ -2111,7 +2106,7 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=metadata_lookup,
             ) as metadata_lookup_mock:
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
@@ -2137,7 +2132,7 @@ class ApiImportTests(unittest.TestCase):
             engine = get_engine(database_url)
             session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
             with session_factory() as session:
-                repository = AlbumLibrary(session, UserRepository(session).ensure_user(slug="jacob", display_name="Jacob"))
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 import_session = ImportSession(
                     user_id=repository.user.id,
                     source="spotify_import",
@@ -2192,7 +2187,7 @@ class ApiImportTests(unittest.TestCase):
             engine = get_engine(database_url)
             session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
             with session_factory() as session:
-                repository = AlbumLibrary(session, UserRepository(session).ensure_user(slug="jacob", display_name="Jacob"))
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 import_session = ImportSession(
                     user_id=repository.user.id,
                     source=SPOTIFY_IMPORT_SOURCE,
@@ -2278,7 +2273,7 @@ class ApiImportTests(unittest.TestCase):
             engine = get_engine(database_url)
             session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
             with session_factory() as session:
-                repository = AlbumLibrary(session, UserRepository(session).ensure_user(slug="jacob", display_name="Jacob"))
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 metadata = {
                     "artist": "Repair Artist",
                     "name": "Repair Album",
@@ -2388,7 +2383,7 @@ class ApiImportTests(unittest.TestCase):
             engine = get_engine(database_url)
             session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
             with session_factory() as session:
-                repository = AlbumLibrary(session, UserRepository(session).ensure_user(slug="jacob", display_name="Jacob"))
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 lastfm_session = ImportSession(
                     user_id=repository.user.id,
                     source="lastfm",
@@ -2430,7 +2425,7 @@ class ApiImportTests(unittest.TestCase):
             engine = get_engine(database_url)
             session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
             with session_factory() as session:
-                repository = AlbumLibrary(session, UserRepository(session).ensure_user(slug="jacob", display_name="Jacob"))
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 import_session = ImportSession(
                     user_id=repository.user.id,
                     source="spotify_import",
@@ -2464,13 +2459,13 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
                 import_session_id = response.json()["import_session_id"]
                 self._run_import_session(database_url, import_session_id)
-            delete_response = client.delete(f"/api/users/jacob/imports/{import_session_id}")
-            state_response = client.get("/api/album-state?user_slug=jacob")
+            delete_response = client.delete(f"/api/users/sample-profile/imports/{import_session_id}")
+            state_response = client.get("/api/users/sample-profile/album-state")
             spotify_event_count = self._spotify_event_count(database_url)
 
         self.assertEqual(delete_response.status_code, 200)
@@ -2502,7 +2497,7 @@ class ApiImportTests(unittest.TestCase):
                 )
                 import_session_id = response.json()["import_session_id"]
                 self._run_import_session(database_url, import_session_id)
-            delete_response = client.delete(f"/api/users/jacob/imports/{import_session_id}")
+            delete_response = client.delete(f"/api/users/sample-profile/imports/{import_session_id}")
             test_history_response = client.get("/api/users/test-user/imports", headers=test_user_headers)
             spotify_event_count = self._spotify_event_count(database_url)
 
@@ -2520,12 +2515,12 @@ class ApiImportTests(unittest.TestCase):
 
             with patch("backend.app.routers.imports._start_import_background_worker"):
                 response = client.post(
-                    "/api/users/jacob/imports/spotify/upload",
+                    "/api/users/sample-profile/imports/spotify/upload",
                     files={"file": ("spotify.zip", zip_file, "application/zip")},
                 )
             import_session_id = response.json()["import_session_id"]
-            delete_response = client.delete(f"/api/users/jacob/imports/{import_session_id}")
-            history_response = client.get("/api/users/jacob/imports")
+            delete_response = client.delete(f"/api/users/sample-profile/imports/{import_session_id}")
+            history_response = client.get("/api/users/sample-profile/imports")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(delete_response.status_code, 422)
@@ -2555,11 +2550,11 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-            history_response = client.get("/api/users/jacob/imports")
+            history_response = client.get("/api/users/sample-profile/imports")
             imported_event_count = self._imported_event_count(database_url)
 
         self.assertEqual(response.status_code, 200)
@@ -2620,12 +2615,12 @@ class ApiImportTests(unittest.TestCase):
                 "album_metadata_service.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
-                first_response = client.post("/api/users/jacob/imports/commit", json=request_body)
+                first_response = client.post("/api/users/sample-profile/imports/commit", json=request_body)
                 self._run_import_session(database_url, first_response.json()["import_session_id"])
             with patch("backend.app.services.lastfm_import_client.httpx.Client", return_value=mock_client):
-                second_preview = client.post("/api/users/jacob/imports/preview", json=request_body)
-            history_response = client.get("/api/users/jacob/imports")
-            state_response = client.get("/api/album-state?user_slug=jacob")
+                second_preview = client.post("/api/users/sample-profile/imports/preview", json=request_body)
+            history_response = client.get("/api/users/sample-profile/imports")
+            state_response = client.get("/api/users/sample-profile/album-state")
 
         self.assertEqual(first_response.status_code, 200)
         self.assertEqual(second_preview.status_code, 200)
@@ -2686,12 +2681,12 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-            history_response = client.get("/api/users/jacob/imports")
-            state_response = client.get("/api/album-state?user_slug=jacob")
+            history_response = client.get("/api/users/sample-profile/imports")
+            state_response = client.get("/api/users/sample-profile/album-state")
             imported_event_count = self._imported_event_count(database_url)
             processed_count = self._imported_event_count(database_url, "processed_album_listen")
             duplicate_count = self._imported_event_count(database_url, "duplicate_listen")
@@ -2749,11 +2744,11 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-            history_response = client.get("/api/users/jacob/imports")
+            history_response = client.get("/api/users/sample-profile/imports")
             imported_event_count = self._imported_event_count(database_url)
 
         summary = history_response.json()[0]["summary"]
@@ -2811,13 +2806,13 @@ class ApiImportTests(unittest.TestCase):
                 "album_metadata_service.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
-                commit_response = client.post("/api/users/jacob/imports/commit", json=request_body)
+                commit_response = client.post("/api/users/sample-profile/imports/commit", json=request_body)
                 self._run_import_session(database_url, commit_response.json()["import_session_id"])
             import_session_id = commit_response.json()["import_session_id"]
-            delete_response = client.delete(f"/api/users/jacob/imports/{import_session_id}")
-            history_response = client.get("/api/users/jacob/imports")
-            review_response = client.get("/api/users/jacob/imports/review")
-            state_response = client.get("/api/album-state?user_slug=jacob")
+            delete_response = client.delete(f"/api/users/sample-profile/imports/{import_session_id}")
+            history_response = client.get("/api/users/sample-profile/imports")
+            review_response = client.get("/api/users/sample-profile/imports/review")
+            state_response = client.get("/api/users/sample-profile/album-state")
 
         self.assertEqual(commit_response.status_code, 200)
         self.assertEqual(delete_response.status_code, 200)
@@ -2839,7 +2834,7 @@ class ApiImportTests(unittest.TestCase):
             session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
             with session_factory() as session:
-                repository = AlbumLibrary(session, UserRepository(session).ensure_user(slug="jacob", display_name="Jacob"))
+                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
                 listened_at = "2026-04-01T10:00:00+00:00"
                 created = repository.add_album(
                     {
@@ -2906,10 +2901,10 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"):
-                commit_response = client.post("/api/users/jacob/imports/commit", json=request_body)
+                commit_response = client.post("/api/users/sample-profile/imports/commit", json=request_body)
             import_session_id = commit_response.json()["import_session_id"]
-            delete_response = client.delete(f"/api/users/jacob/imports/{import_session_id}")
-            history_response = client.get("/api/users/jacob/imports")
+            delete_response = client.delete(f"/api/users/sample-profile/imports/{import_session_id}")
+            history_response = client.get("/api/users/sample-profile/imports")
 
         self.assertEqual(commit_response.status_code, 200)
         self.assertEqual(delete_response.status_code, 422)
@@ -2961,11 +2956,11 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=return_no_metadata,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-            review_response = client.get("/api/users/jacob/imports/review")
+            review_response = client.get("/api/users/sample-profile/imports/review")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(review_response.status_code, 200)
@@ -2981,7 +2976,7 @@ class ApiImportTests(unittest.TestCase):
             payload["recenttracks"]["@attr"]["total"] = "6"
             with patch("backend.app.routers.imports._start_import_background_worker"):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "listener"},
                 )
             self.assertEqual(response.status_code, 200)
@@ -2999,7 +2994,7 @@ class ApiImportTests(unittest.TestCase):
             interrupted_album = first_run.call_args.args
             self.assertEqual(self._imported_event_count(database_url, "candidate_review"), 3)
             self.assertEqual(self._imported_event_count(database_url, "pending_metadata"), 3)
-            self.assertEqual(client.get("/api/users/jacob/imports").json()[0]["status"], "fetching_metadata")
+            self.assertEqual(client.get("/api/users/sample-profile/imports").json()[0]["status"], "fetching_metadata")
 
             with patch("backend.app.services.lastfm_import_client.httpx.Client") as lastfm, patch(
                 "album_metadata_service.get_album_metadata_for_import_matching", return_value=None,
@@ -3008,7 +3003,7 @@ class ApiImportTests(unittest.TestCase):
             lastfm.assert_not_called()
             resumed_lookup.assert_called_once_with(*interrupted_album)
             self.assertEqual(self._imported_event_count(database_url, "candidate_review"), 6)
-            self.assertEqual(client.get("/api/users/jacob/imports").json()[0]["status"], "completed")
+            self.assertEqual(client.get("/api/users/sample-profile/imports").json()[0]["status"], "completed")
 
     def test_lastfm_preview_keeps_single_scrobble_out_of_review(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -3039,7 +3034,7 @@ class ApiImportTests(unittest.TestCase):
 
             with patch("backend.app.services.lastfm_import_client.httpx.Client", return_value=mock_client):
                 response = client.post(
-                    "/api/users/jacob/imports/preview",
+                    "/api/users/sample-profile/imports/preview",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
 
@@ -3084,7 +3079,7 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Preview should not load the album library."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/preview",
+                    "/api/users/sample-profile/imports/preview",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
 
@@ -3120,12 +3115,12 @@ class ApiImportTests(unittest.TestCase):
                 return_value=None,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 with self.assertRaises(ValueError):
                     self._run_import_session(database_url, response.json()["import_session_id"])
-            history_response = client.get("/api/users/jacob/imports")
+            history_response = client.get("/api/users/sample-profile/imports")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "queued")
@@ -3184,12 +3179,12 @@ class ApiImportTests(unittest.TestCase):
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "missing-user"},
                 )
                 with self.assertRaisesRegex(ValueError, "User not found"):
                     self._run_import_session(database_url, response.json()["import_session_id"])
-            history_response = client.get("/api/users/jacob/imports")
+            history_response = client.get("/api/users/sample-profile/imports")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(history_response.json()[0]["status"], "failed")
@@ -3258,12 +3253,12 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                review_response = client.get("/api/users/jacob/imports/review")
-                history_response = client.get("/api/users/jacob/imports")
+                review_response = client.get("/api/users/sample-profile/imports/review")
+                history_response = client.get("/api/users/sample-profile/imports")
 
         self.assertEqual(response.status_code, 200)
         summary = history_response.json()[0]["summary"]
@@ -3326,11 +3321,11 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
+                history_response = client.get("/api/users/sample-profile/imports")
 
         self.assertEqual(response.status_code, 200)
         summary = history_response.json()[0]["summary"]
@@ -3387,12 +3382,12 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
-                state_response = client.get("/api/users/jacob/album-state")
+                history_response = client.get("/api/users/sample-profile/imports")
+                state_response = client.get("/api/users/sample-profile/album-state")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(history_response.json()[0]["status"], "completed")
@@ -3455,12 +3450,12 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                review_response = client.get("/api/users/jacob/imports/review")
-                history_response = client.get("/api/users/jacob/imports")
+                review_response = client.get("/api/users/sample-profile/imports/review")
+                history_response = client.get("/api/users/sample-profile/imports")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(history_response.json()[0]["summary"]["derived_album_listens"], 0)
@@ -3484,12 +3479,12 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Low-evidence candidates should not call MusicBrainz."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
-                review_response = client.get("/api/users/jacob/imports/review")
+                history_response = client.get("/api/users/sample-profile/imports")
+                review_response = client.get("/api/users/sample-profile/imports/review")
                 partial_listen_count = self._imported_event_count(database_url, "partial_listen")
 
         summary = history_response.json()[0]["summary"]
@@ -3517,12 +3512,12 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Low-evidence candidates should not call MusicBrainz."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
-                review_response = client.get("/api/users/jacob/imports/review")
+                history_response = client.get("/api/users/sample-profile/imports")
+                review_response = client.get("/api/users/sample-profile/imports/review")
                 partial_listen_count = self._imported_event_count(database_url, "partial_listen")
 
         summary = history_response.json()[0]["summary"]
@@ -3561,12 +3556,12 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ) as metadata_lookup:
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
-                state_response = client.get("/api/users/jacob/album-state")
+                history_response = client.get("/api/users/sample-profile/imports")
+                state_response = client.get("/api/users/sample-profile/album-state")
 
         summary = history_response.json()[0]["summary"]
         self.assertEqual(response.status_code, 200)
@@ -3602,12 +3597,12 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
-                state_response = client.get("/api/users/jacob/album-state")
+                history_response = client.get("/api/users/sample-profile/imports")
+                state_response = client.get("/api/users/sample-profile/album-state")
                 partial_listen_count = self._imported_event_count(database_url, "partial_listen")
 
         summary = history_response.json()[0]["summary"]
@@ -3654,7 +3649,7 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=RuntimeError("temporary MusicBrainz failure"),
             ):
                 first_response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, first_response.json()["import_session_id"])
@@ -3668,11 +3663,11 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ) as metadata_lookup:
                 second_response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, second_response.json()["import_session_id"])
-            state_response = client.get("/api/users/jacob/album-state")
+            state_response = client.get("/api/users/sample-profile/album-state")
 
         self.assertEqual(first_response.status_code, 200)
         self.assertEqual(second_response.status_code, 200)
@@ -3707,12 +3702,12 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
-                state_response = client.get("/api/users/jacob/album-state")
+                history_response = client.get("/api/users/sample-profile/imports")
+                state_response = client.get("/api/users/sample-profile/album-state")
                 partial_listen_count = self._imported_event_count(database_url, "partial_listen")
 
         summary = history_response.json()[0]["summary"]
@@ -3756,12 +3751,12 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Cached low-track metadata should not call MusicBrainz."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
-                state_response = client.get("/api/users/jacob/album-state")
+                history_response = client.get("/api/users/sample-profile/imports")
+                state_response = client.get("/api/users/sample-profile/album-state")
                 partial_listen_count = self._imported_event_count(database_url, "partial_listen")
 
         summary = history_response.json()[0]["summary"]
@@ -3791,11 +3786,11 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
+                history_response = client.get("/api/users/sample-profile/imports")
                 processed_listen_count = self._imported_event_count(
                     database_url,
                     "processed_album_listen",
@@ -3841,12 +3836,12 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Cached metadata should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
-                state_response = client.get("/api/users/jacob/album-state")
+                history_response = client.get("/api/users/sample-profile/imports")
+                state_response = client.get("/api/users/sample-profile/album-state")
 
         summary = history_response.json()[0]["summary"]
         self.assertEqual(response.status_code, 200)
@@ -3882,12 +3877,12 @@ class ApiImportTests(unittest.TestCase):
                 side_effect=AssertionError("Negative metadata cache should be reused."),
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
-                review_response = client.get("/api/users/jacob/imports/review")
+                history_response = client.get("/api/users/sample-profile/imports")
+                review_response = client.get("/api/users/sample-profile/imports/review")
                 review_count = self._imported_event_count(database_url, "candidate_review")
 
         summary = history_response.json()[0]["summary"]
@@ -3948,12 +3943,12 @@ class ApiImportTests(unittest.TestCase):
                 return_value=metadata,
             ) as metadata_lookup:
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                history_response = client.get("/api/users/jacob/imports")
-                state_response = client.get("/api/users/jacob/album-state")
+                history_response = client.get("/api/users/sample-profile/imports")
+                state_response = client.get("/api/users/sample-profile/album-state")
 
         summary = history_response.json()[0]["summary"]
         self.assertEqual(response.status_code, 200)
@@ -3987,22 +3982,22 @@ class ApiImportTests(unittest.TestCase):
                 return_value=None,
             ):
                 response = client.post(
-                    "/api/users/jacob/imports/commit",
+                    "/api/users/sample-profile/imports/commit",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-                review_response = client.get("/api/users/jacob/imports/review")
-                state_response = client.get("/api/users/jacob/album-state")
+                review_response = client.get("/api/users/sample-profile/imports/review")
+                state_response = client.get("/api/users/sample-profile/album-state")
 
                 album_id = state_response.json()["completed_albums"][
                     "Existing Artist - Existing Album"
                 ]["id"]
                 resolve_response = client.post(
-                    f"/api/users/jacob/imports/review/{review_response.json()[0]['id']}/resolve",
+                    f"/api/users/sample-profile/imports/review/{review_response.json()[0]['id']}/resolve",
                     json={"existing_album_id": album_id},
                 )
-                resolved_review_response = client.get("/api/users/jacob/imports/review")
-                resolved_state_response = client.get("/api/users/jacob/album-state")
+                resolved_review_response = client.get("/api/users/sample-profile/imports/review")
+                resolved_state_response = client.get("/api/users/sample-profile/album-state")
                 resolved_event_count = self._imported_event_count(database_url, "resolved")
 
         self.assertEqual(response.status_code, 200)
@@ -4052,14 +4047,14 @@ class ApiImportTests(unittest.TestCase):
                     headers=test_headers,
                 )
                 self._run_import_session(database_url, response.json()["import_session_id"])
-            jacob_state = client.get("/api/users/jacob/album-state").json()
+            jacob_state = client.get("/api/users/sample-profile/album-state").json()
             test_state = client.get("/api/users/test/album-state").json()
             jacob_history = client.get(
-                "/api/users/jacob/imports",
+                "/api/users/sample-profile/imports",
                 headers={"Authorization": jacob_authorization},
             ).json()
             jacob_review = client.get(
-                "/api/users/jacob/imports/review",
+                "/api/users/sample-profile/imports/review",
                 headers={"Authorization": jacob_authorization},
             ).json()
 

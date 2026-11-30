@@ -13,6 +13,7 @@ from sqlalchemy import select
 from backend.app.database.models import Account, AccountSession, GoogleOAuthState
 from backend.app.main import create_app
 from backend.app.services import auth_service
+from tests.google_account_fixture import create_google_account
 
 
 class GoogleAuthCallbackApiTests(unittest.TestCase):
@@ -95,10 +96,7 @@ class GoogleAuthCallbackApiTests(unittest.TestCase):
             client, sessions = self._client(temp_dir)
             state = self._start_sign_in(client)
             with sessions() as session:
-                session.add(Account(
-                    email="person@example.com", google_subject="existing-subject", password_hash="disabled",
-                    created_at="2026-01-01T00:00:00+00:00",
-                ))
+                create_google_account(session, email="person@example.com", google_subject="existing-subject")
                 session.commit()
             with self._google_identity():
                 response = client.get(
@@ -134,8 +132,10 @@ class GoogleAuthCallbackApiTests(unittest.TestCase):
             redirect = urlsplit(response.headers["location"])
             self.assertEqual((redirect.netloc, redirect.path), ("frontend.test", "/auth/callback"))
             fragment = parse_qs(redirect.fragment)
-            self.assertEqual(fragment["email"], ["person@example.com"])
+            self.assertEqual(set(fragment), {"session_token"})
             token = fragment["session_token"][0]
+            account_response = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+            self.assertEqual(account_response.json()["email"], "person@example.com")
             with sessions() as session:
                 account = auth_service.require_account(session, authorization=f"Bearer {token}")
                 self.assertEqual(account.google_subject, "google-subject")

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { addAlbumListen, deleteAlbumListen } from "../../services/albumApi";
 import { inputClass } from "./formUtils";
@@ -18,6 +19,7 @@ function formatListenDate(value) {
 }
 
 function AlbumListenEditor({ album, onAlbumUpdated, onDataChanged }) {
+  const { userSlug } = useParams();
   const [listenDate, setListenDate] = useState("");
   const [pendingAction, setPendingAction] = useState(null);
   const [error, setError] = useState(null);
@@ -32,7 +34,7 @@ function AlbumListenEditor({ album, onAlbumUpdated, onDataChanged }) {
     setError(null);
     setMessage(null);
     try {
-      const updated = await addAlbumListen(album.id, listenDate);
+      const updated = await addAlbumListen(userSlug, album.id, listenDate);
       onAlbumUpdated(updated);
       await onDataChanged?.();
       setListenDate("");
@@ -51,7 +53,7 @@ function AlbumListenEditor({ album, onAlbumUpdated, onDataChanged }) {
     setError(null);
     setMessage(null);
     try {
-      const updated = await deleteAlbumListen(album.id, listenedAt);
+      const updated = await deleteAlbumListen(userSlug, album.id, listenedAt);
       onAlbumUpdated(updated);
       await onDataChanged?.();
       setMessage("Listen removed.");

@@ -3,8 +3,8 @@
 Use `one_time_scripts/_dedupe_albums.py` to find and safely merge duplicate
 album records in the SQLite database.
 
-The script is conservative by default. With a required `--user-slug` and no action flags, it only reports
-candidate duplicate groups after normal schema initialization.
+Pass `--user-slug`. Without action flags, the script reports candidate duplicate
+groups after schema initialization.
 
 ## Basic Usage
 

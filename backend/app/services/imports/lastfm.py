@@ -2,7 +2,9 @@
 
 from sqlalchemy.orm import Session
 
+from backend.app.authorization import AuthorizedProfile
 from backend.app.config import get_settings
+from backend.app.database.engine import SessionFactory
 from backend.app.database.models import ImportSession
 from backend.app.database.repositories import (
     import_event_repository as import_events,
@@ -15,7 +17,8 @@ from backend.app.schemas import (
     ImportPreviewResponse,
     ImportPreviewRow,
 )
-from backend.app.services.lastfm_import_client import fetch_lastfm_recent_tracks
+from backend.app.services.auth_service import begin_profile_write, read_profile_snapshot
+from backend.app.services.lastfm_import_client import LastfmFetchResult, fetch_lastfm_recent_tracks
 
 from .candidate_workflow import (
     ImportRun,
@@ -114,13 +117,24 @@ def lastfm_api_key() -> str:
 
 
 def preview_import(
-    session: Session, repository: AlbumLibrary, request: ImportPreviewRequest,
+    profile: AuthorizedProfile, sessions: SessionFactory, request: ImportPreviewRequest,
 ) -> ImportPreviewResponse:
     username = _username(request)
-    result = fetch_lastfm_recent_tracks(
-        username, lastfm_api_key(), import_events.latest_timestamp(session, repository.user.id, "lastfm", username),
-        max_pages=5, max_rows=1000,
-    )
+    api_key = lastfm_api_key()
+    with sessions() as session:
+        user = read_profile_snapshot(session, profile)
+        last_imported_at = import_events.latest_timestamp(session, user.id, "lastfm", username)
+
+    result = fetch_lastfm_recent_tracks(username, api_key, last_imported_at, max_pages=5, max_rows=1000)
+
+    with sessions() as session:
+        user = read_profile_snapshot(session, profile)
+        return _preview_rows(session, user.id, request, username, result)
+
+
+def _preview_rows(
+    session: Session, user_id: int, request: ImportPreviewRequest, username: str, result: LastfmFetchResult,
+) -> ImportPreviewResponse:
     summary = empty_summary()
     summary.total_rows = len(result.rows) if result.total_available is None else result.total_available
     preview, missing, fresh = [], [], []
@@ -130,7 +144,7 @@ def preview_import(
             preview.append(ImportPreviewRow(
                 **vars(row), status="failed", status_detail="Missing required listened_at or artist value.",
             ))
-        elif import_events.has_fingerprint(session, repository.user.id, scrobble_fingerprint(row)):
+        elif import_events.has_fingerprint(session, user_id, scrobble_fingerprint(row)):
             summary.duplicate_rows += 1
             preview.append(ImportPreviewRow(
                 **vars(row), status="duplicate", status_detail="This scrobble is already stored.", confidence=100,
@@ -162,18 +176,20 @@ def preview_import(
 
 
 def commit_import(
-    session: Session, repository: AlbumLibrary, request: ImportPreviewRequest,
+    session: Session, profile: AuthorizedProfile, request: ImportPreviewRequest,
 ) -> ImportCommitResponse:
     username = _username(request)
     lastfm_api_key()
+    user = begin_profile_write(session, profile)
     row = import_sessions.stage_session(
-        session, user_id=repository.user.id, source="lastfm", source_user_id=username, status="queued",
+        session, user_id=user.id, source="lastfm", source_user_id=username, status="queued",
         session_name=request.session_name or f"Last.fm import for {username}", started_at=utc_now(),
         completed_at=None, summary_json=empty_summary().model_dump(),
     )
     append_import_log(session, row, stage="queued", message="Last.fm import queued.")
+    response = commit_response(row)
     session.commit()
-    return commit_response(row)
+    return response
 
 
 def persist_lastfm_raw_events(session, repository, import_session, rows, username, progress_callback):

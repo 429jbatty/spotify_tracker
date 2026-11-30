@@ -8,9 +8,8 @@ The app reads user-scoped album data from FastAPI through:
 /api/users/{user_slug}/album-state
 ```
 
-The deprecated `/api/album-state` adapter requires `?user_slug=<profile>`. New
-profile UI should use functions in `src/services/albumApi.js`, which choose the
-selected user route automatically.
+Pass the profile from the current route to the functions in
+`src/services/albumApi.js`.
 
 During local development, `frontend/vite.config.js` proxies `/api` and
 `/media` to:

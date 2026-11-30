@@ -1,18 +1,17 @@
 import argparse
 
-from dotenv import load_dotenv
-
 from backend.app.logging_config import configure_logging
-from backend.app.services.spotify_tracking_service import run_tracking_for_user
+from backend.app.job_database import job_session_factory
+from backend.app.services.spotify_tracking.entrypoints import sync_scheduled_profile
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Track Spotify plays for an existing profile.")
     parser.add_argument("--user-slug", required=True)
     args = parser.parse_args()
-    load_dotenv()
     configure_logging()
-    run_tracking_for_user(args.user_slug)
+    with job_session_factory() as sessions:
+        sync_scheduled_profile(args.user_slug, open_session=sessions)
 
 
 if __name__ == "__main__":

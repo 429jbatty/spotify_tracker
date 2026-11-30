@@ -12,12 +12,15 @@ import structlog
 from fastapi import HTTPException, status
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.app.authorization import AuthorizedProfile, ProfileAuthorityChanged
 from backend.app.config import Settings
 from backend.app.database.models import Account, User
 from backend.app.database.repositories.account_repository import AccountRepository
 from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.database.transactions import begin_read, begin_write
 
 logger = structlog.get_logger(__name__)
 
@@ -82,8 +85,7 @@ def complete_google_sign_in(session: Session, *, code: str, state: str, settings
             repository.link_google_subject(account, subject)
         else:
             account = repository.create_account(
-                email=normalized_email, google_subject=subject,
-                password_hash=_disabled_password_marker(), created_at=_now(),
+                email=normalized_email, google_subject=subject, created_at=_now(),
             )
     return account, create_session(session, account=account)
 
@@ -98,21 +100,6 @@ def create_session(session: Session, *, account: Account) -> str:
     token = secrets.token_urlsafe(32)
     AccountRepository(session).record_session(account_id=account.id, token_hash=_token_hash(token), created_at=_now())
     return token
-
-
-def create_account(session: Session, *, email: str, password: str) -> Account:
-    """Compatibility helper for tests and data fixtures; it is not an auth flow.
-
-    Production accounts are created exclusively by :func:`complete_google_sign_in`.
-    """
-    repository = AccountRepository(session)
-    normalized_email = _normalize_email(email)
-    if repository.find_by_email(normalized_email):
-        raise ValueError("An account already exists for this email address.")
-    return repository.create_account(
-        email=normalized_email, google_subject=f"fixture:{secrets.token_urlsafe(16)}",
-        password_hash=_disabled_password_marker(), created_at=_now(),
-    )
 
 
 def require_account(session: Session, *, authorization: str | None) -> Account:
@@ -132,15 +119,35 @@ def revoke_session(session: Session, *, authorization: str | None) -> None:
         AccountRepository(session).revoke_session(_token_hash(token))
 
 
-def require_profile_owner(session: Session, *, user_slug: str, authorization: str | None) -> User:
+def require_profile_owner(session: Session, *, user_slug: str, authorization: str | None) -> AuthorizedProfile:
     user = UserRepository(session).find_by_slug(user_slug.strip().casefold())
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User not found: {user_slug}")
-    account = require_account(session, authorization=authorization)
-    if user.owner_account_id != account.id:
-        logger.warning("profile_access_denied", user_id=user.id, actor_account_id=account.id, reason="not_owner")
+    actor_account_id = require_account(session, authorization=authorization).id
+    if user.owner_account_id != actor_account_id:
+        logger.warning("profile_access_denied", user_id=user.id, actor_account_id=actor_account_id, reason="not_owner")
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not own this profile.")
+    return AuthorizedProfile(user.id, user.profile_uuid, user.slug, actor_account_id)
+
+
+def require_current_profile(session: Session, profile: AuthorizedProfile) -> User:
+    user = UserRepository(session).find_owned_identity(profile)
+    if user is None:
+        raise ProfileAuthorityChanged()
     return user
+
+
+def read_profile_snapshot(session: Session, profile: AuthorizedProfile) -> User:
+    begin_read(session)
+    return require_current_profile(session, profile)
+
+
+def begin_profile_write(session: Session, profile: AuthorizedProfile) -> User:
+    # End the authorization read snapshot before taking the write lock.
+    # Call this at the start of the write unit, before staging any changes.
+    session.rollback()
+    begin_write(session)
+    return require_current_profile(session, profile)
 
 
 def require_profile_creation_eligibility(session: Session, *, account: Account) -> None:
@@ -153,14 +160,15 @@ def require_profile_creation_eligibility(session: Session, *, account: Account) 
 
 def create_owned_profile(
     session: Session, *, account: Account, slug: str, display_name: str,
-) -> tuple[User, str]:
+) -> User:
     require_profile_creation_eligibility(session, account=account)
-    token = secrets.token_urlsafe(32)
-    user = AccountRepository(session).create_owned_profile(
-        slug=slug, display_name=display_name, account_id=account.id,
-        token_hash=_token_hash(token), created_at=_now(),
-    )
-    return user, token
+    try:
+        return UserRepository(session).create_user(
+            slug=slug, display_name=display_name, owner_account_id=account.id,
+        )
+    except IntegrityError as exc:
+        session.rollback()
+        raise ValueError("This Google account already owns a profile.") from exc
 
 
 def _require_account_without_other_profile(repository: AccountRepository, *, account: Account, user: User) -> None:
@@ -225,7 +233,7 @@ def prebind_profile_owner(session: Session, *, user_slug: str, account_email: st
     account = repository.find_by_email(normalized_email)
     if account is None:
         account = repository.create_account(
-            email=normalized_email, password_hash=_disabled_password_marker(), created_at=_now(),
+            email=normalized_email, created_at=_now(),
         )
 
     _require_account_without_other_profile(repository, account=account, user=user)
@@ -237,7 +245,6 @@ def account_payload(session: Session, account: Account) -> dict:
     profiles = AccountRepository(session).profile_names_for_account(account.id)
     return {
         "email": account.email,
-        "profile_slugs": [slug for slug, _ in profiles],
         "profiles": [
             {"slug": slug, "display_name": display_name}
             for slug, display_name in profiles
@@ -252,10 +259,6 @@ def _require_google_settings(settings: Settings) -> None:
 
 def _is_expired(created_at: str) -> bool:
     return datetime.fromisoformat(created_at) + GOOGLE_STATE_TTL < datetime.now(timezone.utc)
-
-
-def _disabled_password_marker() -> str:
-    return f"google-only${secrets.token_urlsafe(24)}"
 
 
 def _bearer_token(authorization: str | None) -> str | None:

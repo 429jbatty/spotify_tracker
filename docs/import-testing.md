@@ -76,7 +76,7 @@ Steps:
    and browser refresh.
 8. Confirm history, album table, review queue, duplicate preview, and cleanup.
 
-Do not import into `jacob` during validation.
+Use a dedicated validation profile for these imports.
 
 ## Live Scale Test
 

@@ -65,13 +65,13 @@ example:
 
 ```text
 Albumary is available locally:
-http://127.0.0.1:5173/jacob/connections
+http://127.0.0.1:5173/
 
 Albumary is available on your home network:
-http://192.168.1.67:5173/jacob/connections
+http://192.168.1.67:5173/
 ```
 
-Open the printed home-network URL from the other device. The other device must
+Open the printed home-network URL from the other device and choose a profile. The other device must
 be on the same Wi-Fi network, and the Mac running the dev servers must remain
 awake. macOS may also ask you to allow incoming connections for Node or Python;
 allow them for this LAN workflow if prompted.
@@ -132,5 +132,3 @@ the review queue instead of being silently dropped.
 
 Deployment templates live in `deploy/`. See [docs/deployment.md](docs/deployment.md)
 and [deploy/README.md](deploy/README.md) for the native LXC workflow.
-
-Profile selection and legacy API upgrade notes: [explicit profiles](docs/profile-selection.md).

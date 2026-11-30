@@ -37,8 +37,8 @@ fields such as total listens and latest listen, then passes data into page
 components.
 
 Active profile views should prefer user-scoped API routes such as
-`/api/users/{user_slug}/album-state`. The deprecated `/api/album-state` adapter requires `?user_slug=<profile>`.
-See [profile selection](profile-selection.md) for the compatibility contract.
+`/api/users/{user_slug}/album-state`. Profile requests receive their slug from
+the current route.
 
 Mutation flows should call a function in `albumApi.js`, then refresh album
 state through the page-level `onDataChanged` callback. This keeps derived

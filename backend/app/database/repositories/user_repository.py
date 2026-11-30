@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from backend.app.authorization import AuthorizedProfile
 from backend.app.database.models import (
     AlbumInProgress, AlbumListen, User, UserAlbum, UserAppState, UserSpotifyCredentials,
 )
@@ -27,28 +28,12 @@ class UserRepository:
     def __init__(self, session: Session):
         self.session = session
 
-    def ensure_user(self, *, slug: str, display_name: str | None = None) -> User:
-        normalized_slug = _normalize_slug(slug)
-        user = self.find_by_slug(normalized_slug)
-        if user:
-            return user
-
-        user = User(
-            slug=normalized_slug,
-            display_name=display_name or normalized_slug,
-            is_active=True,
-        )
-        self.session.add(user)
-        self.session.flush()
-        return user
-
     def create_user(
         self,
         *,
         slug: str,
         display_name: str,
         owner_account_id: int | None = None,
-        commit: bool = True,
     ) -> User:
         normalized_slug = _normalize_slug(slug)
         if self.find_by_slug(normalized_slug):
@@ -61,14 +46,20 @@ class UserRepository:
             owner_account_id=owner_account_id,
         )
         self.session.add(user)
-        if commit:
-            self.session.commit()
-        else:
-            self.session.flush()
+        self.session.commit()
         return user
 
     def find_by_slug(self, stored_slug: str) -> User | None:
         return self.session.scalars(select(User).where(User.slug == stored_slug)).first()
+
+    def find_owned_identity(self, profile: AuthorizedProfile) -> User | None:
+        return self.session.scalars(
+            select(User).where(
+                User.id == profile.profile_id,
+                User.profile_uuid == profile.profile_uuid,
+                User.owner_account_id == profile.actor_account_id,
+            ).execution_options(populate_existing=True)
+        ).one_or_none()
 
     def get_user_by_slug(self, slug: str) -> User | None:
         return self.find_by_slug(_normalize_slug(slug))

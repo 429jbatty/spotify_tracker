@@ -6,16 +6,17 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.engine import get_engine
-from tests.database_helpers import create_schema
+from tests.database_helpers import connect_spotify_fixture, create_schema
+from tests.google_account_fixture import create_google_account
 from backend.app.main import create_app
-from backend.app.database.models import Album, AlbumCreditFact
+from backend.app.database.models import AccountSession, Album, AlbumCreditFact, SpotifyOAuthState
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import UserRepository
-from backend.app.services import auth_service
+from backend.app.services import auth_service, spotify_oauth_service
 
 
 class ProfileAuthorizationApiTests(unittest.TestCase):
@@ -33,7 +34,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
     def _create_profile(self, client, *, slug, email):
         session_factory = sessionmaker(bind=get_engine(os.environ["DATABASE_URL"]))
         with session_factory() as session:
-            account = auth_service.create_account(session, email=email, password="unused")
+            account = create_google_account(session, email=email)
             token = auth_service.create_session(session, account=account)
             session.commit()
         response = client.post(
@@ -45,6 +46,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             headers={"Authorization": f"Bearer {token}"},
         )
         self.assertEqual(response.status_code, 201)
+        self.assertNotIn("session_token", response.json())
         return {"Authorization": f"Bearer {token}"}
 
     def _create_album(self, client, *, slug, headers, artist, name):
@@ -141,14 +143,23 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
         self.assertEqual(anonymous_delete.status_code, 401)
         self.assertEqual(cross_account_delete.status_code, 403)
         self.assertEqual(current_account.status_code, 200)
-        self.assertEqual(current_account.json()["profile_slugs"], ["owner"])
+        self.assertEqual(current_account.json(), {
+            "email": "owner@example.com",
+            "profiles": [{"slug": "owner", "display_name": "Owner"}],
+        })
 
-    def test_logout_revokes_the_current_session(self):
+    def test_profile_creation_reuses_original_session_for_owner_access_and_logout(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)
             owner_headers = self._create_profile(
                 client, slug="owner", email="owner@example.com"
             )
+
+            account = client.get("/api/auth/me", headers=owner_headers)
+            self.assertEqual(account.json()["profiles"], [{"slug": "owner", "display_name": "Owner"}])
+            self.assertEqual(client.get("/api/users/owner/export", headers=owner_headers).status_code, 200)
+            with sessionmaker(bind=get_engine(os.environ["DATABASE_URL"]))() as session:
+                self.assertEqual(session.scalar(select(func.count()).select_from(AccountSession)), 1)
 
             logged_out = client.post("/api/auth/logout", headers=owner_headers)
             current_account = client.get("/api/auth/me", headers=owner_headers)
@@ -185,11 +196,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)
             with sessionmaker(bind=get_engine(os.environ["DATABASE_URL"]))() as session:
-                account = auth_service.create_account(
-                    session,
-                    email="new@example.com",
-                    password="unused",
-                )
+                account = create_google_account(session, email="new@example.com")
                 token = auth_service.create_session(session, account=account)
                 session.commit()
 
@@ -228,7 +235,6 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             spotify_sync = client.post("/api/users/owner/spotify/sync")
             spotify_disconnect = client.delete("/api/users/owner/spotify")
             export_profile = client.get("/api/users/owner/export")
-            legacy_delete = client.delete("/api/albums/1?user_slug=owner")
 
         for response in (
             import_preview,
@@ -239,7 +245,6 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             spotify_sync,
             spotify_disconnect,
             export_profile,
-            legacy_delete,
         ):
             self.assertEqual(response.status_code, 401)
         self.assertFalse((Path(temp_dir) / "import_uploads").exists())
@@ -253,24 +258,103 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             with sessions() as session:
                 owner = UserRepository(session).require_user_by_slug("owner")
                 owner.spotify_sync_enabled = True
-                SpotifyCredentialsRepository(session).upsert_credentials(
-                    user_id=owner.id, refresh_token="token"
+                connect_spotify_fixture(
+                    session, user_id=owner.id, refresh_token="token"
                 )
             with patch(
                 "backend.app.job_database.initialize_database",
                 side_effect=AssertionError("unexpected schema setup"),
             ), patch(
-                "backend.app.services.spotify_tracking_service.SpotifyAPI"
+                "backend.app.services.spotify_tracking.workflow.create_user_spotify_client"
             ) as spotify:
                 spotify.return_value.fetch_recent_tracks.return_value = []
                 response = client.post("/api/users/owner/spotify/sync", headers=headers)
-            self.assertEqual(response.status_code, 202)
-            self.assertEqual(response.json()["tracks_fetched"], 0)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {
+                "tracks_fetched": 0, "completed_albums": 0, "net_album_count_change": 0, "deferred_completions": 0,
+            })
             with sessions() as session:
                 owner = UserRepository(session).require_user_by_slug("owner")
                 credentials = SpotifyCredentialsRepository(session).get_for_user(owner.id)
                 self.assertIsNotNone(credentials.last_successful_sync_at)
             engine.dispose()
+
+    def test_manual_spotify_sync_rejects_non_owner_and_stale_owner_run(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client = self._client(temp_dir)
+            headers = self._create_profile(client, slug="owner", email="owner@example.test")
+            outsider_headers = self._create_profile(client, slug="other", email="other@example.test")
+            engine = get_engine(os.environ["DATABASE_URL"])
+            self.addCleanup(engine.dispose)
+            sessions = sessionmaker(bind=engine)
+            with sessions() as session:
+                owner = UserRepository(session).require_user_by_slug("owner")
+                owner_id = owner.id
+                owner.spotify_sync_enabled = True
+                connect_spotify_fixture(
+                    session, user_id=owner_id, refresh_token="original", spotify_user_id="provider",
+                )
+
+            def replace_during_fetch(_cursor):
+                with sessions() as session:
+                    connect_spotify_fixture(
+                        session, user_id=owner_id, refresh_token="replacement", spotify_user_id="provider",
+                    )
+                return []
+
+            with patch("backend.app.services.spotify_tracking.workflow.create_user_spotify_client") as spotify:
+                spotify.return_value.fetch_recent_tracks.side_effect = replace_during_fetch
+                endpoint = "/api/users/owner/spotify/sync"
+                self.assertEqual(client.post(endpoint, headers=outsider_headers).status_code, 403)
+                spotify.assert_not_called()
+                response = client.post(endpoint, headers=headers)
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json(), {"detail": "Spotify sync state changed. Please try again."})
+            with sessions() as session:
+                credentials = SpotifyCredentialsRepository(session).get_for_user(owner_id)
+                self.assertIsNone(credentials.last_successful_sync_at)
+                self.assertIsNone(credentials.last_sync_error)
+
+    def test_spotify_disconnect_authorizes_before_lock_and_rechecks_ownership_under_it(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client = self._client(temp_dir)
+            headers = self._create_profile(client, slug="owner", email="owner@example.test")
+            outsider = self._create_profile(client, slug="other", email="other@example.test")
+            engine = get_engine(os.environ["DATABASE_URL"])
+            self.addCleanup(engine.dispose)
+            sessions = sessionmaker(bind=engine)
+            with sessions() as session:
+                owner = UserRepository(session).require_user_by_slug("owner")
+                user_id, account_id = owner.id, owner.owner_account_id
+                connect_spotify_fixture(session, user_id=user_id, refresh_token="fixture")
+
+            endpoint = "/api/users/owner/spotify"
+            with patch.object(auth_service, "begin_write") as begin_write:
+                self.assertEqual(client.delete(endpoint).status_code, 401)
+                self.assertEqual(client.delete(endpoint, headers=outsider).status_code, 403)
+                self.assertEqual(client.delete("/api/users/missing/spotify", headers=headers).status_code, 404)
+                begin_write.assert_not_called()
+
+            begin_write = auth_service.begin_write
+
+            def revoke_before_lock(write_session):
+                with sessions() as session:
+                    auth_service.unbind_profile_owner(session, user_slug="owner")
+                    session.commit()
+                begin_write(write_session)
+
+            with patch.object(auth_service, "begin_write", autospec=True, side_effect=revoke_before_lock):
+                response = client.delete(endpoint, headers=headers)
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()["detail"], "The profile or its owner changed. Please try again.")
+
+            with sessions() as session:
+                self.assertIsNotNone(SpotifyCredentialsRepository(session).get_for_user(user_id))
+                UserRepository(session).require_user_by_slug("owner").owner_account_id = account_id
+                session.commit()
+            self.assertEqual(client.delete(endpoint, headers=headers).status_code, 204)
+            with sessions() as session:
+                self.assertIsNone(SpotifyCredentialsRepository(session).get_for_user(user_id))
 
     def test_ineligible_owner_cannot_start_or_run_spotify_sync(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -298,6 +382,45 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
         self.assertEqual(spotify_connect.status_code, 403)
         self.assertEqual(spotify_sync.status_code, 403)
 
+    def test_inactive_enabled_owner_can_view_status_and_disconnect_but_cannot_connect_or_sync(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client = self._client(temp_dir)
+            headers = self._create_profile(client, slug="owner", email="owner@example.test")
+            sessions = client.app.state.session_factory
+            with sessions() as session:
+                owner = UserRepository(session).require_user_by_slug("owner")
+                owner.is_active = False
+                owner.spotify_sync_enabled = True
+                connect_spotify_fixture(
+                    session, user_id=owner.id, refresh_token="fixture-token", spotify_user_id="fixture-account",
+                )
+
+            endpoint = "/api/users/owner/spotify"
+            connected = client.get(f"{endpoint}/status", headers=headers)
+            self.assertEqual(connected.status_code, 200)
+            self.assertTrue(connected.json()["connected"])
+            self.assertFalse(connected.json()["spotify_sync_eligible"])
+            self.assertEqual(connected.json()["spotify_user_id"], "fixture-account")
+            with patch.object(spotify_oauth_service, "create_spotify_oauth") as oauth, patch(
+                "backend.app.services.spotify_tracking.workflow.create_user_spotify_client",
+            ) as spotify:
+                connect = client.post(f"{endpoint}/connect", headers=headers)
+                sync = client.post(f"{endpoint}/sync", headers=headers)
+            self.assertEqual(connect.status_code, 403)
+            self.assertEqual(sync.status_code, 403)
+            self.assertEqual(connect.json(), sync.json())
+            oauth.assert_not_called()
+            spotify.assert_not_called()
+            with sessions() as session:
+                self.assertIsNone(session.scalar(select(SpotifyOAuthState)))
+                self.assertEqual(SpotifyCredentialsRepository(session).users_with_credentials(), [])
+
+            self.assertEqual(client.delete(endpoint, headers=headers).status_code, 204)
+            disconnected = client.get(f"{endpoint}/status", headers=headers)
+            self.assertEqual(disconnected.status_code, 200)
+            self.assertFalse(disconnected.json()["connected"])
+            self.assertFalse(disconnected.json()["spotify_sync_eligible"])
+
     def test_owner_cannot_mutate_albums_outside_profile(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)
@@ -323,7 +446,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             )
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.refresh_album_record"
+                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata"
             ) as refresh:
                 refresh_response = client.post(
                     f"/api/users/alice/albums/{bob_album_id}/refresh-metadata",

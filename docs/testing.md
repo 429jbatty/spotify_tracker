@@ -19,7 +19,10 @@ Lint should pass; existing shadcn/Radix fast-refresh warnings may appear.
 
 ## Coverage Map
 
-- `tests/test_tracking.py`: album progress and completion behavior.
+- `tests/test_spotify_tracking_completion.py` and
+  `tests/test_spotify_tracking_preparation.py` cover completion rules and
+  the provider work that supplies them.
+- `tests/test_spotify_user_client.py` covers user-token client construction.
 - `tests/test_album_metadata_service.py`: MusicBrainz matching and metadata
   shaping.
 - `tests/test_metadata_refresh_service.py`: metadata refresh preservation and
@@ -39,7 +42,7 @@ Lint should pass; existing shadcn/Radix fast-refresh warnings may appear.
 - `tests/test_spotify_tracking_service.py`: user-scoped Spotify tracking.
 - `tests/test_spotify_oauth_service.py`: OAuth callback and credential storage.
 - `tests/test_artwork_cache_service.py`: artwork download/cache behavior.
-- `tests/test_admin_user_service.py`: user deletion behavior.
+- `tests/test_profile_deletion.py`: user deletion behavior.
 - `tests/test_album_state_contract.py`: frontend-facing album-state contract.
 - `tests/test_api_health.py`: app import and health check.
 

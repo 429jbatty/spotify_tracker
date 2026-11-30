@@ -33,7 +33,7 @@ Local database and media files live under `data/` by default. See
 | Tables and relationships | `backend/app/models.py` | `database/models/`, grouped below |
 | Shared SQLAlchemy base | `backend/app/models.py` | `database/models/base.py`, with all models registered by `models/__init__.py` |
 | Engine, session factory and SQLite pragmas | `backend/app/database.py` | `database/engine.py` |
-| Schema initialization, default-profile seed and partial indexes | `backend/app/database.py` | `database/schema.py` |
+| Schema initialization and partial indexes | `backend/app/database.py` | `database/schema.py` |
 | Queries and persistence | `backend/app/repositories/` | `database/repositories/` |
 
 The API creates and disposes its engine in [the application](../backend/app/main.py).

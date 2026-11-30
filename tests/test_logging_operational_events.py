@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 from structlog.testing import capture_logs
 
-from spotify_manager import SpotifyAPI
+from backend.app.clients.spotify_user import SpotifyUserClient
 from backend.app.services.imports.candidate_results import log_candidate_outcomes
 from backend.app.services.imports.progress import empty_summary
 from backend.app.services.imports.spotify_source import resolve_spotify_catalog_for_import
@@ -13,12 +13,12 @@ from backend.app.services.spotify_catalog_service import SpotifyCatalogUnavailab
 
 class OperationalEventsTests(unittest.TestCase):
     def test_full_spotify_page_warns_only_when_watermark_is_outside_page(self):
-        api = object.__new__(SpotifyAPI)
-        api.sp = Mock()
+        provider = Mock()
+        api = SpotifyUserClient(provider)
         item = {"played_at": "2020-01-01T00:00:00Z", "track": {
             "id": "track", "name": "track", "album": {"id": "album", "name": "album", "artists": [{"name": "artist"}]},
         }}
-        api.sp.current_user_recently_played.return_value = {"items": [item] * 50}
+        provider.current_user_recently_played.return_value = {"items": [item] * 50}
         with capture_logs() as events:
             tracks = api.fetch_recent_tracks("2019-01-01T00:00:00Z")
         self.assertEqual(len(tracks), 50)
@@ -28,6 +28,21 @@ class OperationalEventsTests(unittest.TestCase):
         with capture_logs() as events:
             self.assertEqual(api.fetch_recent_tracks("2021-01-01T00:00:00Z"), [])
         self.assertEqual(events, [])
+
+    def test_spotify_compares_legacy_cursor_offsets_and_fractional_seconds_by_instant(self):
+        provider = Mock()
+        api = SpotifyUserClient(provider)
+        track = {"id": "track", "name": "track", "album": {
+            "id": "album", "name": "album", "artists": [{"name": "artist"}],
+        }}
+        provider.current_user_recently_played.return_value = {"items": [
+            {"played_at": timestamp, "track": track}
+            for timestamp in ("2020-01-01T00:00:00.000Z", "2020-01-01T00:00:00.010Z")
+        ]}
+        self.assertEqual(
+            [play["played_at"] for play in api.fetch_recent_tracks("2020-01-01T01:00:00+01:00")],
+            ["2020-01-01T00:00:00.010Z"],
+        )
 
     def test_catalog_unavailable_emits_fallback_with_distinct_units(self):
         session = Mock()

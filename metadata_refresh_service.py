@@ -8,7 +8,10 @@ from backend.app.persistence_logging import database_error_fields
 
 import album_metadata_service as metadata_service
 from backend.app.database.repositories.album_library import AlbumLibrary
+from backend.app.database.repositories.album_operation_targets import AlbumTarget
+from backend.app.database.repositories.album_records import catalog_record
 from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.database.transactions import begin_write
 from backend.app.job_database import job_session
 
 logger = structlog.get_logger(__name__)
@@ -66,7 +69,7 @@ def _log_refresh_error(key: str, exc: Exception) -> str:
     return status
 
 
-def _merge_refreshed_metadata(record: dict, refreshed: dict) -> dict:
+def merge_refreshed_metadata(record: dict, refreshed: dict) -> tuple[dict, list[str]]:
     merged = {
         key: copy.deepcopy(value)
         for key, value in record.items()
@@ -92,16 +95,10 @@ def _merge_refreshed_metadata(record: dict, refreshed: dict) -> dict:
         if field_name in record:
             merged[field_name] = copy.deepcopy(record[field_name])
 
-    if warnings:
-        merged["_refresh_warnings"] = warnings
-
-    return merged
+    return merged, warnings
 
 
-def refresh_album_record(record: dict, spotify_url: str | None = None):
-    artist = record.get("artist")
-    album = record.get("name")
-
+def fetch_refreshed_metadata(artist: str, album: str, *, spotify_url: str | None = None) -> dict:
     if not artist or not album:
         raise ValueError("Album record must include artist and name.")
 
@@ -121,7 +118,15 @@ def refresh_album_record(record: dict, spotify_url: str | None = None):
             f"for {artist} - {album}."
         )
 
-    return _merge_refreshed_metadata(record, refreshed)
+    return refreshed
+
+
+def refresh_album_record(record: dict, spotify_url: str | None = None) -> dict:
+    refreshed = fetch_refreshed_metadata(record.get("artist"), record.get("name"), spotify_url=spotify_url)
+    merged, warnings = merge_refreshed_metadata(record, refreshed)
+    if warnings:
+        merged["_refresh_warnings"] = warnings
+    return merged
 
 
 def _refresh_catalog_album(
@@ -132,15 +137,20 @@ def _refresh_catalog_album(
     key: str | None = None,
     spotify_url: str | None = None,
 ):
-    target = library.catalog.find_for_refresh(artist=artist, title=album, key=key)
-    library.require_member(target.id)
-    target_key = target.album_key
-    existing_record = library.record_for(target)
-    refreshed_record = refresh_album_record(existing_record, spotify_url=spotify_url)
-    warnings = refreshed_record.pop("_refresh_warnings", [])
-    new_key = library.replace_catalog_metadata_for_refresh(target_key, refreshed_record)
+    target = library.find_for_refresh(artist=artist, title=album, key=key)
+    identity = AlbumTarget.from_album(target)
+    target_artist, target_title = target.artist, target.name
+    library.session.rollback()
 
-    logger.info("album_metadata_refreshed", album_id=existing_record.get("id"), warning_count=len(warnings))
+    provider_record = fetch_refreshed_metadata(target_artist, target_title, spotify_url=spotify_url)
+    begin_write(library.session)
+    current = library.catalog.require_by_key(identity.album_key, refresh=True)
+    if AlbumTarget.from_album(current) != identity:
+        raise ValueError("The album changed during metadata lookup. Please try again.")
+    library.require_member(current.id)
+    refreshed_record, warnings = merge_refreshed_metadata(catalog_record(current), provider_record)
+    new_key = library.replace_catalog_metadata_for_refresh(identity.album_key, refreshed_record)
+    logger.info("album_metadata_refreshed", album_id=identity.album_id, warning_count=len(warnings))
 
     return RefreshResult(
         key=new_key,
@@ -171,18 +181,19 @@ def refresh_album_and_save(
         )
 
 
-def refresh_all_albums_and_save(user_slug: str, continue_on_error: bool = True):
+def refresh_all_albums_and_save(*, user_slug: str, continue_on_error: bool = True):
     results = []
 
     with job_session() as session:
         user = UserRepository(session).require_user_by_slug(user_slug)
         library = AlbumLibrary(session, user)
-        original_keys = list(library.list_records())
+        original_keys = library.list_keys()
 
         for key in original_keys:
             try:
                 result = _refresh_catalog_album(library, key=key)
             except Exception as exc:
+                session.rollback()
                 status = _log_refresh_error(key, exc)
                 try:
                     record = library.record_for(library.catalog.require_by_key(key))

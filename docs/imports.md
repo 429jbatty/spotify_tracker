@@ -15,7 +15,7 @@ album actions and metadata refresh scripts.
 - `backend/app/routers/imports.py`: supports Last.fm preview/commit and
   Spotify ZIP upload, plus shared history, review, resolve, and delete
   endpoints.
-- `backend/app/routers/albums.py`: supports manual album creation and listen
+- `backend/app/routers/users.py`: supports manual album creation and listen
   mutation through the API.
 - `one_time_scripts/`: contains operational scripts for refresh, artwork cache,
   and user deletion.

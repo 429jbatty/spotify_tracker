@@ -1,28 +1,36 @@
+"""Manage Spotify connections across the provider and database boundaries."""
+
 from datetime import datetime, timedelta, timezone
 import hashlib
 import secrets
 
 import structlog
 
+from sqlalchemy.orm import Session
 from spotipy import Spotify
 from spotipy.exceptions import SpotifyException
-from spotipy.oauth2 import SpotifyOAuth
 
+from backend.app.authorization import AuthorizedProfile
+from backend.app.clients.spotify_user import create_spotify_oauth
 from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
 )
-from backend.app.services.spotify_access_service import require_spotify_sync_access
+from backend.app.database.transactions import begin_write
+from backend.app.services import auth_service
+from backend.app.services.spotify_access_service import (
+    SpotifySyncAccessUnavailable, require_spotify_sync_access,
+)
 
 
 logger = structlog.get_logger(__name__)
 
-SCOPES = ["user-read-recently-played"]
 OAUTH_STATE_TTL = timedelta(minutes=10)
 
 
-def authorize_url(session, *, user_id: int, account_id: int) -> str:
+def authorize_url(session: Session, *, user_id: int, account_id: int) -> str:
+    """Bind an authorization attempt to the profile and its current owner."""
     state = secrets.token_urlsafe(32)
-    url = _oauth().get_authorize_url(state=state)
+    url = create_spotify_oauth(show_dialog=True).get_authorize_url(state=state)
     SpotifyCredentialsRepository(session).create_oauth_state(
         user_id=user_id,
         account_id=account_id,
@@ -32,31 +40,29 @@ def authorize_url(session, *, user_id: int, account_id: int) -> str:
     return url
 
 
+def disconnect_profile(session: Session, profile: AuthorizedProfile) -> None:
+    """Recheck current profile identity and ownership before disconnecting."""
+    user = auth_service.begin_profile_write(session, profile)
+    SpotifyCredentialsRepository(session).delete_for_user(user.id)
+
+
 def connect_user_from_callback(session, *, code: str, state: str) -> str:
+    """Exchange a valid authorization code and recheck the attempt before saving."""
     repository = SpotifyCredentialsRepository(session)
-    oauth_state = repository.find_oauth_state(_state_hash(state))
-    if oauth_state is None:
-        raise KeyError("Spotify authorization state is invalid or has expired.")
-    created_at = datetime.fromisoformat(oauth_state.created_at)
-    if created_at < datetime.now(timezone.utc) - OAUTH_STATE_TTL:
-        repository.discard_oauth_state(oauth_state)
-        raise KeyError("Spotify authorization state is invalid or has expired.")
-    user = repository.oauth_profile(oauth_state)
-    if user is None or user.owner_account_id != oauth_state.account_id:
-        raise KeyError("Spotify authorization state does not belong to an active profile.")
+    state_hash = _state_hash(state)
+    oauth_state, user = _validated_oauth_profile(repository, state_hash, discard_invalid=True)
+    user_id, user_slug, profile_uuid = user.id, user.slug, user.profile_uuid
+    account_id = oauth_state.account_id
+    session.rollback()  # Release the database connection during the provider exchange.
+
     try:
-        require_spotify_sync_access(user)
-    except PermissionError:
-        repository.discard_oauth_state(oauth_state)
-        raise
-    try:
-        token_info = _oauth().get_access_token(
+        token_info = create_spotify_oauth(show_dialog=True).get_access_token(
             code=code,
             as_dict=True,
             check_cache=False,
         )
     except SpotifyException as exc:
-        raise LookupError(_friendly_spotify_error(exc)) from exc
+        raise LookupError(_friendly_spotify_error(exc)) from None
 
     refresh_token = token_info.get("refresh_token")
     if not refresh_token:
@@ -66,11 +72,19 @@ def connect_user_from_callback(session, *, code: str, state: str) -> str:
     try:
         spotify_profile = spotify.current_user()
     except SpotifyException as exc:
-        raise LookupError(_friendly_spotify_error(exc)) from exc
+        raise LookupError(_friendly_spotify_error(exc)) from None
 
-    user_id, user_slug = user.id, user.slug
+    begin_write(session)
+    # A disconnect or another successful callback can invalidate this attempt
+    # while the provider call is in progress.
+    oauth_state, user = _validated_oauth_profile(repository, state_hash)
+    if (
+        user.id != user_id or user.slug != user_slug or user.profile_uuid != profile_uuid
+        or oauth_state.account_id != account_id
+    ):
+        raise KeyError("Spotify authorization state does not belong to an active profile.")
     repository.connect_profile(
-        state=oauth_state,
+        user_id=user_id,
         refresh_token=refresh_token,
         spotify_user_id=spotify_profile.get("id"),
         scope=token_info.get("scope"),
@@ -80,24 +94,25 @@ def connect_user_from_callback(session, *, code: str, state: str) -> str:
     return user_slug
 
 
-def _oauth() -> SpotifyOAuth:
-    return SpotifyOAuth(
-        client_id=_required_setting("SPOTIFY_CLIENT_ID"),
-        client_secret=_required_setting("SPOTIFY_CLIENT_SECRET"),
-        redirect_uri=_required_setting("SPOTIFY_REDIRECT_URI"),
-        scope=" ".join(SCOPES),
-        show_dialog=True,
-        cache_handler=None,
-    )
-
-
-def _required_setting(name: str) -> str:
-    import os
-
-    value = os.environ.get(name)
-    if not value:
-        raise LookupError(f"{name} is not configured.")
-    return value
+def _validated_oauth_profile(repository, state_hash: str, *, discard_invalid: bool = False):
+    oauth_state = repository.find_oauth_state(state_hash)
+    if oauth_state is None:
+        raise KeyError("Spotify authorization state is invalid or has expired.")
+    created_at = datetime.fromisoformat(oauth_state.created_at)
+    if created_at < datetime.now(timezone.utc) - OAUTH_STATE_TTL:
+        if discard_invalid:
+            repository.discard_oauth_state(oauth_state)
+        raise KeyError("Spotify authorization state is invalid or has expired.")
+    user = repository.oauth_profile(oauth_state)
+    if user is None or user.owner_account_id != oauth_state.account_id:
+        raise KeyError("Spotify authorization state does not belong to an active profile.")
+    try:
+        require_spotify_sync_access(user)
+    except SpotifySyncAccessUnavailable:
+        if discard_invalid:
+            repository.discard_oauth_state(oauth_state)
+        raise
+    return oauth_state, user
 
 
 def _friendly_spotify_error(exc: SpotifyException) -> str:
@@ -120,9 +135,6 @@ def _friendly_spotify_error(exc: SpotifyException) -> str:
             "Spotify denied access for this account. "
             "Check the app's Spotify Developer Dashboard settings and allowed users."
         )
-
-    if message:
-        return f"Spotify authorization failed: {message}"
 
     return "Spotify authorization failed."
 

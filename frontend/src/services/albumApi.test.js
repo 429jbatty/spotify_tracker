@@ -1,25 +1,76 @@
-// @vitest-environment jsdom
+/* @vitest-environment jsdom */
+
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchAlbumState, setSelectedUserSlug } from "./albumApi";
+import {
+  createAlbum,
+  createUser,
+  fetchAlbumState,
+  fetchCurrentAccount,
+  storeGoogleSessionFromFragment,
+} from "./albumApi";
 
 afterEach(() => {
-  window.localStorage.clear();
+  localStorage.clear();
   vi.unstubAllGlobals();
 });
 
-describe("explicit album-state profile selection", () => {
-  it("fails without making a request when no profile is selected", async () => {
-    const fetch = vi.fn();
-    vi.stubGlobal("fetch", fetch);
+function respondWith(payload) {
+  const fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    status: 200,
+    json: async () => payload,
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+describe("account session storage", () => {
+  it("gets profile ownership from the current account after Google sign-in", async () => {
+    const account = { email: "owner@example.test", profiles: [{ slug: "owner", display_name: "Owner" }] };
+    const fetch = respondWith(account);
+    localStorage.setItem("spotify_tracker_owned_profiles", '["old-profile"]');
+
+    storeGoogleSessionFromFragment("#session_token=google-token");
+    expect(await fetchCurrentAccount()).toEqual(account);
+    expect(fetch).toHaveBeenCalledWith("/api/auth/me", expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: "Bearer google-token" }),
+    }));
+    expect(localStorage.getItem("spotify_tracker_owned_profiles")).toBeNull();
+  });
+
+  it("keeps using the Google session when creating a profile", async () => {
+    const user = { slug: "created", display_name: "Created" };
+    const fetch = respondWith(user);
+    storeGoogleSessionFromFragment("#session_token=google-token");
+
+    expect(await createUser({ slug: "created", display_name: "Created" })).toEqual(user);
+    expect(fetch).toHaveBeenCalledWith("/api/users", expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: "Bearer google-token" }),
+    }));
+    expect(localStorage.getItem("spotify_tracker_auth_session")).toBe("google-token");
+  });
+});
+
+describe("profile-scoped requests", () => {
+  it("requires a profile before making an album request", async () => {
+    const fetch = respondWith({});
+
     await expect(fetchAlbumState()).rejects.toThrow("Select a profile");
+    await expect(createAlbum(undefined, {})).rejects.toThrow("Select a profile");
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("uses the selected profile route", async () => {
-    setSelectedUserSlug("listener");
-    const fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
-    vi.stubGlobal("fetch", fetch);
-    await fetchAlbumState();
-    expect(fetch).toHaveBeenCalledWith("/api/users/listener/album-state", expect.any(Object));
+  it("uses the supplied profile for each read and write", async () => {
+    const fetch = respondWith({});
+    const album = { artist: "Artist", name: "Album" };
+
+    await fetchAlbumState("first-listener");
+    await createAlbum("second-listener", album);
+
+    expect(fetch).toHaveBeenNthCalledWith(1, "/api/users/first-listener/album-state", expect.any(Object));
+    expect(fetch).toHaveBeenNthCalledWith(2, "/api/users/second-listener/albums", expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify(album),
+    }));
   });
 });

@@ -9,9 +9,6 @@ maintenance.
 - `backend/app/main.py`: app factory, schema creation, router registration, and
   static artwork mount.
 - `backend/app/config.py`: environment-backed settings.
-- `backend/app/routers/album_state.py`: default album-state endpoint.
-- `backend/app/routers/albums.py`: manual album creation, metadata edits,
-  refresh, merge, listen mutation, tags, feedback, and delete actions.
 - `backend/app/routers/users.py`: user list/create and user-scoped album state
   and album mutations.
 - `backend/app/routers/spotify.py`: Spotify connect, callback, status, and sync.
@@ -40,6 +37,40 @@ points and worker dispatch. The Last.fm and Spotify workflows in
 [Imports](imports.md#backend-module-map) for matching, review and recovery.
 Keep router changes limited to HTTP validation, response shaping, and expected
 error translation.
+
+See [Profile authorization](authorization.md) for the shared account and owner
+dependencies, session patterns, route inventory, and explicit manual and
+scheduled tracking entry points.
+
+## Spotify live tracking
+
+Manual sync, `make track`, and `make track-all` use the same workflow in
+`backend/app/services/spotify_tracking/`. `entrypoints.py` handles dispatch and
+outcomes. `workflow.py` reads a consistent tracking snapshot, calls
+`preparation.py` outside SQLite, then appends listens in the transaction that
+saves progress and sync status. Preparation fetches Spotify plays and album
+facts through `backend/app/clients/spotify_user.py`, runs the supplied-data
+rules in `completion.py`, and enriches completion candidates using shared
+MusicBrainz metadata matching. The profile UUID
+guards against profile replacement. The generation check guards against newer
+checkpoints and connection changes. Scheduled runs continue to the
+next profile after a failure.
+
+The workflow uses shared SQLite transaction helpers and owns its commits.
+The tracking repository reads guards and snapshots and stages listens.
+The shared tracking-state module stages progress, account, and generation,
+and the credential repository stages sync status in the same session. See
+[Transaction boundaries](data-layer.md#transaction-boundaries) for the
+commit owners for tracking and credentials.
+
+`POST /api/users/{user_slug}/spotify/sync` waits for the owner-authorized sync and
+returns HTTP 200 with `tracks_fetched`, `completed_albums`,
+`net_album_count_change`, and `deferred_completions`. `completed_albums` counts
+resolved candidates, including existing listen timestamps, and
+`net_album_count_change` counts newly added memberships. `deferred_completions`
+counts completed listens still waiting for an unambiguous catalog match. The
+next sync retries them even if Spotify returns no new plays. A stale tracking
+snapshot or membership returns HTTP 409.
 
 ## Jobs and Scripts
 
@@ -70,7 +101,7 @@ The rebuild reads both tuple credits and enriched credit objects.
 - Do not bypass import review behavior when a source session is plausible but
   below confidence thresholds.
 - Keep schema initialization idempotent because app startup calls it.
-- Treat `tracking.py`, `album_metadata_service.py`, and
+- Treat `album_metadata_service.py` and
   `metadata_refresh_service.py` as active backend modules, not archival files.
 - Add tests for route behavior, service behavior, repository persistence, and
   schema changes when changing those surfaces.
