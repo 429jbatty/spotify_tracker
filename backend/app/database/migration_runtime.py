@@ -11,6 +11,8 @@ from weakref import WeakKeyDictionary
 
 from alembic import command
 from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, Engine
 
 from backend.app.config import ROOT_DIR
@@ -74,6 +76,12 @@ def alembic_config() -> Config:
 
 def upgrade_database(connection: Connection) -> None:
     config = alembic_config()
-    config.attributes["connection"] = connection
     with _alembic_guard:
+        # End the revision read before migration or seeding opens a new transaction.
+        with connection.begin():
+            current_revisions = MigrationContext.configure(connection).get_current_heads()
+        if len(current_revisions) == 1 and list(current_revisions) == ScriptDirectory.from_config(config).get_heads():
+            return
+
+        config.attributes["connection"] = connection
         command.upgrade(config, "head")

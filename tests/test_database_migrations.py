@@ -14,7 +14,7 @@ from uuid import UUID
 from alembic import command
 from alembic.operations import Operations
 from alembic.util import CommandError
-from sqlalchemy import inspect, text
+from sqlalchemy import event, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from backend.app.database.engine import get_engine
@@ -326,12 +326,56 @@ class DatabaseMigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(CommandError, "unversioned schema"):
             initialize_database(self.engine)
 
+    def test_unknown_database_revision_is_rejected(self):
+        self._populate_baseline()
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE alembic_version SET version_num = 'unknown'")
+
+        with self.assertRaisesRegex(CommandError, "Can't locate revision identified by 'unknown'"):
+            initialize_database(self.engine)
+
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "unknown")
+            self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
+
     def _add_test_revision(self, body: str):
         config = alembic_config()
         revisions = Path(config.get_main_option("script_location")) / "versions"
         config.set_main_option("version_locations", os.pathsep.join([str(revisions), str(self.directory)]))
         (self.directory / "0005_test_revision.py").write_text(dedent(body))
         return patch("backend.app.database.migration_runtime.alembic_config", return_value=config)
+
+    def test_repeated_initialization_at_configured_head_skips_migration_sql(self):
+        initialize_database(self.engine)
+        statements = []
+
+        def record_statement(_connection, _cursor, statement, *_args):
+            statements.append(statement.strip().lower())
+
+        with self._add_test_revision("""
+            revision = "0005"
+            down_revision = "0004"
+
+            def upgrade():
+                pass
+        """):
+            initialize_database(self.engine)
+            event.listen(self.engine, "before_cursor_execute", record_statement)
+            try:
+                initialize_database(self.engine)
+                initialize_database(self.engine)
+            finally:
+                event.remove(self.engine, "before_cursor_execute", record_statement)
+
+        self.assertTrue(any(sql.startswith("select") and "alembic_version" in sql for sql in statements))
+        self.assertEqual([sql for sql in statements if sql.startswith("pragma foreign_key")], [])
+        self.assertEqual([
+            sql for sql in statements
+            if "alembic_version" in sql and not sql.startswith(("pragma", "select"))
+        ], [])
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0005")
+            self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
 
     def test_later_batch_revision_preserves_listens_constraints_and_foreign_keys(self):
         initialize_database(self.engine)

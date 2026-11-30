@@ -56,11 +56,16 @@ deployment, set `DATA_DIR` outside the repo and back it up.
 
 ## Schema migrations
 
-The API and standalone jobs upgrade SQLite to Alembic head on startup. A
-file-backed database uses a shared `<database>.migration.lock` that waits up
-to 60 seconds for another initializer. A migration failure stops startup.
-Keep the lock file in place. It is safe for concurrent initialization on one
-host. Stop older running application processes before migrating their database.
+The API and standalone jobs check the SQLite revision against Alembic head
+on startup. A database already at head skips the migration transaction and
+the database-wide foreign-key check. When an upgrade is needed, Alembic
+validates foreign keys before committing. A migration failure stops startup.
+
+A file-backed database uses a shared `<database>.migration.lock` during the
+revision check and any upgrade. It waits up to 60 seconds for another
+initializer. Keep the lock file in place for concurrent initialization on
+one host. Stop older running application processes before migrating their
+database.
 
 The first revision, `0001`, freezes the schema. An existing database with no
 Alembic revision must follow the
