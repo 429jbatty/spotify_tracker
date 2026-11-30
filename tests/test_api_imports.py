@@ -17,7 +17,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.engine import get_engine
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, seed_album_state
+from tests.google_account_fixture import create_google_account
 from backend.app.database.models import (
     Album,
     AlbumCreditFact,
@@ -30,7 +31,6 @@ from backend.app.database.models import (
     User,
 )
 from backend.app.database.repositories.album_library import AlbumLibrary
-from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.job_database import job_session
 from backend.app.services import auth_service, import_service, spotify_catalog_service
@@ -114,14 +114,10 @@ class ApiImportTests(unittest.TestCase):
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
         with session_factory() as session:
-            repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
-            AlbumStateRepository(session, repository.user).replace(state or sample_album_state())
-            account = auth_service.create_account(
-                session,
-                email="owner@example.com",
-                password="correct-horse-battery-staple",
-            )
-            repository.user.owner_account_id = account.id
+            user = UserRepository(session).ensure_default_user()
+            seed_album_state(session, user, state or sample_album_state())
+            account = create_google_account(session, email="owner@example.com")
+            user.owner_account_id = account.id
             token = auth_service.create_session(session, account=account)
             session.commit()
 
@@ -144,11 +140,7 @@ class ApiImportTests(unittest.TestCase):
         engine = get_engine(database_url)
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
         with session_factory() as session:
-            account = auth_service.create_account(
-                session,
-                email=f"{slug}@example.com",
-                password="correct-horse-battery-staple",
-            )
+            account = create_google_account(session, email=f"{slug}@example.com")
             session.add(
                 User(
                     slug=slug,
@@ -168,7 +160,8 @@ class ApiImportTests(unittest.TestCase):
 
             with session_factory() as session:
                 repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
-                AlbumStateRepository(session, repository.user).replace(
+                seed_album_state(
+                    session, repository.user,
                     {
                         "last_checked": None,
                         "albums_in_progress": {},
@@ -570,15 +563,17 @@ class ApiImportTests(unittest.TestCase):
             )
             artifact_path = Path(temp_dir) / "uploaded.zip"
 
-            async def replace_profile_during_upload(upload):
-                await upload.close()
+            def replace_profile_during_upload(upload):
+                upload.file.close()
                 artifact_path.write_bytes(b"staged archive")
                 with job_session(database_url, initialize=False) as session:
                     user = UserRepository(session).require_user_by_slug("original-owner")
-                    reused_id = user.id
+                    reused_id, owner_id = user.id, user.owner_account_id
                     session.delete(user)
                     session.flush()
-                    session.add(User(id=reused_id, slug="replacement", display_name="Replacement"))
+                    session.add(User(
+                        id=reused_id, slug="original-owner", display_name="Replacement", owner_account_id=owner_id,
+                    ))
                     session.commit()
                 return artifact_path
 
@@ -592,8 +587,8 @@ class ApiImportTests(unittest.TestCase):
                     files={"file": ("history.zip", b"archive", "application/zip")},
                 )
 
-            self.assertEqual(response.status_code, 404)
-            self.assertIn("User not found: original-owner", response.json()["detail"])
+            self.assertEqual(response.status_code, 409)
+            self.assertIn("profile or its owner changed", response.json()["detail"])
             self.assertFalse(artifact_path.exists())
             start_worker.assert_not_called()
             with job_session(database_url, initialize=False) as session:

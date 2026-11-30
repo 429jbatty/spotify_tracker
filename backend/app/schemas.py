@@ -19,10 +19,6 @@ class UserCreate(BaseModel):
     display_name: str
 
 
-class ProfileCreateResponse(User):
-    session_token: str
-
-
 class OwnedProfile(BaseModel):
     slug: str
     display_name: str
@@ -30,7 +26,6 @@ class OwnedProfile(BaseModel):
 
 class AuthenticatedAccount(BaseModel):
     email: str
-    profile_slugs: list[str] = Field(default_factory=list)
     profiles: list[OwnedProfile] = Field(default_factory=list)
 
 
@@ -93,7 +88,6 @@ class AlbumInProgress(BaseModel):
     played_tracks: list[str]
     first_played: str
     last_played: str
-    completion_logged: bool | None = None
 
 
 class AlbumState(BaseModel):

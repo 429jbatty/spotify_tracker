@@ -1,3 +1,4 @@
+from uuid import uuid4
 import sqlite3
 import tempfile
 import unittest
@@ -262,11 +263,12 @@ class DatabaseSchemaTests(unittest.TestCase):
                     [("jacob", "Jacob", 1, 0)],
                 )
                 db.executescript("""
-                    INSERT INTO accounts (id, email, password_hash, created_at)
-                    VALUES (1, 'owner@example.test', 'disabled', '2026-01-01');
+                    INSERT INTO accounts (id, email, created_at)
+                    VALUES (1, 'owner@example.test', '2026-01-01');
                     UPDATE users SET display_name='Existing', owner_account_id=1,
                         spotify_sync_enabled=1 WHERE slug='jacob';
-                    INSERT INTO users (id, slug, display_name, is_active) VALUES (2, 'other', 'Other', 1);
+                    INSERT INTO users (id, slug, display_name, is_active, profile_uuid)
+                    VALUES (2, 'other', 'Other', 1, '825b5ea2-5970-41bd-894d-b62cac79300e');
                     INSERT INTO user_spotify_credentials (user_id, refresh_token) VALUES (1, 'test-token');
                     INSERT INTO albums (id, album_key, artist, name, source, entry_source, metadata_json)
                     VALUES (1, 'A - B', 'A', 'B', 'musicbrainz', 'spotify_sync', '{}');
@@ -276,9 +278,6 @@ class DatabaseSchemaTests(unittest.TestCase):
                     CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT);
                     INSERT INTO app_state VALUES ('last_checked', 'retired-cursor');
                 """)
-                # Databases upgraded in place enforce ownership via the partial
-                # index. Fresh ORM-created tables also have a redundant index.
-                db.execute("DROP INDEX ix_users_owner_account_id")
                 before = list(db.iterdump())
 
             create_schema(url).dispose()
@@ -303,10 +302,13 @@ class DatabaseSchemaTests(unittest.TestCase):
                 with self.assertRaises(sqlite3.IntegrityError):
                     db.execute(insert_album, ("duplicate", "group"))
 
-                db.execute("""INSERT INTO accounts (id, email, password_hash, created_at)
-                              VALUES (1, 'owner@example.test', 'disabled', '2026-01-01')""")
-                add_user = "INSERT INTO users (slug, display_name, is_active, owner_account_id) VALUES (?, 'Profile', 1, ?)"
+                db.execute("""INSERT INTO accounts (id, email, created_at)
+                              VALUES (1, 'owner@example.test', '2026-01-01')""")
+                add_user = (
+                    "INSERT INTO users (slug, display_name, is_active, owner_account_id, profile_uuid) "
+                    "VALUES (?, 'Profile', 1, ?, ?)"
+                )
                 for slug, owner in [("unowned", None), ("owned", 1)]:
-                    db.execute(add_user, (slug, owner))
+                    db.execute(add_user, (slug, owner, str(uuid4())))
                 with self.assertRaises(sqlite3.IntegrityError):
-                    db.execute(add_user, ("duplicate", 1))
+                    db.execute(add_user, ("duplicate", 1, str(uuid4())))

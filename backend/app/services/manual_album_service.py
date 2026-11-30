@@ -5,7 +5,11 @@ from contextvars import copy_context
 from typing import Any
 
 import album_metadata_service
+from backend.app.authorization import AuthorizedProfile
+from backend.app.database.engine import SessionFactory
 from backend.app.database.repositories.album_library import AlbumChange, AlbumLibrary
+from backend.app.database.repositories.album_operation_targets import AlbumTarget, member_targets
+from backend.app.services.auth_service import begin_profile_write, read_profile_snapshot
 from backend.app.services.user_activity_logging import AlbumActivity, emit_activity
 from backend.app.schemas import ManualAlbumCreate
 
@@ -66,14 +70,49 @@ def _metadata_record(request: ManualAlbumCreate) -> dict[str, Any] | None:
 
 
 def create_manual_album(
-    repository: AlbumLibrary,
+    profile: AuthorizedProfile,
+    sessions: SessionFactory,
     request: ManualAlbumCreate,
 ) -> dict[str, Any]:
-    record = _metadata_record(request) or _manual_record(request)
-    user = repository.begin_manual_collection_write()
-    result = repository.add_album(record, listen_date=request.listen_date)
-    _emit_change(user, result.change, _added_events(result.change))
+    manual = _manual_record(request)
+    with sessions() as session:
+        user = read_profile_snapshot(session, profile)
+        repository = AlbumLibrary(session, user)
+        initial = _album_target(repository, manual)
+        previous_members = member_targets(session, user.id)
+
+    prepared = _metadata_record(request) or manual
+
+    with sessions() as session:
+        user = begin_profile_write(session, profile)
+        repository = AlbumLibrary(session, user)
+        if initial is not None and initial != _album_target(repository, manual):
+            raise ValueError("The album changed during metadata lookup. Please try again.")
+        target = _album_target(repository, prepared)
+        _require_current_members(repository, previous_members, target, manual, prepared)
+        identity = user.id, user.slug
+        result = repository.add_album(prepared, listen_date=request.listen_date)
+    _emit_change(identity, result.change, _added_events(result.change))
     return result.record
+
+
+def _album_target(repository: AlbumLibrary, record: dict[str, Any]) -> AlbumTarget | None:
+    album = repository.find_album_to_add(record)
+    return AlbumTarget.from_album(album) if album is not None else None
+
+
+def _require_current_members(
+    repository: AlbumLibrary, previous: list[AlbumTarget], current: AlbumTarget | None,
+    manual: dict[str, Any], prepared: dict[str, Any],
+) -> None:
+    for target in previous:
+        if target == current or target.matches_input(manual) or target.matches_input(prepared):
+            try:
+                album = repository.require_member(target.album_id)
+            except KeyError:
+                album = None
+            if album is None or AlbumTarget.from_album(album) != target:
+                raise ValueError("The album changed during metadata lookup. Please try again.")
 
 
 def _emit_change(user: tuple[int, str], change: AlbumChange, events: list[tuple[str, dict]]) -> None:
@@ -91,21 +130,21 @@ def _added_events(change: AlbumChange) -> list[tuple[str, dict]]:
 
 
 def add_manual_album_listen(repository: AlbumLibrary, album_id: int, listened_at: str) -> dict[str, Any]:
-    user = repository.begin_manual_collection_write()
+    user = repository.user.id, repository.user.slug
     result = repository.add_listen(album_id, listened_at)
     _emit_change(user, result.change, _added_events(result.change))
     return result.record
 
 
 def delete_manual_album_listen(repository: AlbumLibrary, album_id: int, listened_at: str) -> dict[str, Any]:
-    user = repository.begin_manual_collection_write()
+    user = repository.user.id, repository.user.slug
     result = repository.remove_listen(album_id, listened_at)
     _emit_change(user, result.change, [("album_listen_removed", {"listened_at": listened_at})])
     return result.record
 
 
 def delete_manual_album(repository: AlbumLibrary, album_id: int) -> None:
-    user = repository.begin_manual_collection_write()
+    user = repository.user.id, repository.user.slug
     change = repository.remove_album(album_id)
     _emit_change(user, change, [("album_removed", {})])
 
@@ -113,7 +152,7 @@ def delete_manual_album(repository: AlbumLibrary, album_id: int) -> None:
 def update_manual_album_feedback(
     repository: AlbumLibrary, album_id: int, *, rating: int | None, notes: str | None,
 ) -> dict[str, Any]:
-    user = repository.begin_manual_collection_write()
+    user = repository.user.id, repository.user.slug
     result = repository.set_feedback(
         album_id, rating=rating, notes=notes,
     )
@@ -133,7 +172,7 @@ def update_manual_album_feedback(
 def update_manual_album_tags(
     repository: AlbumLibrary, album_id: int, your_tags: list[str],
 ) -> dict[str, Any]:
-    user = repository.begin_manual_collection_write()
+    user = repository.user.id, repository.user.slug
     result = repository.set_tags(album_id, your_tags)
     events = []
     if result.tags_added or result.tags_removed:

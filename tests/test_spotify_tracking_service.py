@@ -6,24 +6,21 @@ from unittest.mock import patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import connect_spotify_fixture, create_schema
 from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
 )
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
-from backend.app.services import spotify_tracking_service
+from backend.app.services.spotify_tracking import entrypoints, workflow
+from backend.app.services.spotify_tracking.models import TrackingFailed
 
 
-class FakeSpotifyAPI:
-    def __init__(self, credentials):
-        self.credentials = credentials
-
+class FakeSpotify:
     def fetch_recent_tracks(self, after_timestamp=None):
         return [
             {
                 "track_spid": "track-1",
-                "track_name": "Track 1",
                 "album_id": "spotify-album-id",
                 "album_name": "Completed Album",
                 "artist": "Artist",
@@ -31,7 +28,6 @@ class FakeSpotifyAPI:
             },
             {
                 "track_spid": "track-2",
-                "track_name": "Track 2",
                 "album_id": "spotify-album-id",
                 "album_name": "Completed Album",
                 "artist": "Artist",
@@ -39,7 +35,7 @@ class FakeSpotifyAPI:
             },
         ]
 
-    def fetch_album_metadata(self, album_id):
+    def fetch_album_facts(self, album_id):
         return {"album_type": "album", "total_tracks": 2}
 
 
@@ -57,23 +53,23 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
                 for slug in ("first", "second"):
                     user = UserRepository(session).create_user(slug=slug, display_name=slug)
                     user.spotify_sync_enabled = True
-                    SpotifyCredentialsRepository(session).upsert_credentials(user_id=user.id, refresh_token=slug)
+                    connect_spotify_fixture(session, user_id=user.id, refresh_token=slug)
 
             with patch.dict("os.environ", {"DATABASE_URL": url}), patch(
                 "backend.app.database.engine.create_engine", wraps=create_engine
             ) as engines, patch.object(
-                spotify_tracking_service, "SpotifyAPI", side_effect=[RuntimeError("offline"), EmptyHistory()]
+                workflow, "create_user_spotify_client", side_effect=[RuntimeError("offline"), EmptyHistory()]
             ):
-                results = spotify_tracking_service.run_tracking_for_all_users()
+                results = entrypoints.run_tracking_for_all_users()
 
-            self.assertEqual(results["first"], {"error": "offline"})
+            self.assertEqual(results["first"], {"error": str(TrackingFailed())})
             self.assertEqual(results["second"]["tracks_fetched"], 0)
             with sessions() as session:
                 users = UserRepository(session)
                 credentials = SpotifyCredentialsRepository(session)
                 first = credentials.get_for_user(users.require_user_by_slug("first").id)
                 second = credentials.get_for_user(users.require_user_by_slug("second").id)
-                self.assertEqual(first.last_sync_error, "offline")
+                self.assertEqual(first.last_sync_error, str(TrackingFailed()))
                 self.assertIsNone(first.last_successful_sync_at)
                 self.assertIsNone(second.last_sync_error)
                 self.assertIsNotNone(second.last_successful_sync_at)
@@ -85,49 +81,50 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
-            session_factory = sessionmaker(bind=create_schema(database_url))
+            session_factory = sessionmaker(bind=create_schema(database_url), autoflush=False)
             with session_factory() as session:
                 user = UserRepository(session).create_user(slug="friend", display_name="Friend")
                 user.spotify_sync_enabled = True
-                SpotifyCredentialsRepository(session).upsert_credentials(
-                    user_id=user.id, refresh_token="refresh-token"
+                connect_spotify_fixture(
+                    session, user_id=user.id, refresh_token="refresh-token"
                 )
             contexts = []
             with patch.dict("os.environ", {"DATABASE_URL": database_url}), \
-                 patch.object(spotify_tracking_service, "SpotifyAPI", side_effect=RuntimeError("offline")), \
-                 patch.object(spotify_tracking_service.logger, "exception", side_effect=lambda *a, **kw: contexts.append(get_contextvars().copy())):
+                 patch.object(workflow, "create_user_spotify_client", side_effect=RuntimeError("offline")), \
+                 patch.object(entrypoints.logger, "error", side_effect=lambda *a, **kw: contexts.append(get_contextvars().copy())):
                 with self.assertRaises(RuntimeError):
-                    spotify_tracking_service.run_tracking_for_user("friend")
+                    entrypoints.sync_scheduled_profile("friend", open_session=session_factory)
             self.assertEqual(contexts[0]["sync_phase"], "initialize_spotify_client")
-            self.assertFalse(contexts[0]["album_state_saved"])
+            self.assertFalse(contexts[0]["checkpoint_committed"])
 
-    def test_sync_failure_reports_phase_after_state_is_saved(self):
+    def test_sync_failure_reports_phase_and_rolls_back_state(self):
         from structlog.contextvars import get_contextvars
 
         with tempfile.TemporaryDirectory() as temp_dir:
             database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
-            session_factory = sessionmaker(bind=create_schema(database_url))
+            session_factory = sessionmaker(bind=create_schema(database_url), autoflush=False)
             with session_factory() as session:
                 user = UserRepository(session).create_user(slug="friend", display_name="Friend")
                 user.spotify_sync_enabled = True
-                SpotifyCredentialsRepository(session).upsert_credentials(
-                    user_id=user.id, refresh_token="refresh-token"
+                connect_spotify_fixture(
+                    session, user_id=user.id, refresh_token="refresh-token"
                 )
             contexts = []
             with patch.dict("os.environ", {"DATABASE_URL": database_url}), \
-                 patch.object(spotify_tracking_service, "SpotifyAPI", FakeSpotifyAPI), \
-                 patch("tracking.meta.get_album_metadata", return_value={"artist": "Artist", "name": "Completed Album", "source": "musicbrainz"}), \
-                 patch.object(SpotifyCredentialsRepository, "record_sync_success", side_effect=RuntimeError("failure")), \
-                 patch.object(spotify_tracking_service.logger, "exception", side_effect=lambda *a, **kw: contexts.append(get_contextvars().copy())):
+                 patch.object(workflow, "create_user_spotify_client", return_value=FakeSpotify()), \
+                 patch("album_metadata_service.get_album_metadata", return_value={"artist": "Artist", "name": "Completed Album", "source": "musicbrainz"}), \
+                 patch.object(SpotifyCredentialsRepository, "stage_sync_success", side_effect=RuntimeError("failure")), \
+                 patch.object(entrypoints.logger, "error", side_effect=lambda *a, **kw: contexts.append(get_contextvars().copy())):
                 with self.assertRaises(RuntimeError):
-                    spotify_tracking_service.run_tracking_for_user("friend")
-            self.assertEqual(contexts[0]["sync_phase"], "record_sync_success")
-            self.assertTrue(contexts[0]["album_state_saved"])
+                    entrypoints.sync_scheduled_profile("friend", open_session=session_factory)
+            self.assertEqual(contexts[0]["sync_phase"], "stage_sync_success")
+            self.assertFalse(contexts[0]["checkpoint_committed"])
             with session_factory() as session:
                 state = AlbumStateRepository(session, UserRepository(session).require_user_by_slug("friend")).load()
-                self.assertIn("Artist - Completed Album", state["completed_albums"])
+                self.assertEqual(state["completed_albums"], {})
+                self.assertIsNone(state["last_checked"])
 
-    def test_run_tracking_for_user_updates_user_scoped_state(self):
+    def test_scheduled_sync_updates_user_scoped_state(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
             engine = create_schema(database_url)
@@ -143,22 +140,22 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
                 )
                 user.spotify_sync_enabled = True
                 user_id = user.id
-                SpotifyCredentialsRepository(session).upsert_credentials(
-                    user_id=user_id,
+                connect_spotify_fixture(
+                    session, user_id=user_id,
                     refresh_token="refresh-token",
                 )
 
             with patch.dict("os.environ", {"DATABASE_URL": database_url}):
-                with patch.object(spotify_tracking_service, "SpotifyAPI", FakeSpotifyAPI):
+                with patch.object(workflow, "create_user_spotify_client", return_value=FakeSpotify()):
                     with patch(
-                        "tracking.meta.get_album_metadata",
+                        "album_metadata_service.get_album_metadata",
                         return_value={
                             "artist": "Artist",
                             "name": "Completed Album",
                             "source": "musicbrainz",
                         },
                     ):
-                        result = spotify_tracking_service.run_tracking_for_user("friend")
+                        result = entrypoints.sync_scheduled_profile("friend", open_session=session_factory)
 
             with session_factory() as session:
                 loaded = AlbumStateRepository(session, UserRepository(session).require_user_by_slug("friend")).load()

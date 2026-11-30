@@ -7,9 +7,11 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import connect_spotify_fixture, create_schema, seed_album_state
+from tests.google_account_fixture import create_google_account
 from backend.app.main import create_app
 from backend.app.database.models import Album
+from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services import auth_service
@@ -40,13 +42,9 @@ class ApiAlbumActionTests(unittest.TestCase):
 
         with session_factory() as session:
             repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-            repository.replace(state or sample_album_state())
+            seed_album_state(session, repository.user, state or sample_album_state())
             album = next(iter(repository.load()["completed_albums"].values()))
-            account = auth_service.create_account(
-                session,
-                email="owner@example.com",
-                password="correct-horse-battery-staple",
-            )
+            account = create_google_account(session, email="owner@example.com")
             repository.user.owner_account_id = account.id
             token = auth_service.create_session(session, account=account)
             session.commit()
@@ -67,9 +65,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
             sessions = client.app.state.session_factory
             with sessions() as session:
-                account = auth_service.create_account(
-                    session, email="other@example.test", password="fixture-password",
-                )
+                account = create_google_account(session, email="other@example.test")
                 other_token = auth_service.create_session(session, account=account)
                 session.commit()
 
@@ -98,7 +94,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.refresh_album_record",
+                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
                 return_value={
                     "artist": "Artist",
                     "name": "Canonical Title",
@@ -114,7 +110,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             self.assertEqual(payload["release_year"], 2001)
             self.assertEqual(payload["listen_history"], ["2026-04-01T10:00:00.000Z"])
 
-    def test_scoped_refresh_keeps_manual_identity_updated_during_remote_lookup(self):
+    def test_scoped_refresh_merges_against_catalog_updates_during_remote_lookup(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             state = sample_album_state()
             state["completed_albums"]["Artist - Old Title"]["_manual_input_identity"] = "original"
@@ -124,15 +120,18 @@ class ApiAlbumActionTests(unittest.TestCase):
             def update_identity_during_lookup(*_args, **_kwargs):
                 with sessions() as other_session:
                     album = other_session.get(Album, album_id)
-                    album.metadata_json = {**album.metadata_json, "_manual_input_identity": "concurrent"}
+                    album.label = "Concurrent label"
+                    album.metadata_json = {
+                        **album.metadata_json, "_manual_input_identity": "concurrent", "genres": ["Jazz"],
+                    }
                     other_session.commit()
                 return {
-                    "artist": "Artist", "name": "Old Title", "release_year": 2001,
+                    "artist": "Artist", "name": "Old Title", "release_year": 2001, "label": None,
                     "source": "musicbrainz",
                 }
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.refresh_album_record",
+                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
                 side_effect=update_identity_during_lookup,
             ):
                 response = client.post(f"/api/users/jacob/albums/{album_id}/refresh-metadata")
@@ -142,13 +141,15 @@ class ApiAlbumActionTests(unittest.TestCase):
             with sessions() as session:
                 album = session.get(Album, album_id)
                 self.assertEqual(album.metadata_json["_manual_input_identity"], "concurrent")
+                self.assertEqual(album.metadata_json["genres"], ["Jazz"])
+                self.assertEqual(album.label, "Concurrent label")
 
     def test_failed_refresh_does_not_partially_update_album(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client, album_id, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.refresh_album_record",
+                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
                 side_effect=LookupError("No metadata returned."),
             ):
                 response = client.post(f"/api/albums/{album_id}/refresh-metadata")
@@ -392,7 +393,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 created = client.post("/api/albums", json=payload)
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.refresh_album_record",
+                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
                 return_value=canonical_metadata,
             ):
                 refreshed = client.post(
@@ -471,6 +472,56 @@ class ApiAlbumActionTests(unittest.TestCase):
         self.assertEqual(payload["release_year"], 1999)
         self.assertEqual(payload["label"], "New Label")
         self.assertEqual(payload["listen_history"], ["2026-04-01T10:00:00.000Z"])
+
+    def test_metadata_edit_and_refresh_keep_the_key_of_a_spotify_created_edition(self):
+        state = sample_album_state()
+        state["completed_albums"]["Artist - Old Title"]["release_group_mbid"] = "first-group"
+        listened_at = "2026-04-02T10:00:00.000Z"
+        edition_key = "Artist - Old Title [second-g]"
+        metadata = {
+            "artist": "Artist", "name": "Old Title", "release_group_mbid": "second-group",
+            "image_url": "https://example.test/art.jpg", "source": "musicbrainz",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client, first_id, _ = self._client(temp_dir, state=state)
+            sessions = client.app.state.session_factory
+            with sessions() as session:
+                user = UserRepository(session).require_user_by_slug("jacob")
+                user.spotify_sync_enabled = True
+                connect_spotify_fixture(
+                    session, user_id=user.id, refresh_token="fixture-token", spotify_user_id="fixture-account",
+                )
+            with patch(
+                "backend.app.services.spotify_tracking.workflow.create_user_spotify_client",
+            ) as spotify, patch("album_metadata_service.get_album_metadata", return_value=metadata):
+                spotify.return_value.fetch_recent_tracks.return_value = [{
+                    "album_id": "edition", "album_name": "Old Title (Edition)", "artist": "Artist",
+                    "track_spid": "track", "played_at": listened_at,
+                }]
+                spotify.return_value.fetch_album_facts.return_value = {"album_type": "album", "total_tracks": 1}
+                sync = client.post("/api/users/jacob/spotify/sync")
+            self.assertEqual(sync.status_code, 200, sync.text)
+            records = client.get("/api/album-state").json()["completed_albums"]
+            edition_id = records[edition_key]["id"]
+            self.assertNotEqual(edition_id, first_id)
+
+            edited = client.patch(f"/api/albums/{edition_id}", json={"label": "Edited Label"})
+            self.assertEqual(edited.status_code, 200, edited.text)
+            self.assertEqual(edited.json()["album_key"], edition_key)
+            self.assertEqual(edited.json()["label"], "Edited Label")
+
+            with sessions() as session:
+                library = AlbumLibrary(session, UserRepository(session).require_user_by_slug("jacob"))
+                self.assertEqual(library.replace_catalog_metadata_for_refresh(
+                    edition_key, {**metadata, "label": "Refreshed Label"},
+                ), edition_key)
+            records = client.get("/api/album-state").json()["completed_albums"]
+            self.assertEqual(records["Artist - Old Title"]["listen_history"], ["2026-04-01T10:00:00.000Z"])
+            edition = records[edition_key]
+            self.assertEqual(edition["listen_history"], [listened_at])
+            self.assertEqual(edition["image_url"], metadata["image_url"])
+            self.assertEqual(edition["label"], "Refreshed Label")
+            self.assertEqual(edition["release_group_mbid"], "second-group")
 
     def test_metadata_edit_duplicate_key_returns_merge_candidate(self):
         state = sample_album_state()
@@ -679,7 +730,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             ]["id"]
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.refresh_album_record",
+                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
                 return_value={
                     "artist": "The Jimi Hendrix Experience",
                     "name": "Electric Ladyland",

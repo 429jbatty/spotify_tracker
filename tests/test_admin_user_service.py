@@ -5,7 +5,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, seed_album_state
 from backend.app.database.models import (
     Album,
     AlbumCreditFact,
@@ -55,8 +55,7 @@ class AdminUserServiceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
             with session_factory() as session:
-                default_repo = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                default_repo.replace(sample_album_state())
+                seed_album_state(session, UserRepository(session).ensure_default_user(), sample_album_state())
 
                 friend = UserRepository(session).create_user(
                     slug="friend",

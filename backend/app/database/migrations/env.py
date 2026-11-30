@@ -8,6 +8,18 @@ from backend.app.database.models import Base
 
 
 def run_migrations(connection: Connection) -> None:
+    # A SQLite batch rebuild drops the original table. Suspend FK enforcement
+    # on this migration connection, then validate all references before commit.
+    connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+    connection.commit()
+    try:
+        _run_transactional_migrations(connection)
+    finally:
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+        connection.commit()
+
+
+def _run_transactional_migrations(connection: Connection) -> None:
     # sqlite3's legacy transaction mode does not BEGIN for DDL. Put the
     # schema changes and Alembic's revision updates in the same transaction.
     with connection.begin():
@@ -20,6 +32,8 @@ def run_migrations(connection: Connection) -> None:
         )
         with context.begin_transaction():
             context.run_migrations()
+        if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is not None:
+            raise CommandError("SQLite foreign-key integrity check failed during migration.")
 
 
 if context.is_offline_mode():

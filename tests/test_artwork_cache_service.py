@@ -8,7 +8,7 @@ from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, seed_album_state
 from backend.app.database.models import Album
 from backend.app.database.repositories.album_catalog import AlbumCatalog
 from backend.app.database.repositories.album_state import AlbumStateRepository
@@ -51,8 +51,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
         session = session_factory()
         user = UserRepository(session).ensure_default_user()
-        repository = AlbumStateRepository(session, user)
-        repository.replace(sample_album_state())
+        seed_album_state(session, user, sample_album_state())
         return session, AlbumCatalog(session)
 
     def test_successful_download_updates_local_path(self):

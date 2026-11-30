@@ -12,6 +12,7 @@ from backend.app.database.models import Album, AlbumListen, ImportedListeningEve
 from backend.app.database.repositories.album_catalog import (
     AlbumCatalog,
     apply_catalog_fields,
+    normalize_catalog_replacement,
     preserve_manual_input_identity,
 )
 from backend.app.database.repositories.album_library_entries import (
@@ -71,14 +72,6 @@ class AlbumLibrary:
         self.session = session
         self.user = user
         self.catalog = AlbumCatalog(session)
-
-    def begin_manual_collection_write(self) -> tuple[int, str]:
-        # Serialize the change check and write after the remote metadata lookup.
-        connection = self.session.connection()
-        if connection.connection.driver_connection.in_transaction:
-            raise RuntimeError("Manual activity requires a fresh SQLite write transaction")
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
-        return self.user.id, self.user.slug
 
     def require_member(self, album_id: int) -> Album:
         album, _ = self._require_entry(album_id)
@@ -159,8 +152,17 @@ class AlbumLibrary:
     def add_album(
         self, record: dict[str, Any], listen_date: str | None = None,
     ) -> AlbumWriteResult:
+        album, change = self.stage_album(record, listen_date=listen_date)
+        return AlbumWriteResult(self._commit_record(album), change)
+
+    def find_album_to_add(self, record: dict[str, Any]) -> Album | None:
+        return self.find_manual_input(record) or self.catalog.resolve_identity(record)
+
+    def stage_album(
+        self, record: dict[str, Any], *, listen_date: str | None,
+    ) -> tuple[Album, AlbumChange]:
         key, normalized = normalize_album_record(record)
-        album = self.find_manual_input(normalized) or self.catalog.resolve_identity(normalized)
+        album = self.find_album_to_add(normalized)
         album = self.catalog.enrich_or_create(normalized, album, key=key)
         user_id = self.user.id
         membership_added = ensure_membership(self.session, user_id, album.id)
@@ -173,19 +175,20 @@ class AlbumLibrary:
         )
         CreditRepository(self.session).stage_changed_album_credits([album.id])
         change = AlbumChange(album.id, album.artist, album.name, membership_added, listens_added)
-        self.session.commit()
-        return AlbumWriteResult(self.record_for(album), change)
+        return album, change
 
     def add_listen(self, album_id: int, listened_at: str) -> AlbumWriteResult:
         album = self.catalog.require_by_id(album_id)
+        change = self.stage_album_listen(album, listened_at)
+        return AlbumWriteResult(self._commit_record(album), change)
+
+    def stage_album_listen(self, album: Album, listened_at: str) -> AlbumChange:
         membership_added = ensure_membership(self.session, self.user.id, album.id)
         added = stage_listen_if_new(self.session, self.user.id, album, listened_at)
-        change = AlbumChange(
+        return AlbumChange(
             album.id, album.artist, album.name, membership_added,
             (listened_at,) if added else (),
         )
-        self.session.commit()
-        return AlbumWriteResult(self.record_for(album), change)
 
     def set_tags(self, album_id: int, tags: list[str]) -> AlbumTagsResult:
         album, membership = self._require_entry(album_id)
@@ -195,21 +198,30 @@ class AlbumLibrary:
         after = set(normalized)
         membership.your_tags = normalized
         change = AlbumChange(album.id, album.artist, album.name)
-        self.session.commit()
         return AlbumTagsResult(
-            self.record_for(album), change, sorted(after - before), sorted(before - after),
+            self._commit_record(album), change, sorted(after - before), sorted(before - after),
         )
 
     def set_feedback(self, album_id: int, *, rating: int | None, notes: str | None) -> AlbumFeedbackResult:
         album, membership = self._require_entry(album_id)
+        rating_change, note_change = self._stage_feedback(membership, rating=rating, notes=notes)
+        change = AlbumChange(album.id, album.artist, album.name)
+        return AlbumFeedbackResult(self._commit_record(album), change, rating_change, note_change)
+
+    def stage_album_feedback(self, album: Album, *, rating: int | None, notes: str | None) -> None:
+        _, membership = self._require_entry(album.id)
+        self._stage_feedback(membership, rating=rating, notes=notes)
+
+    @staticmethod
+    def _stage_feedback(
+        membership: UserAlbum, *, rating: int | None, notes: str | None,
+    ) -> tuple[str | None, str | None]:
         normalized_notes = notes.strip() if isinstance(notes, str) else None
         rating_change = _feedback_change(membership.rating, rating)
         note_change = _feedback_change(membership.notes, normalized_notes)
         membership.rating = rating
         membership.notes = normalized_notes
-        change = AlbumChange(album.id, album.artist, album.name)
-        self.session.commit()
-        return AlbumFeedbackResult(self.record_for(album), change, rating_change, note_change)
+        return rating_change, note_change
 
     def patch_metadata(self, album_id: int, fields: dict[str, Any]) -> dict[str, Any]:
         album = self.require_member(album_id)
@@ -219,8 +231,7 @@ class AlbumLibrary:
         }
         self.catalog.replace_record(album, record)
         CreditRepository(self.session).stage_changed_album_credits([album.id])
-        self.session.commit()
-        return self.record_for(album)
+        return self._commit_record(album)
 
     def replace_metadata(self, album_id: int, refreshed_record: dict[str, Any]) -> dict[str, Any]:
         # Reload shared fields that could have changed during remote enrichment.
@@ -235,8 +246,7 @@ class AlbumLibrary:
 
         self.catalog.replace_record(album, record)
         CreditRepository(self.session).stage_changed_album_credits([album.id])
-        self.session.commit()
-        return self.record_for(album)
+        return self._commit_record(album)
 
     def replace_catalog_metadata_for_refresh(
         self, album_key: str, refreshed_record: dict[str, Any],
@@ -245,7 +255,7 @@ class AlbumLibrary:
         # Another writer may have renamed the key or updated the row during lookup.
         album = self.catalog.require_by_key(album_key, refresh=True)
         record = preserve_manual_input_identity(album, refreshed_record)
-        key, normalized = normalize_album_record(record)
+        key, normalized = normalize_catalog_replacement(album, record)
         duplicate = self.catalog.resolve_identity(record)
         if duplicate is not None and duplicate.id != album.id:
             # Maintenance stages the target before the scoped merge checks memberships.
@@ -287,8 +297,14 @@ class AlbumLibrary:
         delete_memberships_and_listens(self.session, user_id, [source_id])
         self.session.flush()
         self.catalog.delete_albums_without_memberships([source_id])
+        return self._commit_record(target)
+
+    def _commit_record(self, album: Album) -> dict[str, Any]:
+        # Read the response while the same transaction still protects its scope.
+        self.session.flush()
+        record = self.record_for(album)
         self.session.commit()
-        return self.record_for(target)
+        return record
 
     def remove_album(self, album_id: int) -> AlbumChange:
         album = self.require_member(album_id)
@@ -307,8 +323,7 @@ class AlbumLibrary:
 
         change = AlbumChange(album.id, album.artist, album.name)
         self.session.delete(listen)
-        self.session.commit()
-        return AlbumWriteResult(self.record_for(album), change)
+        return AlbumWriteResult(self._commit_record(album), change)
 
 
 def _feedback_change(before: Any, after: Any) -> str | None:

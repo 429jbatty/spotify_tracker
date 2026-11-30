@@ -22,7 +22,6 @@ vi.mock("./services/albumApi", () => ({
   fetchAlbumState: vi.fn(),
   fetchSpotifyStatus: vi.fn(),
   fetchCurrentAccount: vi.fn().mockRejectedValue(new Error("No active session")),
-  getOwnedProfileSlugs: vi.fn(() => []),
   fetchUsers: vi.fn(),
   login: vi.fn(),
   setSelectedUserSlug: vi.fn(),
@@ -43,7 +42,10 @@ vi.mock("./components/splash/SplashPage", () => ({
   ),
 }));
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 function CurrentPath() {
   const location = useLocation();
@@ -76,7 +78,7 @@ describe("profile creation route", () => {
   });
 
   it("sends a first-time Google account directly to profile creation", async () => {
-    fetchCurrentAccount.mockResolvedValueOnce({ profile_slugs: [] });
+    fetchCurrentAccount.mockResolvedValueOnce({ profiles: [] });
     render(
       <MemoryRouter initialEntries={["/auth/callback"]}>
         <App />
@@ -89,8 +91,11 @@ describe("profile creation route", () => {
     });
   });
 
-  it("routes an invalid multi-profile account to an ownership error", async () => {
-    fetchCurrentAccount.mockResolvedValueOnce({ profile_slugs: ["first", "second"] });
+  it("routes a returning Google account to its owned profile", async () => {
+    fetchCurrentAccount.mockResolvedValueOnce({
+      profiles: [{ slug: "returning", display_name: "Returning" }],
+    });
+    fetchUsers.mockResolvedValue([]);
     render(
       <MemoryRouter initialEntries={["/auth/callback"]}>
         <App />
@@ -99,7 +104,7 @@ describe("profile creation route", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("current-path")).toHaveTextContent("/?ownership_error=multiple_profiles");
+      expect(screen.getByTestId("current-path")).toHaveTextContent("/returning/discovery");
     });
   });
 
@@ -116,10 +121,27 @@ describe("profile creation route", () => {
     });
   });
 
+  it("leaves an old cached profile read-only after the account request rejects", async () => {
+    localStorage.setItem("spotify_tracker_owned_profiles", '["former-owner"]');
+    fetchUsers.mockResolvedValue([{ slug: "former-owner", display_name: "Former Owner" }]);
+    fetchCurrentAccount.mockRejectedValue(new Error("No active session"));
+    fetchAlbumState.mockResolvedValue({ completed_albums: {} });
+    fetchSpotifyStatus.mockClear();
+    render(
+      <MemoryRouter initialEntries={["/former-owner/discovery"]}>
+        <App />
+      </MemoryRouter>
+    );
+
+    await screen.findByRole("tab", { name: "Discovery" });
+    expect(screen.queryByRole("button", { name: "Connect Spotify" })).not.toBeInTheDocument();
+    expect(fetchSpotifyStatus).not.toHaveBeenCalled();
+  });
+
   it("starts Spotify authorization from an empty owned profile", async () => {
     const user = userEvent.setup();
     fetchUsers.mockResolvedValue([{ slug: "owner", display_name: "Owner" }]);
-    fetchCurrentAccount.mockResolvedValue({ profile_slugs: ["owner"] });
+    fetchCurrentAccount.mockResolvedValue({ profiles: [{ slug: "owner", display_name: "Owner" }] });
     fetchAlbumState.mockResolvedValue({ completed_albums: {} });
     fetchSpotifyStatus.mockResolvedValue({ connected: false, spotify_sync_eligible: true });
     spotifyConnectUrl.mockResolvedValue(null);

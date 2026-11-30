@@ -1,7 +1,6 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api";
 const SELECTED_USER_STORAGE_KEY = "spotify_tracker_user_slug";
 const AUTH_SESSION_STORAGE_KEY = "spotify_tracker_auth_session";
-const OWNED_PROFILE_STORAGE_KEY = "spotify_tracker_owned_profiles";
 const MANUAL_ALBUM_CREATE_TIMEOUT_MS = 12_000;
 
 function joinUrl(baseUrl, path) {
@@ -11,30 +10,6 @@ function joinUrl(baseUrl, path) {
 function authHeaders() {
   const token = window.localStorage.getItem(AUTH_SESSION_STORAGE_KEY);
   return token ? { Authorization: `Bearer ${token}` } : {};
-}
-
-function storeAuthenticatedSession(payload) {
-  if (payload?.session_token) {
-    window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, payload.session_token);
-  }
-  window.localStorage.setItem(
-    OWNED_PROFILE_STORAGE_KEY,
-    JSON.stringify(payload?.profile_slugs || [payload?.slug].filter(Boolean))
-  );
-  return payload;
-}
-
-export function getOwnedProfileSlugs() {
-  try {
-    return JSON.parse(window.localStorage.getItem(OWNED_PROFILE_STORAGE_KEY) || "[]");
-  } catch {
-    return [];
-  }
-}
-
-function clearAuthenticatedSession() {
-  window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
-  window.localStorage.removeItem(OWNED_PROFILE_STORAGE_KEY);
 }
 
 async function requestJson(path, options = {}) {
@@ -138,10 +113,10 @@ export async function fetchUsers() {
 }
 
 export async function createUser(payload) {
-  return storeAuthenticatedSession(await requestJson("/users", {
+  return requestJson("/users", {
     method: "POST",
     body: JSON.stringify(payload),
-  }));
+  });
 }
 
 export async function beginGoogleSignIn() {
@@ -152,21 +127,19 @@ export function storeGoogleSessionFromFragment(fragment = window.location.hash) 
   const params = new URLSearchParams(fragment.replace(/^#/, ""));
   const sessionToken = params.get("session_token");
   if (!sessionToken) throw new Error("Google sign-in did not return a session.");
-  return storeAuthenticatedSession({
-    session_token: sessionToken,
-    profile_slugs: [],
-  });
+  window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, sessionToken);
 }
 
 export async function fetchCurrentAccount() {
-  return storeAuthenticatedSession(await requestJson("/auth/me"));
+  window.localStorage.removeItem("spotify_tracker_owned_profiles");
+  return requestJson("/auth/me");
 }
 
 export async function signOut() {
   try {
     await requestJson("/auth/logout", { method: "POST" });
   } finally {
-    clearAuthenticatedSession();
+    window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
   }
 }
 

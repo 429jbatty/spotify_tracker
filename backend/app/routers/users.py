@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Header, HTTPException, status
+from fastapi import APIRouter, HTTPException, status
 
 from backend.app.services import metadata_refresh_logging
-from backend.app.dependencies import AppSession
-from backend.app.database.repositories.album_library import AlbumLibrary
+from backend.app.dependencies import (
+    AppSession, AppSessions, AuthenticatedAccount, DetachedOwnedProfile, OwnedAlbumLibrary, OwnedProfile,
+)
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services.manual_album_service import (
@@ -21,7 +22,6 @@ from backend.app.schemas import (
     UserAlbumFeedbackUpdate,
     User,
     UserCreate,
-    ProfileCreateResponse,
     UserAlbumTagsUpdate,
 )
 from backend.app.services import auth_service
@@ -38,27 +38,18 @@ def _user_payload(user) -> dict:
     }
 
 
-def _require_owner(session, user_slug: str, authorization: str | None):
-    return auth_service.require_profile_owner(
-        session,
-        user_slug=user_slug,
-        authorization=authorization,
-    )
-
-
 @router.get("", response_model=list[User])
 def list_users(session: AppSession) -> list:
     return [_user_payload(user) for user in UserRepository(session).list_users_with_default()]
 
 
-@router.post("", response_model=ProfileCreateResponse, status_code=status.HTTP_201_CREATED)
-def create_user(session: AppSession, request: UserCreate, authorization: str | None = Header(default=None)) -> object:
+@router.post("", response_model=User, status_code=status.HTTP_201_CREATED)
+def create_user(session: AppSession, account: AuthenticatedAccount, request: UserCreate) -> User:
     try:
-        account = auth_service.require_account(session, authorization=authorization)
-        user, token = auth_service.create_owned_profile(
+        user = auth_service.create_owned_profile(
             session, account=account, slug=request.slug, display_name=request.display_name,
         )
-        return ProfileCreateResponse(session_token=token, **_user_payload(user))
+        return User(**_user_payload(user))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
@@ -76,11 +67,10 @@ def get_user_album_state(session: AppSession, user_slug: str) -> AlbumState:
 @router.get("/{user_slug}/export", response_model=AlbumState)
 def export_user_album_state(
     session: AppSession,
-    user_slug: str,
-    authorization: str | None = Header(default=None),
+    profile: OwnedProfile,
 ) -> AlbumState:
     """Return an owner-only portable snapshot of a profile's album history."""
-    user = _require_owner(session, user_slug, authorization)
+    user = auth_service.require_current_profile(session, profile)
     return AlbumState.model_validate(AlbumStateRepository(session, user).load())
 
 
@@ -90,15 +80,12 @@ def export_user_album_state(
     status_code=status.HTTP_201_CREATED,
 )
 def create_user_album(
-    session: AppSession,
-    user_slug: str,
+    profile: DetachedOwnedProfile,
+    sessions: AppSessions,
     request: ManualAlbumCreate,
-    authorization: str | None = Header(default=None),
 ) -> dict:
     try:
-        user = _require_owner(session, user_slug, authorization)
-        repository = AlbumLibrary(session, user)
-        return create_manual_album(repository, request)
+        return create_manual_album(profile, sessions, request)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except ValueError as exc:
@@ -107,15 +94,11 @@ def create_user_album(
 
 @router.post("/{user_slug}/albums/{album_id}/listens", response_model=CompletedAlbum)
 def add_user_album_listen(
-    session: AppSession,
-    user_slug: str,
+    repository: OwnedAlbumLibrary,
     album_id: int,
     request: AlbumListenCreate,
-    authorization: str | None = Header(default=None),
 ) -> dict:
     try:
-        user = _require_owner(session, user_slug, authorization)
-        repository = AlbumLibrary(session, user)
         return add_manual_album_listen(repository, album_id, request.listened_at)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -123,15 +106,11 @@ def add_user_album_listen(
 
 @router.delete("/{user_slug}/albums/{album_id}/listens", response_model=CompletedAlbum)
 def delete_user_album_listen(
-    session: AppSession,
-    user_slug: str,
+    repository: OwnedAlbumLibrary,
     album_id: int,
     request: AlbumListenDelete,
-    authorization: str | None = Header(default=None),
 ) -> dict:
     try:
-        user = _require_owner(session, user_slug, authorization)
-        repository = AlbumLibrary(session, user)
         return delete_manual_album_listen(repository, album_id, request.listened_at)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -139,15 +118,11 @@ def delete_user_album_listen(
 
 @router.put("/{user_slug}/albums/{album_id}/your-tags", response_model=CompletedAlbum)
 def update_user_album_tags(
-    session: AppSession,
-    user_slug: str,
+    repository: OwnedAlbumLibrary,
     album_id: int,
     request: UserAlbumTagsUpdate,
-    authorization: str | None = Header(default=None),
 ) -> dict:
     try:
-        user = _require_owner(session, user_slug, authorization)
-        repository = AlbumLibrary(session, user)
         return update_manual_album_tags(repository, album_id, request.your_tags)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -157,15 +132,11 @@ def update_user_album_tags(
 
 @router.put("/{user_slug}/albums/{album_id}/your-feedback", response_model=CompletedAlbum)
 def update_user_album_feedback(
-    session: AppSession,
-    user_slug: str,
+    repository: OwnedAlbumLibrary,
     album_id: int,
     request: UserAlbumFeedbackUpdate,
-    authorization: str | None = Header(default=None),
 ) -> dict:
     try:
-        user = _require_owner(session, user_slug, authorization)
-        repository = AlbumLibrary(session, user)
         return update_manual_album_feedback(
             repository,
             album_id,
@@ -178,18 +149,14 @@ def update_user_album_feedback(
 
 @router.post("/{user_slug}/albums/{album_id}/refresh-metadata", response_model=CompletedAlbum)
 def refresh_user_album_metadata(
-    session: AppSession,
-    user_slug: str,
+    profile: DetachedOwnedProfile,
+    sessions: AppSessions,
     album_id: int,
     request: AlbumRefreshRequest | None = None,
-    authorization: str | None = Header(default=None),
 ) -> dict:
     try:
-        user = _require_owner(session, user_slug, authorization)
-        repository = AlbumLibrary(session, user)
-        album = repository.require_member(album_id)
         return metadata_refresh_logging.refresh_album(
-            repository, album, spotify_url=request.spotify_url if request else None,
+            profile, sessions, album_id, spotify_url=request.spotify_url if request else None,
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -201,15 +168,11 @@ def refresh_user_album_metadata(
 
 @router.patch("/{user_slug}/albums/{album_id}", response_model=CompletedAlbum)
 def update_user_album(
-    session: AppSession,
-    user_slug: str,
+    repository: OwnedAlbumLibrary,
     album_id: int,
     request: AlbumMetadataUpdate,
-    authorization: str | None = Header(default=None),
 ) -> dict:
     try:
-        user = _require_owner(session, user_slug, authorization)
-        repository = AlbumLibrary(session, user)
         return repository.patch_metadata(
             album_id,
             request.model_dump(exclude_unset=True),
@@ -222,15 +185,11 @@ def update_user_album(
 
 @router.post("/{user_slug}/albums/{album_id}/merge", response_model=CompletedAlbum)
 def merge_user_album(
-    session: AppSession,
-    user_slug: str,
+    repository: OwnedAlbumLibrary,
     album_id: int,
     request: AlbumMergeRequest,
-    authorization: str | None = Header(default=None),
 ) -> dict:
     try:
-        user = _require_owner(session, user_slug, authorization)
-        repository = AlbumLibrary(session, user)
         return repository.merge(album_id, request.target_album_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -240,13 +199,10 @@ def merge_user_album(
 
 @router.delete("/{user_slug}/albums/{album_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_user_album(
-    session: AppSession,
-    user_slug: str,
+    repository: OwnedAlbumLibrary,
     album_id: int,
-    authorization: str | None = Header(default=None),
 ) -> None:
     try:
-        user = _require_owner(session, user_slug, authorization)
-        delete_manual_album(AlbumLibrary(session, user), album_id)
+        delete_manual_album(repository, album_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))

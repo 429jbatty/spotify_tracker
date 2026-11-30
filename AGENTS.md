@@ -8,10 +8,11 @@ the data to a React/Vite frontend.
 ## Architecture Map
 
 ```text
-Spotify tracking job
-  -> tracking.py completion logic
-  -> album_metadata_service.py / musicbrainz_client.py enrichment
-  -> AlbumStateRepository / AlbumLibrary / AlbumCatalog
+Spotify sync route or tracking job
+  -> backend/app/services/spotify_tracking/entrypoints.py
+  -> workflow.py snapshot, preparation, and atomic commit
+     -> preparation.py uses clients/spotify_user.py, completion.py, and shared metadata enrichment
+     -> repositories stage listens, progress, and sync status
   -> SQLite
   -> FastAPI routers in backend/app/routers
   -> frontend/src/services/albumApi.js
@@ -31,8 +32,9 @@ and app state are user-scoped.
 - Persistence: change models, schema initialization, and repositories under
   `backend/app/database/` as needed. Do not bypass repository behavior for
   normal app writes.
-- Spotify tracking: start in `backend/app/services/spotify_tracking_service.py`,
-  `backend/app/jobs/`, and `tracking.py`.
+- Spotify tracking: start in `backend/app/services/spotify_tracking/entrypoints.py`
+  and `workflow.py`. Find provider work in `preparation.py`, calculations in
+  `completion.py`, and user Spotify API calls in `backend/app/clients/spotify_user.py`.
 - MusicBrainz metadata: use `album_metadata_service.py` for matching/shaping
   and `musicbrainz_client.py` for API calls, retries, and rate limiting.
 - Artwork caching: use `backend/app/services/artwork_cache_service.py` and the
@@ -116,7 +118,7 @@ and app state are user-scoped.
 
 ## Sharp Edges
 
-- The root modules are still active. `main.py`, `tracking.py`,
+- The root modules are still active. `main.py`,
   `album_metadata_service.py`, `metadata_refresh_service.py`, and
   `musicbrainz_client.py` are not dead code.
 - Metadata refresh must preserve listen history and user-specific fields.

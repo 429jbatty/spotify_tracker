@@ -5,10 +5,9 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, seed_album_state
 from backend.app.database.models import Album
 from backend.app.main import create_app
-from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
@@ -56,8 +55,7 @@ class ApiAlbumStateTests(unittest.TestCase):
             )
 
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
+                seed_album_state(session, UserRepository(session).ensure_default_user(), sample_album_state())
 
             with patch.dict(
                 "os.environ",
@@ -94,9 +92,11 @@ class ApiAlbumStateTests(unittest.TestCase):
         self.assertEqual(album["source"], "musicbrainz")
         self.assertEqual(album["entry_source"], "spotify_sync")
 
-    def test_album_state_endpoint_fills_missing_album_identity_from_key(self):
+    def test_album_state_endpoint_reports_unknown_source_for_album_without_provenance(self):
         state = sample_album_state()
         state["completed_albums"]["Soft Soundscapes - River"] = {
+            "artist": "Soft Soundscapes",
+            "name": "River",
             "listen_history": ["2026-04-11T22:44:13.553Z"],
         }
 
@@ -110,8 +110,7 @@ class ApiAlbumStateTests(unittest.TestCase):
             )
 
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(state)
+                seed_album_state(session, UserRepository(session).ensure_default_user(), state)
 
             with patch.dict(
                 "os.environ",
@@ -140,8 +139,7 @@ class ApiAlbumStateTests(unittest.TestCase):
             )
 
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
+                seed_album_state(session, UserRepository(session).ensure_default_user(), sample_album_state())
 
             with patch.dict(
                 "os.environ",
@@ -170,8 +168,7 @@ class ApiAlbumStateTests(unittest.TestCase):
             )
 
             with session_factory() as session:
-                repository = AlbumStateRepository(session, UserRepository(session).ensure_default_user())
-                repository.replace(sample_album_state())
+                seed_album_state(session, UserRepository(session).ensure_default_user(), sample_album_state())
                 album = session.scalars(select(Album)).one()
                 album.local_image_path = "artwork/release-group-mbid.jpg"
                 session.commit()

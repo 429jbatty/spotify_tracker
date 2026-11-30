@@ -1,6 +1,6 @@
 import unittest
 
-from backend.app.schemas import AlbumState
+from backend.app.schemas import AlbumInProgress, AlbumState
 
 
 def sample_album_state():
@@ -14,7 +14,6 @@ def sample_album_state():
                 "played_tracks": ["track-1", "track-2"],
                 "first_played": "2026-04-18T15:00:00.000Z",
                 "last_played": "2026-04-18T15:08:00.000Z",
-                "completion_logged": False,
             }
         },
         "completed_albums": {
@@ -73,6 +72,11 @@ class AlbumStateContractTests(unittest.TestCase):
                 "most_recently_listened",
             },
         )
+
+    def test_in_progress_schema_declares_only_current_progress_fields(self):
+        self.assertEqual(set(AlbumInProgress.model_json_schema()["properties"]), {
+            "album_name", "artist", "total_tracks", "played_tracks", "first_played", "last_played",
+        })
 
     def test_completed_album_preserves_frontend_fields(self):
         state = AlbumState.model_validate(sample_album_state())

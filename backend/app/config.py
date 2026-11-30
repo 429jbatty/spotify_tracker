@@ -26,6 +26,9 @@ class Settings:
     google_client_id: str | None = None
     google_client_secret: str | None = None
     google_redirect_uri: str | None = None
+    spotify_client_id: str | None = None
+    spotify_client_secret: str | None = None
+    spotify_redirect_uri: str | None = None
     spotify_import_max_zip_bytes: int = 250 * 1024 * 1024
     spotify_import_max_uncompressed_bytes: int = 2 * 1024 * 1024 * 1024
     spotify_import_max_zip_entries: int = 200
@@ -53,6 +56,9 @@ def get_settings() -> Settings:
         google_client_id=os.environ.get("GOOGLE_CLIENT_ID"),
         google_client_secret=os.environ.get("GOOGLE_CLIENT_SECRET"),
         google_redirect_uri=os.environ.get("GOOGLE_REDIRECT_URI"),
+        spotify_client_id=os.environ.get("SPOTIFY_CLIENT_ID"),
+        spotify_client_secret=os.environ.get("SPOTIFY_CLIENT_SECRET"),
+        spotify_redirect_uri=os.environ.get("SPOTIFY_REDIRECT_URI"),
         spotify_import_max_zip_bytes=int(
             os.environ.get(
                 "SPOTIFY_IMPORT_MAX_ZIP_BYTES",

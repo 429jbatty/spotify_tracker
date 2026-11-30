@@ -18,7 +18,6 @@ import {
   createUser,
   beginGoogleSignIn,
   fetchCurrentAccount,
-  getOwnedProfileSlugs,
   signOut,
   setSelectedUserSlug,
   storeGoogleSessionFromFragment,
@@ -117,7 +116,6 @@ function RootRoute() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const openCreateProfileAfterSignIn = searchParams.get("create_profile") === "1";
-  const hasMultipleProfiles = searchParams.get("ownership_error") === "multiple_profiles";
   const authError = searchParams.get("auth_error");
   useDocumentMetadata({
     title: "Albumary | Your album listening history",
@@ -142,7 +140,6 @@ function RootRoute() {
       onStartProfileCreation={startGoogleSignIn}
       openCreateProfileAfterSignIn={openCreateProfileAfterSignIn}
       onCreateProfileIntentHandled={() => setSearchParams({}, { replace: true })}
-      hasMultipleProfiles={hasMultipleProfiles}
       authError={authError}
       onAuthErrorHandled={() => {
         const nextSearchParams = new URLSearchParams(searchParams);
@@ -181,13 +178,14 @@ function UserRoute({ view }) {
   const [importDialogSource, setImportDialogSource] = useState("lastfm");
   const [albumCreateOpen, setAlbumCreateOpen] = useState(false);
   const [inlineAlbumSelection, setInlineAlbumSelection] = useState(null);
-  const [ownedProfileSlugs, setOwnedProfileSlugs] = useState(getOwnedProfileSlugs);
   const [authenticatedAccount, setAuthenticatedAccount] = useState(null);
   const selectedUser = useMemo(
     () => users.find((user) => user.slug === userSlug) || null,
     [userSlug, users]
   );
-  const isOwner = Boolean(selectedUser && ownedProfileSlugs.includes(selectedUser.slug));
+  const isOwner = Boolean(
+    selectedUser && authenticatedAccount?.profiles?.some(({ slug }) => slug === selectedUser.slug)
+  );
   const profileName = selectedUser?.display_name || userSlug;
   const viewName = {
     [PROFILE_ROUTES.discovery]: "Discovery",
@@ -208,14 +206,8 @@ function UserRoute({ view }) {
 
   useEffect(() => {
     fetchCurrentAccount()
-      .then((account) => {
-        setAuthenticatedAccount(account);
-        setOwnedProfileSlugs(account.profile_slugs || []);
-      })
-      .catch(() => {
-        setAuthenticatedAccount(null);
-        setOwnedProfileSlugs(getOwnedProfileSlugs());
-      });
+      .then(setAuthenticatedAccount)
+      .catch(() => setAuthenticatedAccount(null));
   }, []);
 
   const loadAlbumState = useCallback(async (options = {}) => {
@@ -398,7 +390,6 @@ function UserRoute({ view }) {
       // Local auth state is cleared by signOut even when the request fails.
     }
     setAuthenticatedAccount(null);
-    setOwnedProfileSlugs([]);
     navigate("/", { replace: true });
   };
 
@@ -577,12 +568,10 @@ function GoogleAuthCallback() {
       try {
         storeGoogleSessionFromFragment();
         const account = await fetchCurrentAccount();
-        const profileSlugs = account.profile_slugs || [];
-        const destination = profileSlugs.length === 0
-          ? "/?create_profile=1"
-          : profileSlugs.length === 1
-            ? profilePath(profileSlugs[0], PROFILE_ROUTES.discovery)
-            : "/?ownership_error=multiple_profiles";
+        const profile = account.profiles?.[0];
+        const destination = profile
+          ? profilePath(profile.slug, PROFILE_ROUTES.discovery)
+          : "/?create_profile=1";
         navigate(destination, { replace: true });
       } catch {
         navigate("/?auth_error=sign_in_failed", { replace: true });

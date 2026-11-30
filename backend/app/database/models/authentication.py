@@ -14,7 +14,6 @@ class Account(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     email: Mapped[str] = mapped_column(String, unique=True, index=True)
-    password_hash: Mapped[str] = mapped_column(String)
     google_subject: Mapped[str | None] = mapped_column(String, unique=True, index=True, nullable=True)
     created_at: Mapped[str] = mapped_column(String, index=True)
 

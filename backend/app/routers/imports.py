@@ -1,18 +1,16 @@
-import threading
 import logging
-
-import structlog
-from structlog.contextvars import bound_contextvars
+import threading
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, File, Header, HTTPException, UploadFile, status
+import structlog
+from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from structlog.contextvars import bound_contextvars
 
 from backend.app.config import get_settings
 from backend.app.database.engine import SessionFactory
-from backend.app.dependencies import AppSession, AppSessions
+from backend.app.dependencies import AppSession, AppSessions, DetachedOwnedProfile, OwnedProfile
 from backend.app.database.repositories.album_library import AlbumLibrary
-from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.schemas import (
     CompletedAlbum,
     ImportCommitResponse,
@@ -25,8 +23,7 @@ from backend.app.schemas import (
     ImportSessionLogEntry,
     ImportSessionSummary,
 )
-from backend.app.services import import_service
-from backend.app.services import auth_service
+from backend.app.services import auth_service, import_service
 
 
 router = APIRouter(prefix="/users/{user_slug}/imports", tags=["imports"])
@@ -67,15 +64,12 @@ def resume_interrupted_imports(session_factory: SessionFactory) -> None:
 
 @router.post("/preview", response_model=ImportPreviewResponse)
 def preview_user_import(
-    session: AppSession,
-    user_slug: str,
+    profile: DetachedOwnedProfile,
+    sessions: AppSessions,
     request: ImportPreviewRequest,
-    authorization: str | None = Header(default=None),
 ) -> ImportPreviewResponse:
     try:
-        user = auth_service.require_profile_owner(session, user_slug=user_slug, authorization=authorization)
-        repository = AlbumLibrary(session, user)
-        return import_service.preview_import(session, repository, request)
+        return import_service.preview_import(profile, sessions, request)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except ValueError as exc:
@@ -86,14 +80,11 @@ def preview_user_import(
 def commit_user_import(
     session: AppSession,
     session_factory: AppSessions,
-    user_slug: str,
+    profile: OwnedProfile,
     request: ImportPreviewRequest,
-    authorization: str | None = Header(default=None),
 ) -> ImportCommitResponse:
     try:
-        user = auth_service.require_profile_owner(session, user_slug=user_slug, authorization=authorization)
-        repository = AlbumLibrary(session, user)
-        response = import_service.commit_import(session, repository, request)
+        response = import_service.commit_import(session, profile, request)
         _start_import_background_worker(response.import_session_id, session_factory)
         return response
     except KeyError as exc:
@@ -103,52 +94,43 @@ def commit_user_import(
 
 
 @router.post("/spotify/upload", response_model=ImportCommitResponse)
-async def upload_spotify_import(
-    session: AppSession,
+def upload_spotify_import(
+    profile: DetachedOwnedProfile,
     session_factory: AppSessions,
-    user_slug: str,
     file: UploadFile = File(...),
-    authorization: str | None = Header(default=None),
 ) -> ImportCommitResponse:
-    artifact_path: Path | None = None
+    # A single synchronous request worker owns the file through queueing and dispatch.
     try:
-        # Authorize before writing a potentially large file to local storage.
-        auth_service.require_profile_owner(
-            session,
-            user_slug=user_slug,
-            authorization=authorization,
-        )
-        session.close()  # End authorization transaction before streaming the upload.
-        artifact_path = await _store_spotify_zip_upload(file)
-        # A profile ID may be reused after deletion while the upload streams.
-        user = UserRepository(session).require_user_by_slug(user_slug)
-        response = import_service.create_spotify_import_session(
-            session,
-            user.id,
-            artifact_path=str(artifact_path),
-            original_filename=file.filename,
-        )
-        _start_import_background_worker(response.import_session_id, session_factory)
-        return response
-    except KeyError as exc:
-        if artifact_path:
+        artifact_path = _store_spotify_zip_upload(file)
+        try:
+            response = import_service.create_spotify_import_session(
+                session_factory, profile, artifact_path=str(artifact_path), original_filename=file.filename,
+            )
+        except BaseException:
             artifact_path.unlink(missing_ok=True)
+            raise
+    except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except ValueError as exc:
-        if artifact_path:
-            artifact_path.unlink(missing_ok=True)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    _start_import_background_worker(response.import_session_id, session_factory)
+    if response.duplicate_of_import_session_id is not None:
+        structlog.get_logger(__name__).warning(
+            "spotify_import_duplicate_archive", user_id=profile.profile_id,
+            import_session_id=response.import_session_id,
+            duplicate_of_session_id=response.duplicate_of_import_session_id,
+        )
+    return response
 
 
 @router.get("", response_model=list[ImportSessionSummary])
 def list_user_imports(
     session: AppSession,
-    user_slug: str,
-    authorization: str | None = Header(default=None),
+    profile: OwnedProfile,
 ) -> list[ImportSessionSummary]:
     try:
-        user = auth_service.require_profile_owner(session, user_slug=user_slug, authorization=authorization)
-        return import_service.import_history(session, user.id)
+        return import_service.import_history(session, profile.profile_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
@@ -156,17 +138,15 @@ def list_user_imports(
 @router.get("/{import_session_id}/logs", response_model=list[ImportSessionLogEntry])
 def list_user_import_logs(
     session: AppSession,
-    user_slug: str,
+    profile: OwnedProfile,
     import_session_id: int,
     limit: int = 100,
     order: str = "asc",
-    authorization: str | None = Header(default=None),
 ) -> list[ImportSessionLogEntry]:
     try:
-        user = auth_service.require_profile_owner(session, user_slug=user_slug, authorization=authorization)
         return import_service.import_session_logs(
             session,
-            user.id,
+            profile.profile_id,
             import_session_id,
             limit=limit,
             order=order,
@@ -178,15 +158,13 @@ def list_user_import_logs(
 @router.get("/{import_session_id}/diagnostics", response_model=SpotifyImportDiagnosticsResponse)
 def get_spotify_import_diagnostics(
     session: AppSession,
-    user_slug: str,
+    profile: OwnedProfile,
     import_session_id: int,
     artist: str,
     album: str,
-    authorization: str | None = Header(default=None),
 ) -> SpotifyImportDiagnosticsResponse:
     try:
-        user = auth_service.require_profile_owner(session, user_slug=user_slug, authorization=authorization)
-        repository = AlbumLibrary(session, user)
+        repository = AlbumLibrary(session, auth_service.require_current_profile(session, profile))
         return import_service.spotify_import_diagnostics(
             session,
             repository,
@@ -200,7 +178,7 @@ def get_spotify_import_diagnostics(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
 
-async def _store_spotify_zip_upload(file: UploadFile) -> Path:
+def _store_spotify_zip_upload(file: UploadFile) -> Path:
     settings = get_settings()
     filename = file.filename or ""
     if not filename.casefold().endswith(".zip"):
@@ -215,24 +193,20 @@ async def _store_spotify_zip_upload(file: UploadFile) -> Path:
     bytes_written = 0
 
     try:
-        with artifact_path.open("wb") as output:
-            while True:
-                chunk = await file.read(1024 * 1024)
-                if not chunk:
-                    break
-                bytes_written += len(chunk)
-                if bytes_written > max_bytes:
-                    raise ValueError("Spotify ZIP upload is too large.")
-                output.write(chunk)
-    except Exception:
+        try:
+            with artifact_path.open("wb") as output:
+                while chunk := file.file.read(1024 * 1024):
+                    bytes_written += len(chunk)
+                    if bytes_written > max_bytes:
+                        raise ValueError("Spotify ZIP upload is too large.")
+                    output.write(chunk)
+        finally:
+            file.file.close()
+        if bytes_written == 0:
+            raise ValueError("Spotify ZIP upload is empty.")
+    except BaseException:
         artifact_path.unlink(missing_ok=True)
         raise
-    finally:
-        await file.close()
-
-    if bytes_written == 0:
-        artifact_path.unlink(missing_ok=True)
-        raise ValueError("Spotify ZIP upload is empty.")
 
     return artifact_path
 
@@ -240,12 +214,10 @@ async def _store_spotify_zip_upload(file: UploadFile) -> Path:
 @router.get("/review", response_model=list[ImportReviewItem])
 def list_user_import_review(
     session: AppSession,
-    user_slug: str,
-    authorization: str | None = Header(default=None),
+    profile: OwnedProfile,
 ) -> list[ImportReviewItem]:
     try:
-        user = auth_service.require_profile_owner(session, user_slug=user_slug, authorization=authorization)
-        return import_service.unresolved_review_items(session, user.id)
+        return import_service.unresolved_review_items(session, profile.profile_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
@@ -253,17 +225,14 @@ def list_user_import_review(
 @router.post("/review/{review_item_id}/resolve", response_model=CompletedAlbum)
 def resolve_user_import_review(
     session: AppSession,
-    user_slug: str,
+    profile: OwnedProfile,
     review_item_id: int,
     request: ImportResolveRequest,
-    authorization: str | None = Header(default=None),
 ) -> CompletedAlbum:
     try:
-        user = auth_service.require_profile_owner(session, user_slug=user_slug, authorization=authorization)
-        repository = AlbumLibrary(session, user)
         return import_service.resolve_review_item(
             session,
-            repository,
+            profile,
             review_item_id,
             request,
         )
@@ -276,15 +245,14 @@ def resolve_user_import_review(
 @router.delete("/{import_session_id}", response_model=ImportDeleteResponse)
 def delete_user_import(
     session: AppSession,
-    user_slug: str,
+    profile: OwnedProfile,
     import_session_id: int,
-    authorization: str | None = Header(default=None),
 ) -> ImportDeleteResponse:
     try:
-        user = auth_service.require_profile_owner(session, user_slug=user_slug, authorization=authorization)
+        auth_service.begin_profile_write(session, profile)
         return import_service.delete_import_session(
             session,
-            user.id,
+            profile.profile_id,
             import_session_id,
         )
     except KeyError as exc:

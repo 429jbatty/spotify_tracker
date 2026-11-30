@@ -70,7 +70,6 @@ function SplashPage({
   onStartProfileCreation,
   openCreateProfileAfterSignIn = false,
   onCreateProfileIntentHandled,
-  hasMultipleProfiles = false,
   authError = null,
   onAuthErrorHandled,
 }) {
@@ -114,14 +113,10 @@ function SplashPage({
 
   const featuredUsers = payload?.featured_users || EMPTY_ARRAY;
   const recentActivity = payload?.recent_activity || EMPTY_ARRAY;
-  const canCreateProfile = authLoaded && (!authenticatedAccount || authenticatedAccount.profile_slugs?.length === 0);
-  const profileSetupIncomplete = authLoaded
-    && Boolean(authenticatedAccount)
-    && authenticatedAccount.profile_slugs?.length === 0;
-  const opensAfterSignIn = openCreateProfileAfterSignIn
-    && authLoaded
-    && Boolean(authenticatedAccount)
-    && authenticatedAccount.profile_slugs?.length === 0;
+  const hasOwnedProfile = (authenticatedAccount?.profiles?.length ?? 0) > 0;
+  const canCreateProfile = authLoaded && !hasOwnedProfile;
+  const profileSetupIncomplete = canCreateProfile && Boolean(authenticatedAccount);
+  const opensAfterSignIn = openCreateProfileAfterSignIn && profileSetupIncomplete;
   const profileDialogOpen = createProfileOpen || opensAfterSignIn;
 
   const handleExplore = () => {
@@ -165,7 +160,6 @@ function SplashPage({
 
       return {
         ...currentAccount,
-        profile_slugs: [user.slug],
         profiles: [{ slug: user.slug, display_name: user.display_name }],
       };
     });
@@ -191,7 +185,6 @@ function SplashPage({
             onDismiss={onAuthErrorHandled}
           />
         )}
-        {hasMultipleProfiles && <MultipleProfileOwnershipNotice />}
         {profileSetupIncomplete && (
           <ProfileSetupPrompt onFinishSetup={handleCreateProfile} />
         )}
@@ -339,17 +332,6 @@ function GoogleSignInNotice({ errorCode, onRetry, onDismiss }) {
           </Button>
         )}
       </div>
-    </section>
-  );
-}
-
-function MultipleProfileOwnershipNotice() {
-  return (
-    <section className="rounded-lg border border-destructive/30 bg-destructive/5 p-5">
-      <h2 className="font-semibold text-foreground">Profile ownership needs attention</h2>
-      <p className="mt-1 text-sm text-muted-foreground">
-        This Google account is linked to more than one profile. Contact the app owner to resolve it.
-      </p>
     </section>
   );
 }

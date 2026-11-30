@@ -19,7 +19,10 @@ Lint should pass; existing shadcn/Radix fast-refresh warnings may appear.
 
 ## Coverage Map
 
-- `tests/test_tracking.py`: album progress and completion behavior.
+- `tests/test_spotify_tracking_completion.py` and
+  `tests/test_spotify_tracking_preparation.py` cover completion rules and
+  the provider work that supplies them.
+- `tests/test_spotify_user_client.py` covers user-token client construction.
 - `tests/test_album_metadata_service.py`: MusicBrainz matching and metadata
   shaping.
 - `tests/test_metadata_refresh_service.py`: metadata refresh preservation and
