@@ -14,6 +14,7 @@ from backend.app.services import auth_service, metadata_refresh_logging
 from backend.app.services.imports import lastfm, review, spotify_source
 from backend.app.services.lastfm_import_client import LastfmFetchResult
 from backend.app.services.manual_album_service import album_metadata_service
+from tests.database_helpers import connect_spotify_fixture
 from tests.authorization_fixture import AuthorizationFixture
 
 
@@ -42,9 +43,8 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
             self.assertEqual(users.ensure_user(slug="listener").profile_uuid, original["listener"])
             profiles["listener"].slug = "renamed-listener"
             session.commit()
-            credentials = SpotifyCredentialsRepository(session)
-            credentials.upsert_credentials(user_id=self.listener_id, refresh_token="fixture-1")
-            credentials.upsert_credentials(user_id=self.listener_id, refresh_token="fixture-2")
+            connect_spotify_fixture(session, user_id=self.listener_id, refresh_token="fixture-1")
+            connect_spotify_fixture(session, user_id=self.listener_id, refresh_token="fixture-2")
             auth_service.unbind_profile_owner(session, user_slug="renamed-listener")
             auth_service.bind_profile_owner(session, user_slug="renamed-listener", account_email="listener@fixture.test")
             self.assertEqual(users.require_user_by_slug("renamed-listener").profile_uuid, original["listener"])
@@ -133,6 +133,22 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
         self.assertEqual(response.status_code, 409, response.text)
         with self.sessions() as session:
             self.assertIsNone(session.scalar(select(UserAlbum.rating).where(UserAlbum.album_id == album_id)))
+
+    def test_spotify_disconnect_refuses_replacement_with_the_same_id_slug_and_owner(self):
+        begin_profile_write = auth_service.begin_profile_write
+
+        def replace_before_write(session, profile):
+            self.replace_listener()
+            with self.sessions() as replacement_session:
+                connect_spotify_fixture(replacement_session, user_id=self.listener_id, refresh_token="replacement")
+            return begin_profile_write(session, profile)
+
+        with patch.object(auth_service, "begin_profile_write", side_effect=replace_before_write):
+            response = self.client.delete("/api/users/listener/spotify", headers=self.listener_headers)
+        self.assertEqual(response.status_code, 409, response.text)
+        with self.sessions() as session:
+            credentials = SpotifyCredentialsRepository(session).get_for_user(self.listener_id)
+            self.assertEqual(credentials.refresh_token, "replacement")
 
     def test_lastfm_preview_closes_read_session_and_rechecks_after_provider(self):
         def fetch(*args, **kwargs):

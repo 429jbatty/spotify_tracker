@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.engine import get_engine
-from tests.database_helpers import create_schema
+from tests.database_helpers import connect_spotify_fixture, create_schema
 from tests.google_account_fixture import create_google_account
 from backend.app.main import create_app
 from backend.app.database.models import Album, AlbumCreditFact, SpotifyOAuthState
@@ -253,8 +253,8 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             with sessions() as session:
                 owner = UserRepository(session).require_user_by_slug("owner")
                 owner.spotify_sync_enabled = True
-                SpotifyCredentialsRepository(session).upsert_credentials(
-                    user_id=owner.id, refresh_token="token"
+                connect_spotify_fixture(
+                    session, user_id=owner.id, refresh_token="token"
                 )
             with patch(
                 "backend.app.job_database.initialize_database",
@@ -286,14 +286,14 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                 owner = UserRepository(session).require_user_by_slug("owner")
                 owner_id = owner.id
                 owner.spotify_sync_enabled = True
-                SpotifyCredentialsRepository(session).upsert_credentials(
-                    user_id=owner_id, refresh_token="original", spotify_user_id="provider",
+                connect_spotify_fixture(
+                    session, user_id=owner_id, refresh_token="original", spotify_user_id="provider",
                 )
 
             def replace_during_fetch(_cursor):
                 with sessions() as session:
-                    SpotifyCredentialsRepository(session).upsert_credentials(
-                        user_id=owner_id, refresh_token="replacement", spotify_user_id="provider",
+                    connect_spotify_fixture(
+                        session, user_id=owner_id, refresh_token="replacement", spotify_user_id="provider",
                     )
                 return []
 
@@ -321,15 +321,16 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             with sessions() as session:
                 owner = UserRepository(session).require_user_by_slug("owner")
                 user_id, account_id = owner.id, owner.owner_account_id
-                SpotifyCredentialsRepository(session).upsert_credentials(user_id=user_id, refresh_token="fixture")
+                connect_spotify_fixture(session, user_id=user_id, refresh_token="fixture")
 
             endpoint = "/api/users/owner/spotify"
-            with patch.object(spotify_oauth_service, "begin_write") as begin_write:
+            with patch.object(auth_service, "begin_write") as begin_write:
                 self.assertEqual(client.delete(endpoint).status_code, 401)
                 self.assertEqual(client.delete(endpoint, headers=outsider).status_code, 403)
+                self.assertEqual(client.delete("/api/users/missing/spotify", headers=headers).status_code, 404)
                 begin_write.assert_not_called()
 
-            begin_write = spotify_oauth_service.begin_write
+            begin_write = auth_service.begin_write
 
             def revoke_before_lock(write_session):
                 with sessions() as session:
@@ -337,8 +338,10 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                     session.commit()
                 begin_write(write_session)
 
-            with patch.object(spotify_oauth_service, "begin_write", autospec=True, side_effect=revoke_before_lock):
-                self.assertEqual(client.delete(endpoint, headers=headers).status_code, 403)
+            with patch.object(auth_service, "begin_write", autospec=True, side_effect=revoke_before_lock):
+                response = client.delete(endpoint, headers=headers)
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()["detail"], "The profile or its owner changed. Please try again.")
 
             with sessions() as session:
                 self.assertIsNotNone(SpotifyCredentialsRepository(session).get_for_user(user_id))
@@ -383,8 +386,8 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                 owner = UserRepository(session).require_user_by_slug("owner")
                 owner.is_active = False
                 owner.spotify_sync_enabled = True
-                SpotifyCredentialsRepository(session).upsert_credentials(
-                    user_id=owner.id, refresh_token="fixture-token", spotify_user_id="fixture-account",
+                connect_spotify_fixture(
+                    session, user_id=owner.id, refresh_token="fixture-token", spotify_user_id="fixture-account",
                 )
 
             endpoint = "/api/users/owner/spotify"
@@ -393,7 +396,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             self.assertTrue(connected.json()["connected"])
             self.assertFalse(connected.json()["spotify_sync_eligible"])
             self.assertEqual(connected.json()["spotify_user_id"], "fixture-account")
-            with patch.object(spotify_oauth_service, "_oauth") as oauth, patch(
+            with patch.object(spotify_oauth_service, "create_spotify_oauth") as oauth, patch(
                 "backend.app.services.spotify_tracking.workflow.create_user_spotify_client",
             ) as spotify:
                 connect = client.post(f"{endpoint}/connect", headers=headers)

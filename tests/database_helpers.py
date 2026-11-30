@@ -1,9 +1,12 @@
 """Database setup helpers for tests."""
 
+from datetime import datetime, timezone
+
 from backend.app.database.engine import get_engine
 from backend.app.database.repositories import spotify_tracking_state
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
+from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.schema import initialize_database
 from backend.app.database.transactions import begin_write
@@ -30,6 +33,14 @@ def seed_tracking_progress(session, user_id, *, cursor, partials):
     begin_write(session)
     spotify_tracking_state.stage_progress(session, user_id, cursor=cursor, partials=partials)
     session.commit()
+
+
+def connect_spotify_fixture(session, *, user_id, refresh_token, spotify_user_id=None):
+    begin_write(session)
+    SpotifyCredentialsRepository(session).connect_profile(
+        user_id=user_id, refresh_token=refresh_token, spotify_user_id=spotify_user_id,
+        scope=None, connected_at=datetime.now(timezone.utc).isoformat(),
+    )
 
 
 def seed_album_state(session, user, state):

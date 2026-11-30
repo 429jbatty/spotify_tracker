@@ -122,15 +122,11 @@ def require_profile_owner(session: Session, *, user_slug: str, authorization: st
     user = UserRepository(session).find_by_slug(user_slug.strip().casefold())
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User not found: {user_slug}")
-    account = require_account(session, authorization=authorization)
-    require_owner_account(user, account.id)
-    return AuthorizedProfile(user.id, user.profile_uuid, user.slug, account.id)
-
-
-def require_owner_account(user: User, actor_account_id: int) -> None:
+    actor_account_id = require_account(session, authorization=authorization).id
     if user.owner_account_id != actor_account_id:
         logger.warning("profile_access_denied", user_id=user.id, actor_account_id=actor_account_id, reason="not_owner")
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not own this profile.")
+    return AuthorizedProfile(user.id, user.profile_uuid, user.slug, actor_account_id)
 
 
 def require_current_profile(session: Session, profile: AuthorizedProfile) -> User:

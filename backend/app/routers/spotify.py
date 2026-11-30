@@ -80,10 +80,7 @@ def sync_spotify_now(profile: DetachedOwnedProfile, sessions: AppSessions) -> di
 @router.delete("/users/{user_slug}/spotify", status_code=status.HTTP_204_NO_CONTENT)
 def disconnect_spotify(session: AppSession, profile: OwnedProfile) -> None:
     """Disconnect Spotify and invalidate pending connection attempts."""
-    try:
-        spotify_oauth_service.disconnect_profile(session, profile)
-    except LookupError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    spotify_oauth_service.disconnect_profile(session, profile)
 
 
 @router.get("/spotify/callback")

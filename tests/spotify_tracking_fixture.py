@@ -10,12 +10,11 @@ from backend.app.database.engine import session_factory_for
 from backend.app.database.models import User
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
-from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_read
 from backend.app.services.spotify_tracking import entrypoints, workflow
-from tests.database_helpers import create_schema, seed_tracking_progress
+from tests.database_helpers import connect_spotify_fixture, create_schema, seed_tracking_progress
 from tests.google_account_fixture import create_google_account
 
 
@@ -51,8 +50,8 @@ class SpotifyTrackingFixture(unittest.TestCase):
         )
         user_id = user.id
         user.spotify_sync_enabled = True
-        SpotifyCredentialsRepository(session).upsert_credentials(
-            user_id=user_id, refresh_token="fixture-secret", spotify_user_id="provider-a",
+        connect_spotify_fixture(
+            session, user_id=user_id, refresh_token="fixture-secret", spotify_user_id="provider-a",
         )
         return user_id
 

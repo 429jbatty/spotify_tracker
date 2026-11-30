@@ -10,8 +10,10 @@ from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.spotify_tracking_records import TrackingCompletion
 from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.database.transactions import begin_write
 from backend.app.services.spotify_tracking import preparation
 from backend.app.services.spotify_tracking.models import TrackingConflict
+from tests.database_helpers import connect_spotify_fixture
 from tests.spotify_tracking_fixture import SpotifyTrackingFixture
 
 
@@ -131,23 +133,23 @@ class SpotifyCatalogAmbiguityTests(SpotifyTrackingFixture):
         for replacement in ("provider-b", None):
             with self.subTest(replacement=replacement):
                 with self.sessions() as session:
-                    SpotifyCredentialsRepository(session).upsert_credentials(
-                        user_id=self.user_id, refresh_token="original", spotify_user_id="provider-a",
+                    connect_spotify_fixture(
+                        session, user_id=self.user_id, refresh_token="original", spotify_user_id="provider-a",
                     )
                 self.spotify.fetch_recent_tracks.return_value = [self.play(self.first)]
                 self.assertEqual(self.run_sync()["deferred_completions"], 1)
                 with self.sessions() as session:
-                    credentials = SpotifyCredentialsRepository(session)
-                    credentials.delete_for_user(self.user_id)
-                    credentials.upsert_credentials(
-                        user_id=self.user_id, refresh_token="reconnect", spotify_user_id="provider-a",
+                    begin_write(session)
+                    SpotifyCredentialsRepository(session).delete_for_user(self.user_id)
+                    connect_spotify_fixture(
+                        session, user_id=self.user_id, refresh_token="reconnect", spotify_user_id="provider-a",
                     )
                 self.assertEqual(self.snapshot().cursor, self.first)
                 self.assertEqual(len(self.snapshot().deferred_completions), 1)
 
                 with self.sessions() as session:
-                    SpotifyCredentialsRepository(session).upsert_credentials(
-                        user_id=self.user_id, refresh_token="replacement", spotify_user_id=replacement,
+                    connect_spotify_fixture(
+                        session, user_id=self.user_id, refresh_token="replacement", spotify_user_id=replacement,
                     )
                 self.assertIsNone(self.snapshot().cursor)
                 self.assertEqual(self.snapshot().deferred_completions, ())

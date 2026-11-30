@@ -14,6 +14,7 @@ from backend.app.database.repositories.spotify_credentials_repository import Spo
 from backend.app.database.repositories.spotify_tracking_repository import SpotifyTrackingRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services.spotify_tracking.models import TrackingConflict, TrackingFailed
+from tests.database_helpers import connect_spotify_fixture
 from tests.spotify_tracking_fixture import SpotifyTrackingFixture
 
 
@@ -232,8 +233,8 @@ class SpotifyCheckpointTests(SpotifyTrackingFixture):
             try:
                 self.assertTrue(read_guard.wait(5))
                 with self.sessions() as session:
-                    SpotifyCredentialsRepository(session).upsert_credentials(
-                        user_id=self.user_id, refresh_token="next-credential", spotify_user_id="provider-b",
+                    connect_spotify_fixture(
+                        session, user_id=self.user_id, refresh_token="next-credential", spotify_user_id="provider-b",
                     )
             finally:
                 release_snapshot.set()

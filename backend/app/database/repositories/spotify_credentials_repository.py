@@ -5,7 +5,6 @@ from sqlalchemy.orm import Session
 
 from backend.app.database.models import SpotifyOAuthState, User, UserSpotifyCredentials
 from backend.app.database.repositories import spotify_tracking_state
-from backend.app.database.transactions import begin_write
 
 
 class SpotifyCredentialsRepository:
@@ -60,44 +59,10 @@ class SpotifyCredentialsRepository:
         self.session.commit()
 
     def connect_profile(
-        self, *, state: SpotifyOAuthState, refresh_token: str, spotify_user_id: str | None,
+        self, *, user_id: int, refresh_token: str, spotify_user_id: str | None,
         scope: str | None, connected_at: str,
     ) -> None:
-        """Commit credentials and clear pending states after a locked callback recheck."""
-        begin_write(self.session)
-        self._update_credentials(
-            user_id=state.user_id, refresh_token=refresh_token, spotify_user_id=spotify_user_id,
-            scope=scope, connected_at=connected_at,
-        )
-        self.session.commit()
-
-    def upsert_credentials(
-        self,
-        *,
-        user_id: int,
-        refresh_token: str,
-        spotify_user_id: str | None = None,
-        scope: str | None = None,
-        connected_at: str | None = None,
-    ) -> UserSpotifyCredentials:
-        begin_write(self.session)
-        credentials = self._update_credentials(
-            user_id=user_id, refresh_token=refresh_token, spotify_user_id=spotify_user_id,
-            scope=scope, connected_at=connected_at,
-        )
-        self.session.commit()
-        return credentials
-
-    def _update_credentials(
-        self,
-        *,
-        user_id: int,
-        refresh_token: str,
-        spotify_user_id: str | None = None,
-        scope: str | None = None,
-        connected_at: str | None = None,
-    ) -> UserSpotifyCredentials:
-        """Stage a connection change together with any progress reset it requires."""
+        """Commit a connection change and any progress reset under the caller's write lock."""
         spotify_user_id = spotify_user_id or None
         account = spotify_tracking_state.read_checkpoint_account(self.session, user_id)
         credentials = self.session.get(UserSpotifyCredentials, user_id, populate_existing=True)
@@ -122,11 +87,10 @@ class SpotifyCredentialsRepository:
         credentials.scope = scope
         credentials.connected_at = connected_at
         credentials.last_sync_error = None
-        return credentials
+        self.session.commit()
 
     def delete_for_user(self, user_id: int) -> None:
-        """Retain listening progress and cancel pending callbacks even without credentials."""
-        begin_write(self.session)
+        """Disconnect under the caller's write lock, retaining progress and clearing pending callbacks."""
         credentials = self.session.get(UserSpotifyCredentials, user_id, populate_existing=True)
         if credentials is not None:
             self.session.delete(credentials)

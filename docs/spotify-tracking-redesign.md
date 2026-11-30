@@ -170,8 +170,8 @@ preserves each existing catalog key, including its suffix.
 An absent generation is a valid initial version. Under the write lock, the
 first successful checkpoint stores a new generation, fencing any other run
 that read the absent version. Every successful checkpoint, even a no-track
-checkpoint, and every `connect_profile`, `upsert_credentials`, or actual
-disconnect rotates the generation in the same transaction as its other writes.
+checkpoint, and every `connect_profile` or actual disconnect rotates the
+generation in the same transaction as its other writes.
 A failed sync may record error status without advancing the generation.
 Profile deletion removes the state rows. The profile UUID fences stale runs
 when SQLite reuses a profile ID.

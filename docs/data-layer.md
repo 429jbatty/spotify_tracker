@@ -146,9 +146,9 @@ methods leave session and transaction completion to the caller.
 | Tracking read | The workflow reads one consistent snapshot and closes the read transaction before provider calls. An absent generation is a valid initial version. |
 | Tracking checkpoint | The workflow checks guards under the write lock and commits listens, catalog, membership, credits, progress, checkpoint account, success status, and generation once. |
 | Tracking failure status | The workflow opens a fresh locked transaction and commits the error only if the captured guard and checkpoint account still match. |
-| Credential and OAuth state commands | `create_oauth_state`, `discard_oauth_state`, `connect_profile`, `upsert_credentials`, and `delete_for_user` each own their existing commit. |
+| Credential and OAuth state commands | `create_oauth_state`, `discard_oauth_state`, `connect_profile`, and `delete_for_user` commit their own changes. The caller holds the write lock before installing or deleting credentials. |
 | Album library | Commands keep their own commits. `stage_*` methods leave commit to the caller. |
-| Authorization and OAuth provider exchange | `begin_profile_write` rolls back the authorization read before taking the write lock and rechecking the profile ID, UUID, and owner. The Spotify callback rolls back before the provider exchange. Disconnect releases its read before the locked ownership recheck. |
+| Authorization and OAuth provider exchange | `begin_profile_write` rolls back the authorization read before taking the write lock and rechecking the profile ID, UUID, and owner. Spotify disconnect uses this helper. The Spotify callback rolls back before the provider exchange and validates the pending state again under the write lock. |
 
 A credential replacement retains progress only when the incoming known Spotify
 ID matches the recorded origin. Disconnect keeps progress and origin and removes

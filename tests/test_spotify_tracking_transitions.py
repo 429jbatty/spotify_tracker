@@ -18,6 +18,7 @@ from backend.app.database.transactions import begin_write
 from backend.app.services.spotify_tracking import entrypoints
 from backend.app.services.spotify_tracking.models import TrackingConflict, TrackingFailed
 from backend.app.services.spotify_tracking.workflow import run_tracking
+from tests.database_helpers import connect_spotify_fixture
 from tests.spotify_tracking_fixture import SpotifyTrackingFixture
 
 
@@ -28,12 +29,13 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
 
     def replace_credentials(self, account_id):
         with self.sessions() as session:
-            SpotifyCredentialsRepository(session).upsert_credentials(
-                user_id=self.user_id, refresh_token="replacement-token", spotify_user_id=account_id,
+            connect_spotify_fixture(
+                session, user_id=self.user_id, refresh_token="replacement-token", spotify_user_id=account_id,
             )
 
     def disconnect(self):
         with self.sessions() as session:
+            begin_write(session)
             SpotifyCredentialsRepository(session).delete_for_user(self.user_id)
 
     def test_replacements_reset_progress_unless_the_known_origin_matches(self):
@@ -339,8 +341,8 @@ class SpotifyTransitionTests(SpotifyTrackingFixture):
             user = UserRepository(session).ensure_default_user()
             user_id = user.id
             user.spotify_sync_enabled = True
-            SpotifyCredentialsRepository(session).upsert_credentials(
-                user_id=user_id, refresh_token="default-token", spotify_user_id="default-account",
+            connect_spotify_fixture(
+                session, user_id=user_id, refresh_token="default-token", spotify_user_id="default-account",
             )
         self.spotify.fetch_recent_tracks.return_value = [self.play(self.first)]
         with patch.dict("os.environ", {"DATABASE_URL": self.database_url}), patch(

@@ -7,13 +7,12 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema, seed_album_state
+from tests.database_helpers import connect_spotify_fixture, create_schema, seed_album_state
 from tests.google_account_fixture import create_google_account
 from backend.app.main import create_app
 from backend.app.database.models import Album
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
-from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services import auth_service
 
@@ -484,8 +483,8 @@ class ApiAlbumActionTests(unittest.TestCase):
             with sessions() as session:
                 user = UserRepository(session).require_user_by_slug("jacob")
                 user.spotify_sync_enabled = True
-                SpotifyCredentialsRepository(session).upsert_credentials(
-                    user_id=user.id, refresh_token="fixture-token", spotify_user_id="fixture-account",
+                connect_spotify_fixture(
+                    session, user_id=user.id, refresh_token="fixture-token", spotify_user_id="fixture-account",
                 )
             with patch(
                 "backend.app.services.spotify_tracking.workflow.create_user_spotify_client",

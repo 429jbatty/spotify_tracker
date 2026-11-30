@@ -12,19 +12,32 @@ from backend.app.config import get_settings
 
 
 RECENT_PLAY_LIMIT = 50
+RECENT_PLAY_SCOPE = "user-read-recently-played"
 logger = structlog.get_logger(__name__)
 
 
-def create_user_spotify_client(refresh_token: str) -> "SpotifyUserClient":
+def create_spotify_oauth(*, show_dialog: bool = False) -> SpotifyOAuth:
+    """Build a Spotify OAuth client with a fresh in-memory token cache."""
     settings = get_settings()
-    oauth = SpotifyOAuth(
+    for name, value in (
+        ("SPOTIFY_CLIENT_ID", settings.spotify_client_id),
+        ("SPOTIFY_CLIENT_SECRET", settings.spotify_client_secret),
+        ("SPOTIFY_REDIRECT_URI", settings.spotify_redirect_uri),
+    ):
+        if not value:
+            raise LookupError(f"{name} is not configured.")
+    return SpotifyOAuth(
         client_id=settings.spotify_client_id,
         client_secret=settings.spotify_client_secret,
         redirect_uri=settings.spotify_redirect_uri,
-        scope="user-read-recently-played",
+        scope=RECENT_PLAY_SCOPE,
+        show_dialog=show_dialog,
         cache_handler=MemoryCacheHandler(),
     )
-    token_info = oauth.refresh_access_token(refresh_token)
+
+
+def create_user_spotify_client(refresh_token: str) -> "SpotifyUserClient":
+    token_info = create_spotify_oauth().refresh_access_token(refresh_token)
     return SpotifyUserClient(Spotify(auth=token_info["access_token"]))
 
 

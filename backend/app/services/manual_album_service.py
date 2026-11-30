@@ -130,21 +130,21 @@ def _added_events(change: AlbumChange) -> list[tuple[str, dict]]:
 
 
 def add_manual_album_listen(repository: AlbumLibrary, album_id: int, listened_at: str) -> dict[str, Any]:
-    user = repository.begin_manual_collection_write()
+    user = repository.user.id, repository.user.slug
     result = repository.add_listen(album_id, listened_at)
     _emit_change(user, result.change, _added_events(result.change))
     return result.record
 
 
 def delete_manual_album_listen(repository: AlbumLibrary, album_id: int, listened_at: str) -> dict[str, Any]:
-    user = repository.begin_manual_collection_write()
+    user = repository.user.id, repository.user.slug
     result = repository.remove_listen(album_id, listened_at)
     _emit_change(user, result.change, [("album_listen_removed", {"listened_at": listened_at})])
     return result.record
 
 
 def delete_manual_album(repository: AlbumLibrary, album_id: int) -> None:
-    user = repository.begin_manual_collection_write()
+    user = repository.user.id, repository.user.slug
     change = repository.remove_album(album_id)
     _emit_change(user, change, [("album_removed", {})])
 
@@ -152,7 +152,7 @@ def delete_manual_album(repository: AlbumLibrary, album_id: int) -> None:
 def update_manual_album_feedback(
     repository: AlbumLibrary, album_id: int, *, rating: int | None, notes: str | None,
 ) -> dict[str, Any]:
-    user = repository.begin_manual_collection_write()
+    user = repository.user.id, repository.user.slug
     result = repository.set_feedback(
         album_id, rating=rating, notes=notes,
     )
@@ -172,7 +172,7 @@ def update_manual_album_feedback(
 def update_manual_album_tags(
     repository: AlbumLibrary, album_id: int, your_tags: list[str],
 ) -> dict[str, Any]:
-    user = repository.begin_manual_collection_write()
+    user = repository.user.id, repository.user.slug
     result = repository.set_tags(album_id, your_tags)
     events = []
     if result.tags_added or result.tags_removed:

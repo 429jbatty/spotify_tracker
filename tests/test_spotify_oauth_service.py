@@ -3,12 +3,15 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
+from spotipy.cache_handler import MemoryCacheHandler
 from spotipy.exceptions import SpotifyException
+from spotipy.oauth2 import SpotifyOAuth
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import connect_spotify_fixture, create_schema
 from tests.google_account_fixture import create_google_account
 from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
@@ -50,8 +53,13 @@ class FakeSpotifyUnregisteredUser:
 
 
 class SpotifyOAuthServiceTests(unittest.TestCase):
-    def test_callback_stores_user_spotify_credentials(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
+    def test_callback_exchanges_code_with_in_memory_oauth_and_stores_credentials(self):
+        settings = {
+            "SPOTIFY_CLIENT_ID": "app-id",
+            "SPOTIFY_CLIENT_SECRET": "app-secret",
+            "SPOTIFY_REDIRECT_URI": "https://example.test/callback",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict("os.environ", settings):
             database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
             engine = create_schema(database_url)
             session_factory = sessionmaker(
@@ -69,24 +77,31 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                 )
                 user_id = user.id
                 user.spotify_sync_enabled = True
-                session.add(
-                    SpotifyOAuthState(
-                        user_id=user.id,
-                        account_id=account.id,
-                        state_hash=spotify_oauth_service._state_hash("callback-state"),
-                        created_at=datetime.now(timezone.utc).isoformat(),
-                    )
+                auth_url = spotify_oauth_service.authorize_url(
+                    session, user_id=user_id, account_id=account.id,
                 )
-                session.commit()
+                authorization = parse_qs(urlsplit(auth_url).query)
+                self.assertEqual(authorization["client_id"], ["app-id"])
+                self.assertEqual(authorization["redirect_uri"], ["https://example.test/callback"])
+                self.assertEqual(authorization["scope"], ["user-read-recently-played"])
+                self.assertEqual(authorization["show_dialog"][0].lower(), "true")
+                state, = authorization["state"]
 
-            with session_factory() as session:
-                with patch.object(spotify_oauth_service, "_oauth", return_value=FakeOAuth()):
-                    with patch.object(spotify_oauth_service, "Spotify", FakeSpotify):
-                        user_slug = spotify_oauth_service.connect_user_from_callback(
-                            session,
-                            code="callback-code",
-                            state="callback-state",
-                        )
+            with session_factory() as session, patch.object(
+                SpotifyOAuth, "get_access_token", autospec=True, return_value=FakeOAuth().get_access_token(),
+            ) as exchange, patch.object(spotify_oauth_service, "Spotify", wraps=FakeSpotify) as provider:
+                user_slug = spotify_oauth_service.connect_user_from_callback(
+                    session, code="callback-code", state=state,
+                )
+                oauth = exchange.call_args.args[0]
+                exchange.assert_called_once_with(oauth, code="callback-code", as_dict=True, check_cache=False)
+                self.assertIsInstance(oauth.cache_handler, MemoryCacheHandler)
+                self.assertEqual(oauth.client_id, "app-id")
+                self.assertEqual(oauth.client_secret, "app-secret")
+                self.assertEqual(oauth.redirect_uri, "https://example.test/callback")
+                self.assertEqual(oauth.scope, "user-read-recently-played")
+                self.assertTrue(oauth.show_dialog)
+                provider.assert_called_once_with(auth="access-token")
                 credentials = SpotifyCredentialsRepository(session).get_for_user(user_id)
 
         self.assertEqual(user_slug, "friend")
@@ -118,7 +133,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                     "BEGIN SELECT RAISE(ABORT, 'fixture refuses state deletion'); END"
                 )
             with sessions() as session, patch.object(
-                spotify_oauth_service, "_oauth", return_value=FakeOAuth(),
+                spotify_oauth_service, "create_spotify_oauth", return_value=FakeOAuth(),
             ), patch.object(spotify_oauth_service, "Spotify", FakeSpotify):
                 with self.assertRaises(IntegrityError):
                     spotify_oauth_service.connect_user_from_callback(
@@ -166,7 +181,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                         return super().current_user()
 
                 with sessions() as session, patch.object(
-                    spotify_oauth_service, "_oauth", return_value=FakeOAuth(),
+                    spotify_oauth_service, "create_spotify_oauth", return_value=FakeOAuth(),
                 ), patch.object(spotify_oauth_service, "Spotify", ChangedWhileFetching):
                     with self.assertRaises(error):
                         spotify_oauth_service.connect_user_from_callback(
@@ -200,7 +215,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                 session.commit()
 
             with session_factory() as session:
-                with patch.object(spotify_oauth_service, "_oauth") as oauth:
+                with patch.object(spotify_oauth_service, "create_spotify_oauth") as oauth:
                     with self.assertRaises(PermissionError):
                         spotify_oauth_service.connect_user_from_callback(
                             session,
@@ -233,7 +248,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                     user.spotify_sync_enabled = True
                     repository = SpotifyCredentialsRepository(session)
                     if operation == "disconnect with credentials":
-                        repository.upsert_credentials(user_id=user_id, refresh_token="prior-token")
+                        connect_spotify_fixture(session, user_id=user_id, refresh_token="prior-token")
                     for state in ("old-state", "new-state"):
                         repository.create_oauth_state(
                             user_id=user_id, account_id=account.id,
@@ -257,7 +272,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                         return {"id": "stale-account"}
 
                 with sessions() as session, patch.object(
-                    spotify_oauth_service, "_oauth", return_value=FakeOAuth(),
+                    spotify_oauth_service, "create_spotify_oauth", return_value=FakeOAuth(),
                 ), patch.object(spotify_oauth_service, "Spotify", DelayedCallback):
                     with self.assertRaises(KeyError):
                         spotify_oauth_service.connect_user_from_callback(
@@ -311,7 +326,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                 return {"id": "stale-provider-account"}
 
             with sessions() as session, patch.object(
-                spotify_oauth_service, "_oauth", return_value=FakeOAuth(),
+                spotify_oauth_service, "create_spotify_oauth", return_value=FakeOAuth(),
             ), patch.object(spotify_oauth_service, "Spotify") as provider:
                 provider.return_value.current_user.side_effect = provider_lookup
                 with self.assertRaisesRegex(KeyError, "state does not belong"):
@@ -348,7 +363,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                 session.commit()
 
             with session_factory() as session:
-                with patch.object(spotify_oauth_service, "_oauth", return_value=FakeOAuth()):
+                with patch.object(spotify_oauth_service, "create_spotify_oauth", return_value=FakeOAuth()):
                     with patch.object(
                         spotify_oauth_service,
                         "Spotify",

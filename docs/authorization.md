@@ -82,11 +82,14 @@ service owns the rollback between those steps.
 - Spotify connect validates current ownership and eligibility under the
   write lock before storing an owner-bound state. Status reports eligibility
   separately from the credential connection. An owner can disconnect an
-  ineligible profile under the same locked 404/403 ownership policy and
-  invalidate its pending states. The callback checks eligibility before the
-  provider exchange, then checks profile UUID, account, state, and eligibility
-  under the write lock before saving credentials. Connect and callback return
-  403 when the profile is ineligible.
+  ineligible profile and invalidate its pending states. Disconnect checks
+  authorization before acquiring the write lock and returns 409 if the
+  profile identity or ownership changed. The callback checks eligibility
+  before the provider exchange, then checks profile UUID, account, state, and
+  eligibility under the write lock before saving credentials. Connect and
+  callback return 403 when the profile is ineligible. Authorization and
+  tracking use fresh in-memory OAuth caches. A successful callback stores
+  the refresh token in SQLite.
 
 ## Spotify execution
 
@@ -156,8 +159,8 @@ See the [schema migration guide](data-layer.md#schema-migrations) and the
 
 - The routers have one owner policy for initial authorization. Remaining
   calls to `require_profile_owner` are in the dependency implementation and
-  focused tests. The OAuth disconnect recheck uses the shared owner-account
-  comparison, and its callback still validates OAuth state.
+  focused tests. Disconnect uses the same locked profile identity check as
+  other owner writes. The callback validates its owner-bound OAuth state.
 - `require_account` is used by the account dependency, owner policy, and
   authentication tests. Logout still receives a bearer header so that it can
   revoke that session and return an idempotent 204.

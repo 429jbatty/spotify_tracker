@@ -6,7 +6,7 @@ from unittest.mock import patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import connect_spotify_fixture, create_schema
 from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
 )
@@ -53,7 +53,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
                 for slug in ("first", "second"):
                     user = UserRepository(session).create_user(slug=slug, display_name=slug)
                     user.spotify_sync_enabled = True
-                    SpotifyCredentialsRepository(session).upsert_credentials(user_id=user.id, refresh_token=slug)
+                    connect_spotify_fixture(session, user_id=user.id, refresh_token=slug)
 
             with patch.dict("os.environ", {"DATABASE_URL": url}), patch(
                 "backend.app.database.engine.create_engine", wraps=create_engine
@@ -85,8 +85,8 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
             with session_factory() as session:
                 user = UserRepository(session).create_user(slug="friend", display_name="Friend")
                 user.spotify_sync_enabled = True
-                SpotifyCredentialsRepository(session).upsert_credentials(
-                    user_id=user.id, refresh_token="refresh-token"
+                connect_spotify_fixture(
+                    session, user_id=user.id, refresh_token="refresh-token"
                 )
             contexts = []
             with patch.dict("os.environ", {"DATABASE_URL": database_url}), \
@@ -106,8 +106,8 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
             with session_factory() as session:
                 user = UserRepository(session).create_user(slug="friend", display_name="Friend")
                 user.spotify_sync_enabled = True
-                SpotifyCredentialsRepository(session).upsert_credentials(
-                    user_id=user.id, refresh_token="refresh-token"
+                connect_spotify_fixture(
+                    session, user_id=user.id, refresh_token="refresh-token"
                 )
             contexts = []
             with patch.dict("os.environ", {"DATABASE_URL": database_url}), \
@@ -140,8 +140,8 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
                 )
                 user.spotify_sync_enabled = True
                 user_id = user.id
-                SpotifyCredentialsRepository(session).upsert_credentials(
-                    user_id=user_id,
+                connect_spotify_fixture(
+                    session, user_id=user_id,
                     refresh_token="refresh-token",
                 )
 

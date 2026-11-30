@@ -31,7 +31,6 @@ from backend.app.database.repositories.album_records import (
     read_metadata,
 )
 from backend.app.database.repositories.credit_repository import CreditRepository
-from backend.app.database.transactions import begin_write
 from backend.app.user_tags import normalize_user_tags
 
 
@@ -73,10 +72,6 @@ class AlbumLibrary:
         self.session = session
         self.user = user
         self.catalog = AlbumCatalog(session)
-
-    def begin_manual_collection_write(self) -> tuple[int, str]:
-        begin_write(self.session)
-        return self.user.id, self.user.slug
 
     def require_member(self, album_id: int) -> Album:
         album, _ = self._require_entry(album_id)

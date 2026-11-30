@@ -33,6 +33,7 @@ class SpotifyUserClientTests(unittest.TestCase):
             "client_secret": "app-secret",
             "redirect_uri": "https://example.test/callback",
             "scope": "user-read-recently-played",
+            "show_dialog": False,
         })
         oauth.return_value.refresh_access_token.assert_called_once_with("user-refresh")
         provider.assert_called_once_with(auth="user-access")

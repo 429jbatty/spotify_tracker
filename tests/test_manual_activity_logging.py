@@ -17,6 +17,7 @@ from backend.app.main import create_app
 from backend.app.database.models import Album, AlbumListen, UserAlbum
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.database.transactions import begin_write
 from backend.app.services import auth_service, manual_album_service
 from backend.app.schemas import ManualAlbumCreate
 
@@ -118,12 +119,14 @@ class ManualActivityLoggingTests(unittest.TestCase):
             repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("other"))
             album_id = repo.add_album({"artist": "Shared", "name": "Album", "source": "spotify_sync"}).record["id"]
         with self.sessions() as session:
+            begin_write(session)
             repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("jacob"))
             manual_album_service.add_manual_album_listen(repo, album_id, "2026-01-01T00:00:00Z")
         self.assertEqual([e["event"] for e in self.events], ["album_manually_added", "album_listen_added"])
         self.assertTrue(all(e["user_id"] == self.user_id and e["action_source"] == "manual" for e in self.events))
         self.events.clear()
         with self.sessions() as session:
+            begin_write(session)
             repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("jacob"))
             manual_album_service.delete_manual_album(repo, album_id)
         with self.sessions() as session:
@@ -191,6 +194,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
             lambda repo: manual_album_service.update_manual_album_tags(repo, album_id, ["lush"]),
         ):
             with self.sessions() as session:
+                begin_write(session)
                 repository = AlbumLibrary(session, UserRepository(session).ensure_default_user())
                 with patch.object(session, "commit", side_effect=RuntimeError("commit failed")):
                     with self.assertRaises(RuntimeError):
@@ -213,8 +217,9 @@ class ManualActivityLoggingTests(unittest.TestCase):
             ready = threading.Barrier(2)
             def run():
                 with self.sessions() as session:
-                    repo = AlbumLibrary(session, UserRepository(session).ensure_default_user())
                     ready.wait(timeout=5)
+                    begin_write(session)
+                    repo = AlbumLibrary(session, UserRepository(session).ensure_default_user())
                     update(repo)
             with ThreadPoolExecutor(max_workers=2) as pool:
                 futures = [pool.submit(run) for _ in range(2)]
@@ -258,8 +263,9 @@ class ManualActivityLoggingTests(unittest.TestCase):
         ready = threading.Barrier(2)
         def add_listen():
             with self.sessions() as session:
-                repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("jacob"))
                 ready.wait(timeout=5)
+                begin_write(session)
+                repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("jacob"))
                 manual_album_service.add_manual_album_listen(repo, album_id, "2026-01-01T00:00:00Z")
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(add_listen) for _ in range(2)]

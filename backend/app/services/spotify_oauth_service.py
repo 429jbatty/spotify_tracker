@@ -6,19 +6,17 @@ import secrets
 
 import structlog
 
-from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 from spotipy import Spotify
 from spotipy.exceptions import SpotifyException
-from spotipy.oauth2 import SpotifyOAuth
 
 from backend.app.authorization import AuthorizedProfile
+from backend.app.clients.spotify_user import create_spotify_oauth
 from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
 )
-from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_write
-from backend.app.services.auth_service import require_owner_account
+from backend.app.services import auth_service
 from backend.app.services.spotify_access_service import (
     SpotifySyncAccessUnavailable, require_spotify_sync_access,
 )
@@ -26,14 +24,13 @@ from backend.app.services.spotify_access_service import (
 
 logger = structlog.get_logger(__name__)
 
-SCOPES = ["user-read-recently-played"]
 OAUTH_STATE_TTL = timedelta(minutes=10)
 
 
 def authorize_url(session: Session, *, user_id: int, account_id: int) -> str:
     """Bind an authorization attempt to the profile and its current owner."""
     state = secrets.token_urlsafe(32)
-    url = _oauth().get_authorize_url(state=state)
+    url = create_spotify_oauth(show_dialog=True).get_authorize_url(state=state)
     SpotifyCredentialsRepository(session).create_oauth_state(
         user_id=user_id,
         account_id=account_id,
@@ -45,16 +42,8 @@ def authorize_url(session: Session, *, user_id: int, account_id: int) -> str:
 
 def disconnect_profile(session: Session, profile: AuthorizedProfile) -> None:
     """Recheck current profile identity and ownership before disconnecting."""
-    session.rollback()
-    repository = SpotifyCredentialsRepository(session)
-    begin_write(session)
-    user = UserRepository(session).find_by_slug(profile.user_slug)
-    if user is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User not found: {profile.user_slug}")
-    require_owner_account(user, profile.actor_account_id)
-    if user.id != profile.profile_id or user.profile_uuid != profile.profile_uuid:
-        raise LookupError("The Spotify profile changed. Please try again.")
-    repository.delete_for_user(profile.profile_id)
+    user = auth_service.begin_profile_write(session, profile)
+    SpotifyCredentialsRepository(session).delete_for_user(user.id)
 
 
 def connect_user_from_callback(session, *, code: str, state: str) -> str:
@@ -67,7 +56,7 @@ def connect_user_from_callback(session, *, code: str, state: str) -> str:
     session.rollback()  # Release the database connection during the provider exchange.
 
     try:
-        token_info = _oauth().get_access_token(
+        token_info = create_spotify_oauth(show_dialog=True).get_access_token(
             code=code,
             as_dict=True,
             check_cache=False,
@@ -95,7 +84,7 @@ def connect_user_from_callback(session, *, code: str, state: str) -> str:
     ):
         raise KeyError("Spotify authorization state does not belong to an active profile.")
     repository.connect_profile(
-        state=oauth_state,
+        user_id=user_id,
         refresh_token=refresh_token,
         spotify_user_id=spotify_profile.get("id"),
         scope=token_info.get("scope"),
@@ -124,26 +113,6 @@ def _validated_oauth_profile(repository, state_hash: str, *, discard_invalid: bo
             repository.discard_oauth_state(oauth_state)
         raise
     return oauth_state, user
-
-
-def _oauth() -> SpotifyOAuth:
-    return SpotifyOAuth(
-        client_id=_required_setting("SPOTIFY_CLIENT_ID"),
-        client_secret=_required_setting("SPOTIFY_CLIENT_SECRET"),
-        redirect_uri=_required_setting("SPOTIFY_REDIRECT_URI"),
-        scope=" ".join(SCOPES),
-        show_dialog=True,
-        cache_handler=None,
-    )
-
-
-def _required_setting(name: str) -> str:
-    import os
-
-    value = os.environ.get(name)
-    if not value:
-        raise LookupError(f"{name} is not configured.")
-    return value
 
 
 def _friendly_spotify_error(exc: SpotifyException) -> str:
