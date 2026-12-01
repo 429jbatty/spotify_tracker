@@ -19,7 +19,7 @@ from backend.app.logging_config import configure_logging
 from backend.app.database.models import Album, AlbumListen, UserAlbum
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.services.metadata import entrypoints as refresh
-from musicbrainz_resolver import normalize
+from backend.app.services.metadata.scoring import normalize
 
 
 NEAR_MATCH_TITLE_THRESHOLD = 92

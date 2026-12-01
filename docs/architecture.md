@@ -35,10 +35,9 @@ MusicBrainz, then commits the results in a fresh locked transaction.
 - `backend/app/database/models/`: SQLAlchemy table definitions.
 - `backend/app/schemas.py`: Pydantic request and response contracts.
 - `backend/app/jobs/`: command-line worker entrypoints.
-- `backend/app/services/metadata/`: persisted refresh for the editor and
-  maintenance commands.
-- Root modules `album_metadata_service.py`, `musicbrainz_resolver.py`, and
-  `musicbrainz_client.py`: shared lookup and provider access.
+- `backend/app/services/metadata/`: shared metadata lookup, scoring, album record
+  construction, and guarded refresh for the editor and maintenance commands.
+- `backend/app/clients/musicbrainz.py`: MusicBrainz and Cover Art Archive access.
 - `frontend/src/`: React app, API client, hooks, components, and UI primitives.
 - `one_time_scripts/`: operational scripts for targeted metadata refreshes,
   artwork caching, and user deletion.

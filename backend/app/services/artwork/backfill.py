@@ -3,9 +3,9 @@
 from dataclasses import asdict, dataclass
 from typing import Callable
 
-import musicbrainz_client
 import structlog
 
+from backend.app.clients import musicbrainz as mb
 from backend.app.database.repositories.album_catalog import AlbumCatalog
 from backend.app.database.transactions import begin_read
 from backend.app.persistence_logging import database_error_fields
@@ -49,7 +49,7 @@ class ArtworkBackfillService:
         cover_art_lookup: CoverArtLookup | None = None,
         cache_service: ArtworkCacheService | None = None,
     ):
-        self.cover_art_lookup = cover_art_lookup or _lookup_cover_art_url
+        self.cover_art_lookup = cover_art_lookup or mb.get_cover_art_url
         self.cache_service = cache_service or ArtworkCacheService(media_dir)
 
     def backfill_missing_artwork(
@@ -172,17 +172,6 @@ class ArtworkBackfillService:
             local_image_path=local_image_path,
             error=cache_error,
         )
-
-
-def _lookup_cover_art_url(
-    release_mbid: str | None,
-    release_group_mbid: str | None,
-) -> str | None:
-    if release_mbid:
-        return musicbrainz_client.get_cover_art_url(release_mbid, release_group_mbid)
-    if release_group_mbid:
-        return musicbrainz_client.get_release_group_cover_art_url(release_group_mbid)
-    return None
 
 
 def _apply_result_to_summary(

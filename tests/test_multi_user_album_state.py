@@ -67,7 +67,7 @@ class MultiUserAlbumStateTests(unittest.TestCase):
             self.assertEqual(create_user_response.status_code, 201)
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 friend_create_response = client.post(
@@ -136,7 +136,7 @@ class MultiUserAlbumStateTests(unittest.TestCase):
                 "Artist - Shared Album"
             ]["id"]
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 client.post(
@@ -175,7 +175,7 @@ class MultiUserAlbumStateTests(unittest.TestCase):
                 "Artist - Shared Album"
             ]["id"]
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 client.post(

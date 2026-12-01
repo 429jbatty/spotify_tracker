@@ -4,12 +4,12 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextvars import copy_context
 from typing import Any
 
-import album_metadata_service
 from backend.app.authorization import AuthorizedProfile
 from backend.app.database.engine import SessionFactory
 from backend.app.database.repositories.album_library import AlbumChange, AlbumLibrary
 from backend.app.database.repositories.album_operation_targets import AlbumTarget, member_targets
 from backend.app.services.auth.entrypoints import begin_profile_write, read_profile_snapshot
+from backend.app.services.metadata import entrypoints as metadata_lookup
 from backend.app.services.user_activity_logging import AlbumActivity, emit_activity
 from backend.app.schemas import ManualAlbumCreate
 
@@ -38,7 +38,7 @@ def _metadata_record(request: ManualAlbumCreate) -> dict[str, Any] | None:
     try:
         # ThreadPoolExecutor does not propagate request context automatically.
         future = _metadata_executor.submit(
-            copy_context().run, album_metadata_service.get_album_metadata,
+            copy_context().run, metadata_lookup.get_album_metadata,
             request.artist,
             request.name,
             spotify_url=request.spotify_url,
@@ -58,8 +58,8 @@ def _metadata_record(request: ManualAlbumCreate) -> dict[str, Any] | None:
         logger.warning("manual_metadata_fallback", reason="lookup_failed", error_type=type(exc).__name__)
         return None
 
-    confidence = album_metadata_service.metadata_match_confidence(metadata)
-    if confidence < album_metadata_service.CANONICAL_AUTO_APPLY_CONFIDENCE:
+    confidence = metadata_lookup.metadata_match_confidence(metadata)
+    if confidence < metadata_lookup.CANONICAL_AUTO_APPLY_CONFIDENCE:
         logger.info("manual_metadata_fallback", reason="low_confidence" if metadata else "no_match")
         return None
 

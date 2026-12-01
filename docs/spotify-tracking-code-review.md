@@ -279,17 +279,16 @@ adds 18 migration lines.
 
 The inventory below records the original group-3 scope. The tracking slice
 moved its calculations and the user Spotify adapter, removed `utils.py`, and
-kept `main.py` as the job launcher. Shared metadata and MusicBrainz relocation
-remain later work.
+kept `main.py` as the job launcher. The [metadata workflow](musicbrainz.md)
+now records the subsequent shared lookup and MusicBrainz relocation.
 
 | Current root module | Intended responsibility and destination |
 | --- | --- |
 | Former `tracking.py` | Superseded by supplied-data rules in the tracking package. |
 | Former `spotify_manager.py` | Superseded by the user-token adapter in `backend/app/clients/spotify_user.py`. |
-| `musicbrainz_client.py` | Backend MusicBrainz client, preserving retries and rate limiting. |
-| `musicbrainz_resolver.py` | Backend metadata matching/search feature. |
-| `album_metadata_service.py` | Backend metadata service. |
-| `metadata_refresh_service.py` | Backend metadata refresh service. |
+| Former `musicbrainz_client.py` | Provider access in `backend/app/clients/musicbrainz.py`. |
+| Former `musicbrainz_resolver.py` and `album_metadata_service.py` | Shared metadata lookup, scoring, and record shaping in `backend/app/services/metadata/`. |
+| Former `metadata_refresh_service.py` | Guarded refresh in `backend/app/services/metadata/refresh.py`. |
 | Former `utils.py` | Credentials moved into application settings. Snapshot fixture helpers use repositories from test support. |
 | `main.py` | Launches single-profile tracking with a required profile slug. |
 

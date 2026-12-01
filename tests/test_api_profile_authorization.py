@@ -53,7 +53,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
 
     def _create_album(self, client, *, slug, headers, artist, name):
         with patch(
-            "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+            "backend.app.services.metadata.entrypoints.get_album_metadata",
             return_value={},
         ):
             response = client.post(
@@ -125,7 +125,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                 headers=other_headers,
             )
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 created = client.post(
@@ -457,7 +457,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             )
 
             with patch(
-                "album_metadata_service.get_album_metadata"
+                "backend.app.services.metadata.lookup.get_album_metadata"
             ) as refresh:
                 refresh_response = client.post(
                     f"/api/users/alice/albums/{bob_album_id}/refresh-metadata",

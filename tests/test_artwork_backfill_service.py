@@ -107,22 +107,25 @@ class ArtworkBackfillServiceTests(unittest.TestCase):
                 temp_dir,
                 album_state(release_mbid=None, release_group_mbid="group-only"),
             )
-            calls = []
             service = ArtworkBackfillService(
                 media_dir=temp_dir,
-                cover_art_lookup=lambda release_id, group_id: calls.append((release_id, group_id))
-                or "https://example.test/group.jpg",
                 cache_service=FakeCacheService(),
             )
 
-            try:
+            with (
+                session,
+                patch("backend.app.clients.musicbrainz._rate_limited_request"),
+                patch.object(musicbrainzngs, "get_image_list") as release,
+                patch.object(musicbrainzngs, "get_release_group_image_list", return_value={
+                    "images": [{"image": "https://example.test/group.jpg"}],
+                }) as group,
+            ):
                 summary, _ = service.backfill_missing_artwork(repository, apply=True)
                 album = session.scalars(select(Album)).one()
-            finally:
-                session.close()
 
         self.assertEqual(summary.updated, 1)
-        self.assertEqual(calls, [(None, "group-only")])
+        release.assert_not_called()
+        group.assert_called_once_with("group-only")
         self.assertEqual(album.image_url, "https://example.test/group.jpg")
 
     def test_release_miss_can_still_update_from_release_group_lookup(self):
@@ -134,8 +137,11 @@ class ArtworkBackfillServiceTests(unittest.TestCase):
             )
             with (
                 session,
-                patch("musicbrainz_client.get_release_cover_art_url", return_value=None) as release,
-                patch("musicbrainz_client.get_release_group_cover_art_url", return_value="https://example.test/group-fallback.jpg") as group,
+                patch("backend.app.clients.musicbrainz._rate_limited_request"),
+                patch.object(musicbrainzngs, "get_image_list", return_value={}) as release,
+                patch.object(musicbrainzngs, "get_release_group_image_list", return_value={
+                    "images": [{"image": "http://example.test/group-fallback.jpg"}],
+                }) as group,
             ):
                 summary, _ = service.backfill_missing_artwork(repository, apply=True)
                 album = session.scalars(select(Album)).one()
@@ -272,8 +278,10 @@ class ArtworkBackfillServiceTests(unittest.TestCase):
             session, catalog = self._repository(temp_dir)
             with (
                 session,
-                patch("musicbrainz_client.get_release_cover_art_url", side_effect=musicbrainzngs.NetworkError("offline")),
-                patch("musicbrainz_client.get_release_group_cover_art_url") as fallback,
+                patch("backend.app.clients.musicbrainz._rate_limited_request"),
+                patch("backend.app.clients.musicbrainz.time.sleep"),
+                patch.object(musicbrainzngs, "get_image_list", side_effect=musicbrainzngs.NetworkError("offline")),
+                patch.object(musicbrainzngs, "get_release_group_image_list") as fallback,
             ):
                 summary, _ = ArtworkBackfillService(media_dir=temp_dir).backfill_missing_artwork(catalog)
 

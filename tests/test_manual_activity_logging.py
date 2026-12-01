@@ -52,7 +52,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
         self.addCleanup(logger_patch.stop)
 
     def create_album(self, path="/api/users/sample-profile/albums", **values):
-        with patch("backend.app.services.manual_album_service.album_metadata_service.get_album_metadata", return_value={}):
+        with patch("backend.app.services.metadata.entrypoints.get_album_metadata", return_value={}):
             return self.client.post(path, json={"artist": "Artist", "name": "Record", **values})
 
     def test_manual_creation_listen_dedupe_deletion_and_request_context(self):
@@ -98,7 +98,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
                 lock_acquired.append(True)
                 connection.rollback()
             return {}
-        with patch("backend.app.services.manual_album_service.album_metadata_service.get_album_metadata", side_effect=lookup):
+        with patch("backend.app.services.metadata.entrypoints.get_album_metadata", side_effect=lookup):
             response = self.client.post("/api/users/sample-profile/albums", json={"artist": "Artist", "name": "Record"})
         self.assertEqual(response.status_code, 201)
         self.assertEqual(lock_acquired, [True])

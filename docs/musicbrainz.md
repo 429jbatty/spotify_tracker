@@ -3,24 +3,22 @@
 Album metadata and artwork are retrieved from MusicBrainz and the Cover Art
 Archive. The frontend should not call MusicBrainz directly.
 
-This document describes current metadata lookup,
+This document describes current metadata lookup, the
+[shared lookup and client design](#shared-lookup-and-client-design),
 [persisted refresh](#persisted-metadata-refresh-design), and
 [artwork workflows](#artwork-workflow-design).
 
 ## Main Modules
 
-- `musicbrainz_client.py`: low-level MusicBrainz API calls, user agent, rate
-  limiting, retries, release-group search, release lookup, cover art lookup,
-  and Spotify URL search.
-- `musicbrainz_resolver.py`: release-group search/ranking, bounded candidate
-  evaluation, confidence diagnostics, Spotify URL resolution, and safe cover art
-  lookup.
-- `album_metadata_service.py`: public metadata entry points, tracklist/credit
-  extraction, and album-record shaping. The fixture benchmark also uses its
-  enriched-release selection helper.
-- `backend/app/services/metadata/entrypoints.py`: owner and operator
-  operations for persisted refresh. `services/metadata/refresh.py` applies
-  the lookup result at a guarded library checkpoint.
+- `backend/app/clients/musicbrainz.py` handles requests to MusicBrainz and the
+  Cover Art Archive, including pacing, retries and Spotify URL search.
+- `backend/app/services/metadata/entrypoints.py` exposes canonical lookup, import
+  matching lookup and guarded owner or operator refresh.
+- `services/metadata/lookup.py` runs bounded lookups and selects candidates.
+  `scoring.py` scores supplied release groups and editions, and `records.py`
+  shapes album data, tracks and credit evidence.
+- `services/metadata/refresh.py` applies a lookup result at a guarded library
+  checkpoint.
 - `backend/app/services/artwork/entrypoints.py`: public operations for backfill
   and catalog caching.
 - `backend/app/services/artwork/cache.py`: downloads remote artwork
@@ -50,10 +48,10 @@ that model into a single album record.
 | Term | MusicBrainz meaning | How this app uses it |
 | --- | --- | --- |
 | `MBID` | A stable MusicBrainz identifier for an entity. | Stored as `artist_mbid`, `release_group_mbid`, `release_mbid`, and `recording_mbid`. |
-| `Artist` | A person, group, orchestra, fictional artist, or other credited creator/performer. | Used for artist search and canonical album artist. |
+| `Artist` | A person, group, orchestra, fictional artist, or other credited creator/performer. | Used to filter release-group searches and identify the canonical album artist. |
 | `Artist credit` | The credited display name for an entity, possibly including multiple artists and join phrases. | The app reads the first release-group artist credit and stores its display name as canonical `artist`. |
 | `Release group` | The abstract concept of an album/single/EP across editions. | The app searches release groups first and stores the selected release-group MBID as the shared album identity from MusicBrainz. |
-| `Primary type` | Release-group type such as `Album`, `Single`, `EP`, `Broadcast`, or `Other`. | Last.fm import only derives new album listens from MusicBrainz metadata when `primary_type == "Album"`. |
+| `Primary type` | Release-group type such as `Album`, `Single`, `EP`, `Broadcast`, or `Other`. | Imports accept an explicit `Album` type or a missing type with at least three tracks. Completion and confidence still apply. |
 | `Secondary type` | Extra release-group classification such as `Compilation`, `Soundtrack`, `Live`, `Remix`, etc. | Stored and used by the resolver to penalize unrequested variants such as live, compilation, and remix releases. |
 | `Release` | A concrete issued product/version: country, date, barcode, label, media format, packaging, cover art, and tracklist can differ. | The app chooses one release inside the selected release group to get release MBID, label, cover art, media, recordings, and tracklist. |
 | `Status` | How official a release is, e.g. `Official`, `Promotion`, `Bootleg`, `Pseudo-Release`. | The client browses official releases for a release group and the normal metadata path prefers official summaries. |
@@ -72,13 +70,14 @@ because tracklists and labels live at release level.
 
 ## Low-Level API Wrapper
 
-`musicbrainz_client.py` wraps `musicbrainzngs` and centralizes network behavior:
+`backend/app/clients/musicbrainz.py` wraps `musicbrainzngs` and centralizes network behavior:
 
 - Sets a MusicBrainz user agent.
 - Applies a process-wide socket timeout of 20 seconds.
-- Serializes calls through a lock and waits about 1.1 seconds between requests.
-- Retries most wrapped MusicBrainz calls up to 5 times on
-  `musicbrainzngs.NetworkError`.
+- Paces all wrapper attempts through one process-local gate at 1.1-second
+  intervals.
+- Attempts a wrapped request up to five times on network failure. The SDK can
+  also retry before a wrapper attempt returns.
 - Uses MusicBrainz JSON-like dictionaries returned by `musicbrainzngs`.
 
 The wrapper methods used by album lookup are:
@@ -86,7 +85,7 @@ The wrapper methods used by album lookup are:
 | Wrapper | MusicBrainz operation | Important request details |
 | --- | --- | --- |
 | `search_release_groups(artist, album, limit=25)` | Fielded release-group search. | Uses `releasegroup=album`, `artist=artist`, and a caller-provided limit. |
-| `search_release_groups_by_query(query, limit=25)` | Broad release-group query search. | Used as a fallback for cases where fielded search misses alternate or symbolic titles. |
+| `search_release_groups_by_title(artist, album, limit=25)` | Broad release-group query search. | Used as a fallback for cases where fielded search misses alternate or symbolic titles. |
 | `get_release_group_by_id(release_group_mbid)` | Lookup one release group. | Includes `artist-credits`, `aliases`, `tags`, and `url-rels`. |
 | `get_releases_for_group(release_group_mbid)` | Browse releases in a release group. | Includes `artist-credits`, `labels`, and `media`; asks for official releases; limit 100. |
 | `get_release_by_id(release_id)` | Lookup one full release. | Includes recordings, labels, tags, artist credits, release relationships, release-group relationships, work relationships, URL relationships, and recording-level relationships. |
@@ -95,7 +94,7 @@ The wrapper methods used by album lookup are:
 
 ## Public Metadata Entry Points
 
-There are two album metadata entry points in `album_metadata_service.py`.
+The lookup operations are in `backend/app/services/metadata/entrypoints.py`.
 
 ### `get_album_metadata(artist, album, spotify_url=None)`
 
@@ -105,17 +104,157 @@ MusicBrainz IDs, release date, label, tracklist, tags, genres, and cover art.
 
 Internally it calls `resolve_spotify_candidate(...)` when a Spotify URL is
 available, otherwise `resolve_musicbrainz_candidate(...)`, then
-`_build_album_record(...)`.
+`build_album_record(...)`.
 
 ### `get_album_metadata_for_import_matching(artist, album)`
 
-This is the Last.fm import matching path. It returns the same album-record shape
+This is the Last.fm and Spotify ZIP import matching path. It returns the same album-record shape
 but skips cover art lookup. The importer mainly needs `primary_type`, confidence
-diagnostics, and `tracklist` to decide whether a candidate Last.fm session is a
-completed album listen.
+diagnostics, and `tracklist` to decide whether a candidate may become an album
+listen.
 
 The import workflow can persist this result in `album_metadata_cache`. Its
 matching and cache policy determine when later imports reuse the result.
+
+## Shared Lookup and Client Design
+
+**Status: implemented.** The metadata feature owns provider lookup and album
+record construction. The caller decides whether to use the result, which data
+to keep, and when to write it. There is one path for canonical enrichment and
+one for import matching because their evidence and call budgets differ.
+
+### Callers and requirements
+
+| Caller | Lookup needs | Acceptance, fallback, and state owner |
+| --- | --- | --- |
+| Manual album creation | Canonical record with release-group identity, tracks, credits, and cover. Accepts a supplied Spotify URL hint. | The manual workflow has two lookup slots and waits up to eight seconds. It saves the supplied identity on timeout, unavailable slot, error, no match, or confidence below 70. The detached lookup can finish later without changing the saved album. |
+| Live Spotify tracking | Canonical artist/title lookup with cover and shared release-group identity. The workflow currently supplies no Spotify URL. | Tracking can skip enrichment for a verified existing membership and reuses results for identical artist/title pairs within the run. Confidence below 70 leaves catalog identity untouched. The tracking checkpoint owns whether and how metadata is attached. An unexpected lookup error still follows tracking's failure path. |
+| Persisted refresh | Canonical record, including credits and cover. The API and standard maintenance command accept an optional Spotify URL. The current editor sends only the album ID. The editor, standard maintenance, dedupe candidate refresh, and credit experiment share the lookup through the refresh workflow. | Confidence below 70 or an empty result stops before catalog writes. The refresh workflow owns identity checks, merge policy, rollback, and credit projection. Commands report failed items and can continue. See [persisted refresh](#persisted-metadata-refresh-design). |
+| Last.fm imports | Artist/title lookup with concrete release tracks and credits, release-group type and confidence, without cover calls or a Spotify URL. | `AlbumLookup` checks current library tracklists, a shared persistent cache and a per-pass cache. Preview skips remote lookup. Background enrichment requires at least three distinct tracks and groups missing lookups by normalized artist/title. The importer owns album eligibility, confidence of at least 80 for new albums, track coverage, and review/partial decisions. |
+| Spotify ZIP imports, including resumed and repaired candidates | The same no-cover resolver via `AlbumLookup`. Spotify catalog evidence and recorded plays remain separate from MusicBrainz evidence. | Cached passes can complete with existing data. The background pass owns completion thresholds, call eligibility, review, and checkpoints. When Spotify completion facts exist they govern play coverage. Without those facts the existing evidence gate is eight distinct tracks, or five with at least 20 minutes. A new catalog match still uses import confidence and release-type checks. |
+| Artwork backfill, including post-import | Cover Art Archive lookup by known release MBID first, optionally by release-group MBID. Supports release-group-only albums. | Artwork uses the provider client directly and owns local file caching, partial success, and catalog updates. Release-group fallback after an ordinary miss and propagation of an exhausted network error keep their current distinctions. No artist/title matching is needed. |
+| Duplicate analysis and offline benchmark | Duplicate analysis uses the resolver's current text normalization for its report grouping. The benchmark compares the old one-shot selection to the current resolver with mocked responses. | Keep duplicate grouping's normalization semantics. Keep historical ranking code in the benchmark. The benchmark continues comparing selected release and release-group IDs, confidence, safety decisions, and wrapper calls. |
+
+The import cache remains owned by imports. Keep its `musicbrainz-import-v2`
+key, `matched`/`not_found` behavior, and per-pass reuse. An ordinary no-match is
+eligible for negative caching. An exception becomes a miss for that pass but
+does not create a persistent negative entry. Tracklist and completion thresholds
+remain import decisions. A new durable catalog record can use the returned
+credits, so the no-cover mode still constructs the full tracklist and credits.
+The shared lookup receives artist/title strings and an optional URL only. It
+does not need a session, profile ID, persistent cache, or write capability.
+
+### Package and public contracts
+
+| Owner | Responsibility |
+| --- | --- |
+| `services/metadata/entrypoints.py` | Public canonical lookup and no-cover matching lookup, alongside the existing refresh operations. Expose the named confidence thresholds and reader used by callers. Keep the same arguments and dict result or `{}` contract. |
+| `services/metadata/lookup.py` | Resolve a candidate through the provider. Derive cover and Spotify URL behavior from the two supported intents. Own candidate ordering, fallback orchestration, and the final lookup log. Keep the persisted refresh operation using the same canonical implementation inside the package. |
+| `services/metadata/scoring.py` | Score supplied release groups and releases. Put the existing `normalize` helper here and import it directly in duplicate analysis. It stays independent of provider setup. Group-related provider query assembly and I/O stay outside scoring. |
+| `services/metadata/records.py` | Shape release-group, release, medium, recording, and work data into the existing album record with match diagnostics. Share the artist-credit display-name helper with scoring. Preserve current null values, track order, evidence fields and credit ingestion version. |
+| `clients/musicbrainz.py` | Own MusicBrainz and Cover Art Archive transport, wrapper pacing/retries, provider exception classification, and cover-image selection/URL normalization. The client returns provider data and never decides what the catalog should adopt. |
+
+Functions exposed by the public metadata module may delegate to the implementation
+that refresh also calls. Avoid an import cycle between lookup and refresh and
+avoid root compatibility shims once actual callers and test targets migrate.
+Keep one record format and the existing `_musicbrainz_match` diagnostic shape
+and `musicbrainz-resolver-v2` version. `metadata_match_confidence` still treats
+an empty result as zero and a nonempty legacy record without diagnostics as 100.
+Freshly shaped provider results always include diagnostics. Keep the distinction
+between canonical and import confidence thresholds at the acceptance sites.
+
+### Resolver and provider limits
+
+- Canonical lookup tries the MusicBrainz release relationship for a supplied
+  Spotify URL before using title search. A successful relationship result
+  retains confidence 100. An empty result, missing full release, or exhausted
+  URL-search network error falls back to artist/title. A later group or release
+  request error retains its existing behavior. Import lookup starts with
+  artist/title and performs zero cover requests. Build the provider's raw
+  `url:"..."` query at the client boundary. The explicit URL match is
+  caller-directed; do not apply a new text-confidence gate to it.
+- Preserve the fielded search, at most one broader search when no candidate
+  meets all current strong-match criteria, and deduplication by release-group MBID. Each search can
+  return up to 25 groups. Evaluate at most six groups, with at most four
+  full-release requests per group and a budget of 18 returned full releases.
+  Missing responses do not currently debit that budget, so up to 24 attempts
+  are possible. Preserve that existing selection behavior in this slice. Keep
+  the official-release preference, bounded browsing, usable-tracklist
+  preference, score weights, diagnostics, and tie-breaking order.
+- Canonical scoring uses cover availability for each loaded candidate. Fetching
+  only the winning release's cover would change ranking. Keep the existing
+  release-to-release-group fallback, including the current nonfatal behavior
+  when cover transport fails during enrichment. A cover request can perform
+  up to two Archive operations. Album lookup and image-byte download remain
+  separate responsibilities.
+- Use the same retry and pacing helper for Spotify URL search as the other
+  wrapper operations. Pace wrapper attempts at 1.1 seconds in one
+  process-local gate using a monotonic clock. Make five total wrapper attempts
+  with a three-second retry delay for provider `NetworkError`. On terminal URL
+  search failure retain one `musicbrainz_lookup_fallback` event and return an
+  empty result, without also emitting the generic failure warning. Other
+  exhausted requests emit `musicbrainz_request_failed`
+  once and propagate. Cover `ResponseError` remains a miss. Expose the provider
+  network exception type through the client so refresh and lookup can classify
+  it without importing the third-party transport. Preserve event fields and
+  omit raw URLs, queries, and provider errors per [logging guidance](logging.md).
+  Preserve the `metadata_lookup_completed` info level for canonical lookups and
+  debug level for import lookups.
+- The installed `musicbrainzngs` transport uses the process-wide 20-second
+  socket default established by this wrapper and can retry internally before a
+  wrapper attempt returns. The five-attempt setting is a wrapper budget,
+  not a bound on individual HTTP attempts or total lookup wall time. Keep the
+  current transport here. A transport change with a provider-scoped timeout
+  and a single retry owner requires validating equivalent XML parsing, query
+  escaping, response codes, and Cover Art Archive behavior. Do not simply
+  remove the socket default and leave provider requests without a timeout.
+
+### Replacement and validation
+
+1. Capture the current mocked benchmark results. The baseline selects all seven
+   expected groups and makes all seven expected canonical auto-apply decisions
+   for 63 current wrapper calls. The focused caller, resolver, and diagnostics
+   suite ran 173 tests with one opt-in live test skipped. Keep the legacy
+   comparison callable by moving
+   its release-ranking helper into the benchmark script. The runtime has no
+   caller for that ranking, `search_artists`, or `get_work_by_id`. Remove those
+   unused production paths, the unused `ReleaseCandidate.summary` field,
+   and the unused intent parameter on the explicit Spotify branch. Consolidate
+   the two lookup result/logging paths and duplicate artist-credit extraction.
+2. Move the provider client and split resolution from scoring and record shaping.
+   Preserve the existing full-release relationship includes, CAA preference,
+   and raw provider dictionary shapes. Offer one cover operation accepting
+   either or both IDs so artwork can remove its dispatch helper. Update the
+   in-repository callers listed above, including benchmark, maintenance tools,
+   import mock paths, and tests. Remove the three root modules once callers use
+   the new locations. Update the module inventory and repository guidance in
+   the same change. Preserve the import type gate, including its existing
+   acceptance of absent primary type with at least three tracks. No data
+   migration is needed for a behavior-preserving move.
+3. Add targeted mocked boundary checks for the shared retry gate and terminal
+   failure policies and for a positive import match receiving usable tracks with
+   no cover calls. Keep regression cases for Spotify URL hit/miss/fallback,
+   exact and alias/symbol titles, singles and variants, missing tracklists,
+   limited group/release evaluation, cover errors, and recording/work credits.
+   A missing recording should leave an empty credit value. Remove the old
+   empty-record logging branch, which references an unimported `logging` name.
+4. Run the fixture benchmark and compare every selected release and group ID,
+   confidence, decision and wrapper count. Run the full mocked backend suite
+   with live provider tests disabled. Cover manual timeout and confidence
+   fallback, tracking reuse, refresh checkpoints, import cache/transient
+   behavior, and release/group artwork fallback. Report production LOC against
+   the starting commit and distinguish removed runtime code from relocated
+   benchmark code. Do not combine ranking, persistence, negative-cache policy,
+   and transport changes to reach a line target. The benchmark script is an
+   operational script and counts as production code in LOC reporting; report
+   the removed runtime helper and relocated benchmark code separately.
+
+The full backend suite ran 463 tests with one opt-in live test skipped. A
+temporary guard at the MusicBrainz SDK request boundary recorded no unmocked
+MusicBrainz or Cover Art Archive requests. All seven benchmark fixtures kept
+the same release-group and release IDs, confidence, auto-apply decisions, and
+call counts. The current resolver made 63 wrapper calls and the historical
+resolver made 29.
 
 ## Persisted Metadata Refresh Design
 
@@ -230,12 +369,9 @@ The full backend suite ran 462 tests with one opt-in live test skipped. The
 resolver fixture benchmark returned seven correct selections and seven
 correct automatic-apply decisions across seven cases.
 
-Review the shared lookup slice separately. It should give canonical and
-import-matching lookup a stable metadata entry point and put provider transport
-under clients, following the [services map](services-structure-review.md).
-Use the call inventory above to migrate manual creation, tracking and Last.fm
-without merging their acceptance policies. Review unused provider wrappers,
-the process-wide socket timeout and candidate request costs in that slice.
+The [shared lookup design](#shared-lookup-and-client-design) defines the caller
+contracts and provider boundary for manual creation, tracking, imports, refresh,
+and artwork.
 
 ## Full Lookup Flow: `get_album_metadata`
 
@@ -254,7 +390,7 @@ When a Spotify album URL is available:
 4. `get_release_by_id(release["id"])` loads the full release, including media,
    tracks, recordings, labels, tags, and relationship data.
 5. The resolver gets release cover art or falls back to release-group cover art.
-6. `_build_album_record(...)` converts the selected MusicBrainz entities into
+6. `build_album_record(...)` converts the selected MusicBrainz entities into
    the app's album metadata shape.
 
 If this path finds a release, artist/album search is skipped.
@@ -268,7 +404,7 @@ When there is no Spotify URL match:
 2. The resolver scores release groups by album-title match, artist match,
    MusicBrainz search score, primary type, secondary type, and date presence.
 3. If the fielded results do not contain a strong album candidate, the resolver
-   runs `search_release_groups_by_query(...)` with a broad query shaped like
+   runs `search_release_groups_by_title(...)` with a broad query shaped like
    `artist:"Artist Name" AND Album Title`.
 4. Fielded and fallback candidates are merged by release-group MBID, then ranked
    together.
@@ -278,12 +414,12 @@ When there is no Spotify URL match:
    label/date presence, cover art, country, media format, and relationship
    richness.
 7. The selected release group/release is returned with match diagnostics and a
-   confidence score, then `_build_album_record(...)` converts it into the app's
+   confidence score, then `build_album_record(...)` converts it into the app's
    album metadata shape.
 
 ## Release Group Scoring Today
 
-`musicbrainz_resolver.py` scores release groups before loading full release
+`services/metadata/scoring.py` scores release groups before loading full release
 details. The title score uses the best match among release-group title,
 disambiguation, and aliases. This handles cases such as David Bowie's
 `Blackstar`, where MusicBrainz stores the title as `★` and exposes `Blackstar`
@@ -328,7 +464,7 @@ score (72%) and the full-release score (28%). The offline benchmark uses
 
 ## Album Record Construction
 
-`_build_album_record(release_group, release, image_url)` maps MusicBrainz data
+`build_album_record(release_group, release, image_url)` maps MusicBrainz data
 to the app's album record.
 
 The record fields are:
@@ -366,7 +502,7 @@ relationships are prefixed with `work `, for example `work composer`.
 
 ## Cover Art Lookup
 
-Cover art lookup lives in `musicbrainz_client.py` and uses the Cover Art
+Cover art lookup lives in `backend/app/clients/musicbrainz.py` and uses the Cover Art
 Archive through `musicbrainzngs`:
 
 1. `get_cover_art_url(release_mbid, release_group_mbid)` first asks for images
@@ -533,7 +669,7 @@ matched or negative cache rows are no longer trustworthy.
 - **Low-confidence best guesses:** lookup can return a diagnostic best guess
   while refresh/import auto-write paths reject it below their confidence
   thresholds.
-- **Canonical metadata can differ from source text:** `_build_album_record`
+- **Canonical metadata can differ from source text:** `build_album_record`
   stores the MusicBrainz release-group title and first artist credit, not the
   imported/entered strings. For example, a symbolic MusicBrainz title can remain
   the canonical stored album name.

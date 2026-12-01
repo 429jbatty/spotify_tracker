@@ -5,9 +5,9 @@ from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
-import album_metadata_service
 from backend.app.database.repositories import album_metadata_cache_repository as cache
 from backend.app.database.repositories.album_library import AlbumLibrary
+from backend.app.services.metadata import entrypoints as metadata_lookup
 
 from .events import fingerprint, utc_now
 from .progress import ImportMetadataStats
@@ -75,7 +75,7 @@ class AlbumLookup:
         started = time.perf_counter()
         self.stats.cache_misses += 1
         try:
-            result = album_metadata_service.get_album_metadata_for_import_matching(artist, album)
+            result = metadata_lookup.get_album_metadata_for_import_matching(artist, album)
             if result:
                 result["entry_source"] = source
                 result.pop("_refresh_warnings", None)

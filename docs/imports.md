@@ -61,7 +61,7 @@ aligned with the existing data model:
   uploads create an import session directly and process it in the background.
 - Deduplicate by user, source, album candidate, and listened timestamp.
 - Reuse existing albums when artist/album matches are clear.
-- Use MusicBrainz enrichment through `album_metadata_service.py`; do not add
+- Use MusicBrainz enrichment through `services/metadata/entrypoints.py`; do not add
   source-specific metadata lookups in routers or frontend code.
 - Store committed listens in `album_listens` and per-user membership/feedback
   in `user_albums`.

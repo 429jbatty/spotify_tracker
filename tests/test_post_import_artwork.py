@@ -69,7 +69,7 @@ class PostImportArtworkTests(unittest.TestCase):
         import_id = self._seed(103)
         with (
             self.sessions() as session,
-            patch("musicbrainz_client.get_cover_art_url", return_value=None) as lookup,
+            patch("backend.app.clients.musicbrainz.get_cover_art_url", return_value=None) as lookup,
         ):
             import_service._run_post_import_artwork_backfill(session, session.get(ImportSession, import_id))
             logs = session.scalars(select(ImportSessionLog).order_by(ImportSessionLog.id)).all()
@@ -107,7 +107,7 @@ class PostImportArtworkTests(unittest.TestCase):
             patch.object(import_service, "run_lastfm_import_session"),
             patch.object(import_service, "backfill_missing_artwork", partial(backfill_missing_artwork, cache_local=False)),
             patch.object(AlbumCatalog, "stage_artwork", fail_checkpoint),
-            patch("musicbrainz_client.get_cover_art_url", return_value="https://example.test/cover.jpg"),
+            patch("backend.app.clients.musicbrainz.get_cover_art_url", return_value="https://example.test/cover.jpg"),
         ):
             event.listen(session, "before_flush", fail_warning)
             summary = import_service.run_import_session(session, import_id)

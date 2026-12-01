@@ -39,7 +39,7 @@ class SpotifyTrackingFixture(unittest.TestCase):
             user = session.get(User, self.user_id)
             self.profile = AuthorizedProfile(user.id, user.profile_uuid, user.slug, self.actor_id)
         self.spotify_client = stack.enter_context(patch.object(workflow, "create_user_spotify_client"))
-        self.metadata = stack.enter_context(patch("album_metadata_service.get_album_metadata", return_value={}))
+        self.metadata = stack.enter_context(patch("backend.app.services.metadata.entrypoints.get_album_metadata", return_value={}))
         self.spotify = self.spotify_client.return_value
         self.spotify.fetch_album_facts.return_value = {"album_type": "album", "total_tracks": 1}
         self.spotify.fetch_recent_tracks.return_value = []

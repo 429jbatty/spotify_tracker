@@ -242,7 +242,7 @@ class DedupeAlbumsScriptTests(unittest.TestCase):
                     "--database-url", str(engine.url),
                 ]),
                 patch("sys.stdout", new_callable=StringIO) as stdout,
-                patch("album_metadata_service.get_album_metadata", side_effect=lookup) as remote,
+                patch("backend.app.services.metadata.lookup.get_album_metadata", side_effect=lookup) as remote,
             ):
                 self.assertEqual(dedupe.main(), 0)
 

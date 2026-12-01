@@ -1,7 +1,7 @@
 # Services structure review
 
 **Status: service destination map proposed. Tracking, Connections, artwork,
-authentication, and persisted metadata refresh have been implemented.**
+authentication, and metadata have been implemented.**
 The original review covered all 38 application
 modules under `backend/app/services/` (41 Python files including package markers).
 This is a destination map for future workflow work, not authorization for an
@@ -84,7 +84,8 @@ backend/app/
     metadata/
       entrypoints.py
       lookup.py
-      resolver.py
+      scoring.py
+      records.py
       refresh.py
     artwork/
       entrypoints.py
@@ -160,10 +161,9 @@ The mapping accounts for all 38 non-marker modules.
 
 ## Shared dependencies and exceptions
 
-- Root `album_metadata_service.py` and `musicbrainz_resolver.py` are inputs
-  to shared lookup relocation. Root `musicbrainz_client.py` belongs with
-  provider clients. Manual creation, imports, and artwork also use these
-  shared boundaries.
+- Shared album lookup and matching live in `services/metadata/`. MusicBrainz
+  and Cover Art Archive requests live in `clients/musicbrainz.py`. Manual
+  creation, imports, tracking, refresh, and artwork use these shared boundaries.
 - `backend/app/credit_projection.py` remains below services because repositories
   use its pure calculations too.
 - Transaction mechanics remain in database infrastructure; profile-authority
@@ -183,14 +183,13 @@ The mapping accounts for all 38 non-marker modules.
 - The [tracking plan](spotify-tracking-structure-proposal.md) covers the
   implemented per-run fact deduplication and completed-state retirement.
 - [Persisted metadata refresh](musicbrainz.md#persisted-metadata-refresh-design)
-  is implemented. Shared lookup and MusicBrainz client relocation follow
-  separately.
-- Independently review remaining imports and metadata as their workflows
+  and [shared lookup](musicbrainz.md#shared-lookup-and-client-design) are implemented.
+- Independently review remaining imports and library operations as their workflows
   are touched. This broad review does not add those redesigns to group 3.
 - Keep mechanical moves separately reviewable from behavior-sensitive extractions.
   Preserve the explicit requirements of each workflow plan; update callers and
   mock targets, and intentionally revise tests when supported behavior changes.
 
 This map records the completed tracking, Connections, artwork, authentication
-and persisted metadata refresh work and the proposed destinations for the
+and metadata work and the proposed destinations for the
 remaining workflows.

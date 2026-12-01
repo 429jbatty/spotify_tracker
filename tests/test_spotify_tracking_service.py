@@ -112,7 +112,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
             contexts = []
             with patch.dict("os.environ", {"DATABASE_URL": database_url}), \
                  patch.object(workflow, "create_user_spotify_client", return_value=FakeSpotify()), \
-                 patch("album_metadata_service.get_album_metadata", return_value={"artist": "Artist", "name": "Completed Album", "source": "musicbrainz"}), \
+                 patch("backend.app.services.metadata.entrypoints.get_album_metadata", return_value={"artist": "Artist", "name": "Completed Album", "source": "musicbrainz"}), \
                  patch.object(SpotifyCredentialsRepository, "stage_sync_success", side_effect=RuntimeError("failure")), \
                  patch.object(entrypoints.logger, "error", side_effect=lambda *a, **kw: contexts.append(get_contextvars().copy())):
                 with self.assertRaises(RuntimeError):
@@ -148,7 +148,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
             with patch.dict("os.environ", {"DATABASE_URL": database_url}):
                 with patch.object(workflow, "create_user_spotify_client", return_value=FakeSpotify()):
                     with patch(
-                        "album_metadata_service.get_album_metadata",
+                        "backend.app.services.metadata.entrypoints.get_album_metadata",
                         return_value={
                             "artist": "Artist",
                             "name": "Completed Album",

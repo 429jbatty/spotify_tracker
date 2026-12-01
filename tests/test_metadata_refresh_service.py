@@ -58,7 +58,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
 
         seed_profile_album_state(state, user_slug="sample-profile")
         with patch(
-            "album_metadata_service.get_album_metadata",
+            "backend.app.services.metadata.lookup.get_album_metadata",
             return_value={
                 "artist": "Artist",
                 "name": "Old Title",
@@ -97,7 +97,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
 
         seed_profile_album_state(state, user_slug="sample-profile")
         with patch(
-            "album_metadata_service.get_album_metadata",
+            "backend.app.services.metadata.lookup.get_album_metadata",
             return_value={
                 "artist": "Artist",
                 "name": "Old Title",
@@ -133,7 +133,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
 
         seed_profile_album_state(state, user_slug="sample-profile")
         with patch(
-            "album_metadata_service.get_album_metadata",
+            "backend.app.services.metadata.lookup.get_album_metadata",
             return_value={
                 "artist": "Artist",
                 "name": "Old Title",
@@ -158,7 +158,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
 
         seed_profile_album_state(state, user_slug="sample-profile")
         with patch(
-            "album_metadata_service.get_album_metadata",
+            "backend.app.services.metadata.lookup.get_album_metadata",
             return_value={
                 "artist": "Artist",
                 "name": "Canonical Title",
@@ -206,7 +206,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
 
         seed_profile_album_state(state, user_slug="sample-profile")
         with patch(
-            "album_metadata_service.get_album_metadata",
+            "backend.app.services.metadata.lookup.get_album_metadata",
             side_effect=fake_metadata,
         ):
             results = refresh.refresh_configured_albums("sample-profile")
@@ -221,7 +221,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
 
         seed_profile_album_state(state, user_slug="sample-profile")
         with patch(
-            "album_metadata_service.get_album_metadata",
+            "backend.app.services.metadata.lookup.get_album_metadata",
             return_value={
                 "artist": "Wrong Artist",
                 "name": "Wrong Album",
@@ -245,7 +245,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         seed_profile_album_state(state_with_album(), user_slug="sample-profile")
 
         with patch(
-            "album_metadata_service.get_album_metadata",
+            "backend.app.services.metadata.lookup.get_album_metadata",
             return_value={
                 "artist": "Artist",
                 "name": "Canonical Title",
@@ -296,7 +296,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
             }
 
         with patch(
-            "album_metadata_service.get_album_metadata",
+            "backend.app.services.metadata.lookup.get_album_metadata",
             side_effect=rename_during_lookup,
         ):
             with self.assertRaisesRegex(ValueError, "album changed during metadata lookup"):
@@ -328,7 +328,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
             }
 
         with patch(
-            "album_metadata_service.get_album_metadata",
+            "backend.app.services.metadata.lookup.get_album_metadata",
             side_effect=update_identity_during_lookup,
         ):
             result = self._refresh_one(user_slug="sample-profile", key=key)
@@ -359,7 +359,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         seed_profile_album_state(state, user_slug="sample-profile")
 
         with patch(
-            "album_metadata_service.get_album_metadata",
+            "backend.app.services.metadata.lookup.get_album_metadata",
             side_effect=fake_metadata,
         ), patch(
             "backend.app.database.repositories.album_state.AlbumStateRepository.load",
@@ -403,7 +403,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
                 patch.object(refresh, "REFRESH_ALL", False),
                 patch.object(refresh, "ALBUM_KEYS", ["Artist - Old Title", "Second Artist - Album"]),
                 patch.object(refresh, "ALBUMS", []),
-                patch("album_metadata_service.get_album_metadata", side_effect=refresh_first) as remote,
+                patch("backend.app.services.metadata.lookup.get_album_metadata", side_effect=refresh_first) as remote,
             ):
                 results = refresh.refresh_configured_albums("sample-profile")
 
@@ -435,7 +435,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
 
         with (
             patch.object(CreditRepository, "stage_changed_album_credits", fail_after_projection),
-            patch("album_metadata_service.get_album_metadata", return_value={
+            patch("backend.app.services.metadata.lookup.get_album_metadata", return_value={
                 "release_year": 2001,
                 "tracklist": [{"title": "Updated", "credits": [["New Producer", "producer"]]}],
             }),

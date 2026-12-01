@@ -14,18 +14,18 @@ from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.routers import imports
-import album_metadata_service
 from backend.app.services.auth import entrypoints as auth
 from backend.app.services.imports import lastfm, review, spotify_source
 from backend.app.services.lastfm_import_client import LastfmFetchResult
-from backend.app.services.manual_album_service import album_metadata_service
+from backend.app.services.metadata import entrypoints as metadata_entrypoints
+from backend.app.services.metadata import lookup as metadata_lookup
 from tests.database_helpers import connect_spotify_fixture
 from tests.authorization_fixture import AuthorizationFixture
 
 
 class AuthorizationWriteBoundaryTests(AuthorizationFixture):
     def _create_album(self, name="Record"):
-        with patch.object(album_metadata_service, "get_album_metadata", return_value={}):
+        with patch.object(metadata_entrypoints, "get_album_metadata", return_value={}):
             response = self.client.post(
                 "/api/users/listener/albums", headers=self.listener_headers,
                 json={"artist": "Artist", "name": name},
@@ -60,7 +60,7 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
             self.replace_listener()
             return {}
 
-        with patch.object(album_metadata_service, "get_album_metadata", side_effect=lookup):
+        with patch.object(metadata_entrypoints, "get_album_metadata", side_effect=lookup):
             response = self.client.post(
                 "/api/users/listener/albums", headers=self.listener_headers,
                 json={"artist": "Artist", "name": "Record"},
@@ -78,7 +78,7 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
                 AlbumLibrary(session, session.get(User, self.listener_id)).remove_album(album_id)
             return {}
 
-        with patch.object(album_metadata_service, "get_album_metadata", side_effect=lookup):
+        with patch.object(metadata_entrypoints, "get_album_metadata", side_effect=lookup):
             response = self.client.post(
                 "/api/users/listener/albums", headers=self.listener_headers,
                 json={"artist": "Artist", "name": "Record", "listen_date": "2026-01-02"},
@@ -108,7 +108,7 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
                             self.unbind_listener()
                     return {"artist": artist, "name": title, "label": "Old metadata result"}
 
-                with patch.object(album_metadata_service, "get_album_metadata", side_effect=refresh):
+                with patch.object(metadata_lookup, "get_album_metadata", side_effect=refresh):
                     response = self.client.post(
                         f"/api/users/listener/albums/{album_id}/refresh-metadata", headers=self.listener_headers,
                     )

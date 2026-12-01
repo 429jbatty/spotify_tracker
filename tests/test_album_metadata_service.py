@@ -5,7 +5,8 @@ from unittest.mock import patch
 
 import musicbrainzngs
 
-import album_metadata_service as metadata
+from backend.app.services.metadata import entrypoints as metadata, lookup, records
+from one_time_scripts._benchmark_musicbrainz_resolver import _choose_best_enriched_release
 
 
 def release_group():
@@ -168,33 +169,55 @@ class AlbumMetadataServiceTests(unittest.TestCase):
         all_release_groups = release_groups + (fallback_release_groups or [])
         with (
             patch(
-                "musicbrainz_resolver.mb.search_release_groups",
+                "backend.app.clients.musicbrainz.search_release_groups",
                 return_value=release_groups,
             ),
             patch(
-                "musicbrainz_resolver.mb.search_release_groups_by_query",
+                "backend.app.clients.musicbrainz.search_release_groups_by_title",
                 return_value=fallback_release_groups or [],
             ),
             patch(
-                "musicbrainz_resolver.mb.get_release_group_by_id",
+                "backend.app.clients.musicbrainz.get_release_group_by_id",
                 side_effect=lambda release_group_id: next(
                     item for item in all_release_groups if item["id"] == release_group_id
                 ),
             ),
             patch(
-                "musicbrainz_resolver.mb.get_releases_for_group",
+                "backend.app.clients.musicbrainz.get_releases_for_group",
                 side_effect=lambda release_group_id: releases_by_group.get(release_group_id, []),
             ),
             patch(
-                "musicbrainz_resolver.mb.get_release_by_id",
+                "backend.app.clients.musicbrainz.get_release_by_id",
                 side_effect=lambda release_id: full_releases.get(release_id),
             ),
             patch(
-                "musicbrainz_resolver.mb.get_cover_art_url",
+                "backend.app.clients.musicbrainz.get_cover_art_url",
                 return_value=None,
             ),
         ):
             yield
+
+    def test_import_lookup_builds_tracks_without_requesting_cover_art(self):
+        group = release_group()
+        release = full_release_for("edition", "Test Album", tracks=["First", "Second", "Third"])
+        release["medium-list"][0]["track-list"][0].pop("recording")
+
+        with (
+            self._mock_resolver_boundaries(
+                [group], {group["id"]: [release_summary_for("edition", "Test Album")]}, {"edition": release},
+            ),
+            patch("backend.app.clients.musicbrainz.get_cover_art_url") as cover,
+            patch("backend.app.clients.musicbrainz.search_release_by_spotify_url") as spotify_url,
+        ):
+            album = metadata.get_album_metadata_for_import_matching("Test Artist", "Test Album")
+
+        self.assertEqual(album["release_mbid"], "edition")
+        self.assertEqual(album["_musicbrainz_match"]["lookup_intent"], "import_matching")
+        self.assertEqual([track["title"] for track in album["tracklist"]], ["First", "Second", "Third"])
+        self.assertEqual(album["tracklist"][0]["credits"], {})
+        self.assertIsNone(album["image_url"])
+        cover.assert_not_called()
+        spotify_url.assert_not_called()
 
     def test_get_album_metadata_builds_album_record_from_musicbrainz_search(self):
         release_summaries = [
@@ -217,23 +240,23 @@ class AlbumMetadataServiceTests(unittest.TestCase):
 
         with (
             patch(
-                "musicbrainz_resolver.mb.search_release_groups",
+                "backend.app.clients.musicbrainz.search_release_groups",
                 return_value=[release_group()],
             ) as search_release_groups,
             patch(
-                "musicbrainz_resolver.mb.get_release_group_by_id",
+                "backend.app.clients.musicbrainz.get_release_group_by_id",
                 return_value=release_group(),
             ),
             patch(
-                "musicbrainz_resolver.mb.get_releases_for_group",
+                "backend.app.clients.musicbrainz.get_releases_for_group",
                 return_value=release_summaries,
             ) as get_releases_for_group,
             patch(
-                "musicbrainz_resolver.mb.get_release_by_id",
+                "backend.app.clients.musicbrainz.get_release_by_id",
                 return_value=full_release(),
             ) as get_release_by_id,
             patch(
-                "musicbrainz_resolver.mb.get_cover_art_url",
+                "backend.app.clients.musicbrainz.get_cover_art_url",
                 return_value="https://example.test/cover.jpg",
             ),
         ):
@@ -242,7 +265,7 @@ class AlbumMetadataServiceTests(unittest.TestCase):
         search_release_groups.assert_called_once_with(
             "Test Artist",
             "Test Album",
-            limit=metadata.RELEASE_GROUP_SEARCH_LIMIT,
+            limit=lookup.RELEASE_GROUP_SEARCH_LIMIT,
         )
         get_releases_for_group.assert_called_once_with("release-group-1")
         get_release_by_id.assert_called_once_with("release-1")
@@ -277,7 +300,7 @@ class AlbumMetadataServiceTests(unittest.TestCase):
                             "attributes": ["co"],
                             "source_scope": "recording",
                             "identity_resolution": "mbid",
-                            "ingestion_version": metadata.ENRICHED_CREDIT_INGESTION_VERSION,
+                            "ingestion_version": records.ENRICHED_CREDIT_INGESTION_VERSION,
                         }
                     ],
                     "recording_mbid": "recording-1",
@@ -299,22 +322,22 @@ class AlbumMetadataServiceTests(unittest.TestCase):
 
         with (
             patch(
-                "musicbrainz_resolver.mb.search_release_by_spotify_url",
+                "backend.app.clients.musicbrainz.search_release_by_spotify_url",
                 return_value=spotify_release,
             ) as search_release_by_spotify_url,
             patch(
-                "musicbrainz_resolver.mb.get_release_group_by_id",
+                "backend.app.clients.musicbrainz.get_release_group_by_id",
                 return_value=release_group(),
             ),
             patch(
-                "musicbrainz_resolver.mb.search_release_groups",
+                "backend.app.clients.musicbrainz.search_release_groups",
             ) as search_release_groups,
             patch(
-                "musicbrainz_resolver.mb.get_release_by_id",
+                "backend.app.clients.musicbrainz.get_release_by_id",
                 return_value=full_release(),
             ) as get_release_by_id,
             patch(
-                "musicbrainz_resolver.mb.get_cover_art_url",
+                "backend.app.clients.musicbrainz.get_cover_art_url",
                 return_value="https://example.test/cover.jpg",
             ),
         ):
@@ -431,14 +454,14 @@ class AlbumMetadataServiceTests(unittest.TestCase):
             full_releases,
             fallback_release_groups=fallback_release_groups,
         ), patch(
-            "musicbrainz_resolver.mb.search_release_groups_by_query",
+            "backend.app.clients.musicbrainz.search_release_groups_by_title",
             return_value=fallback_release_groups,
         ) as fallback_search:
             album = metadata.get_album_metadata("David Bowie", "Blackstar")
 
         fallback_search.assert_called_once_with(
-            'artist:"David Bowie" AND Blackstar',
-            limit=metadata.RELEASE_GROUP_SEARCH_LIMIT,
+            "David Bowie", "Blackstar",
+            limit=lookup.RELEASE_GROUP_SEARCH_LIMIT,
         )
         self.assertEqual(album["release_group_mbid"], "bowie-blackstar-album")
         self.assertEqual(album["name"], "\u2605")
@@ -481,28 +504,28 @@ class AlbumMetadataServiceTests(unittest.TestCase):
 
         with (
             patch(
-                "musicbrainz_resolver.mb.search_release_groups",
+                "backend.app.clients.musicbrainz.search_release_groups",
                 return_value=release_groups,
             ),
             patch(
-                "musicbrainz_resolver.mb.search_release_groups_by_query",
+                "backend.app.clients.musicbrainz.search_release_groups_by_title",
                 return_value=[],
             ) as fallback_search,
             patch(
-                "musicbrainz_resolver.mb.get_release_group_by_id",
+                "backend.app.clients.musicbrainz.get_release_group_by_id",
                 side_effect=lambda release_group_id: next(
                     item for item in release_groups if item["id"] == release_group_id
                 ),
             ),
             patch(
-                "musicbrainz_resolver.mb.get_releases_for_group",
+                "backend.app.clients.musicbrainz.get_releases_for_group",
                 side_effect=lambda release_group_id: releases_by_group.get(release_group_id, []),
             ),
             patch(
-                "musicbrainz_resolver.mb.get_release_by_id",
+                "backend.app.clients.musicbrainz.get_release_by_id",
                 side_effect=lambda release_id: full_releases.get(release_id),
             ),
-            patch("musicbrainz_resolver.mb.get_cover_art_url", return_value=None),
+            patch("backend.app.clients.musicbrainz.get_cover_art_url", return_value=None),
         ):
             album = metadata.get_album_metadata("Alias Artist", "Alias Album")
 
@@ -529,7 +552,7 @@ class AlbumMetadataServiceTests(unittest.TestCase):
                 full_releases,
             ),
             patch(
-                "musicbrainz_resolver.mb.search_release_groups_by_query",
+                "backend.app.clients.musicbrainz.search_release_groups_by_title",
                 return_value=[],
             ) as fallback_search,
         ):
@@ -787,11 +810,11 @@ class AlbumMetadataServiceTests(unittest.TestCase):
     def test_get_album_metadata_returns_empty_dict_when_no_match(self):
         with (
             patch(
-                "musicbrainz_resolver.mb.search_release_groups",
+                "backend.app.clients.musicbrainz.search_release_groups",
                 return_value=[],
             ),
             patch(
-                "musicbrainz_resolver.mb.search_release_groups_by_query",
+                "backend.app.clients.musicbrainz.search_release_groups_by_title",
                 return_value=[],
             ),
         ):
@@ -813,23 +836,23 @@ class AlbumMetadataServiceTests(unittest.TestCase):
 
         with (
             patch(
-                "musicbrainz_resolver.mb.search_release_groups",
+                "backend.app.clients.musicbrainz.search_release_groups",
                 return_value=[release_group()],
             ),
             patch(
-                "musicbrainz_resolver.mb.get_release_group_by_id",
+                "backend.app.clients.musicbrainz.get_release_group_by_id",
                 return_value=release_group(),
             ),
             patch(
-                "musicbrainz_resolver.mb.get_releases_for_group",
+                "backend.app.clients.musicbrainz.get_releases_for_group",
                 return_value=release_summaries,
             ),
             patch(
-                "musicbrainz_resolver.mb.get_release_by_id",
+                "backend.app.clients.musicbrainz.get_release_by_id",
                 return_value=full_release(),
             ),
             patch(
-                "musicbrainz_resolver.mb.get_cover_art_url",
+                "backend.app.clients.musicbrainz.get_cover_art_url",
                 side_effect=musicbrainzngs.NetworkError(cause=OSError("dns")),
             ),
         ):
@@ -883,7 +906,7 @@ class AlbumMetadataServiceTests(unittest.TestCase):
             },
         ]
 
-        chosen = metadata._choose_best_enriched_release(enriched, "Test Album")
+        chosen = _choose_best_enriched_release(enriched, "Test Album")
 
         self.assertEqual(chosen["release"]["id"], "gb-cd")
 
@@ -912,7 +935,7 @@ class AlbumMetadataServiceTests(unittest.TestCase):
             ],
         }
 
-        credits = metadata._extract_recording_credits(recording)
+        credits = records._extract_recording_credits(recording)
 
         self.assertEqual(
             credits,
@@ -925,7 +948,7 @@ class AlbumMetadataServiceTests(unittest.TestCase):
                     "attributes": ["co"],
                     "source_scope": "recording",
                     "identity_resolution": "mbid",
-                    "ingestion_version": metadata.ENRICHED_CREDIT_INGESTION_VERSION,
+                    "ingestion_version": records.ENRICHED_CREDIT_INGESTION_VERSION,
                 },
                 {
                     "name": "Composer One",
@@ -935,7 +958,7 @@ class AlbumMetadataServiceTests(unittest.TestCase):
                     "attributes": [],
                     "source_scope": "work",
                     "identity_resolution": "mbid",
-                    "ingestion_version": metadata.ENRICHED_CREDIT_INGESTION_VERSION,
+                    "ingestion_version": records.ENRICHED_CREDIT_INGESTION_VERSION,
                 },
             ],
         )
@@ -951,7 +974,7 @@ class AlbumMetadataServiceTests(unittest.TestCase):
             ],
         }
 
-        credits = metadata._extract_recording_credits(recording)
+        credits = records._extract_recording_credits(recording)
 
         self.assertEqual(credits[0]["artist_mbid"], None)
         self.assertEqual(credits[0]["identity_resolution"], "normalized_name")

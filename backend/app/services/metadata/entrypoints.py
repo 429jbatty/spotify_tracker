@@ -1,4 +1,4 @@
-"""Owner and operator entry points for persisted metadata refresh."""
+"""Shared metadata lookup and guarded owner and operator refresh."""
 
 from sqlalchemy.orm import Session
 
@@ -9,6 +9,13 @@ from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_read
 from backend.app.services.auth.entrypoints import read_profile_snapshot
 
+from .lookup import (
+    CANONICAL_AUTO_APPLY_CONFIDENCE,
+    IMPORT_MATCH_CONFIDENCE,
+    get_album_metadata,
+    get_album_metadata_for_import_matching,
+)
+from .records import metadata_match_confidence
 from .refresh import (
     OperatorProfile,
     RefreshedAlbum,
@@ -19,8 +26,13 @@ from .refresh import (
 )
 
 __all__ = [
+    "CANONICAL_AUTO_APPLY_CONFIDENCE",
+    "IMPORT_MATCH_CONFIDENCE",
     "OperatorProfile",
     "RefreshSelection",
+    "get_album_metadata",
+    "get_album_metadata_for_import_matching",
+    "metadata_match_confidence",
     "pin_operator_profile",
     "refresh_failure",
     "refresh_operator_album",

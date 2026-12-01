@@ -3,12 +3,11 @@
 import copy
 from dataclasses import dataclass
 
-import musicbrainzngs
 import structlog
 from sqlalchemy.orm import Session
 
-import album_metadata_service
 from backend.app.authorization import AuthorizedProfile, ProfileAuthorityChanged
+from backend.app.clients import musicbrainz as mb
 from backend.app.database.engine import SessionFactory
 from backend.app.database.models import User
 from backend.app.database.repositories.album_library import AlbumLibrary
@@ -18,6 +17,9 @@ from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_read, begin_write
 from backend.app.persistence_logging import database_error_fields
 from backend.app.services.auth.entrypoints import begin_profile_write
+
+from . import lookup
+from .records import metadata_match_confidence
 
 logger = structlog.get_logger(__name__)
 
@@ -88,12 +90,12 @@ def _fetch_metadata(selection: RefreshSelection, spotify_url: str | None) -> dic
     if not artist or not title:
         raise ValueError("Album record must include artist and name.")
 
-    refreshed = album_metadata_service.get_album_metadata(artist, title, spotify_url=spotify_url)
+    refreshed = lookup.get_album_metadata(artist, title, spotify_url=spotify_url)
     if not refreshed:
         raise NoMetadataError(f"No metadata returned for {artist} - {title}.")
 
-    confidence = album_metadata_service.metadata_match_confidence(refreshed)
-    if confidence < album_metadata_service.CANONICAL_AUTO_APPLY_CONFIDENCE:
+    confidence = metadata_match_confidence(refreshed)
+    if confidence < lookup.CANONICAL_AUTO_APPLY_CONFIDENCE:
         raise LowConfidenceMetadataError(
             f"Metadata confidence {confidence} is below automatic refresh threshold "
             f"for {artist} - {title}."
@@ -158,7 +160,7 @@ def refresh_failure(exc: Exception) -> tuple[str, str]:
         return "skipped_no_match", "No matching album in this profile."
     if isinstance(exc, ValueError) and str(exc).startswith("Album key already exists: "):
         return "skipped_duplicate_key", "An album already uses the refreshed key."
-    if isinstance(exc, musicbrainzngs.NetworkError):
+    if isinstance(exc, mb.NetworkError):
         return "failed_network", "MusicBrainz could not be reached."
     return "failed", f"Metadata refresh failed ({type(exc).__name__})."
 

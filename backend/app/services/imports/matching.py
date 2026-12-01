@@ -3,9 +3,9 @@
 from dataclasses import dataclass
 from typing import Any
 
-import album_metadata_service
 from backend.app.album_completion import ALBUM_COMPLETION_THRESHOLD
 from backend.app.services.import_parsers import NormalizedImportEvent
+from backend.app.services.metadata import entrypoints as metadata_lookup
 
 from .events import SPOTIFY_IMPORT_SOURCE, fingerprint
 from .metadata import AlbumLookup, album_match_key
@@ -114,7 +114,7 @@ def _has_remote_evidence(events, unique):
 
 
 def _importable_album(metadata, total):
-    if album_metadata_service.metadata_match_confidence(metadata) < album_metadata_service.IMPORT_MATCH_CONFIDENCE:
+    if metadata_lookup.metadata_match_confidence(metadata) < metadata_lookup.IMPORT_MATCH_CONFIDENCE:
         return False
     primary_type = (metadata.get("primary_type") or "").strip().casefold()
     return primary_type == "album" if primary_type else total >= LASTFM_REMOTE_METADATA_MIN_UNIQUE_TRACKS

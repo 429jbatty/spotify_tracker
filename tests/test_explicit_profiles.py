@@ -42,7 +42,7 @@ class ExplicitProfileTests(unittest.TestCase):
             UserRepository(session).stage_user(slug="listener", display_name="Listener")
             session.commit()
 
-        with patch("album_metadata_service.get_album_metadata") as remote:
+        with patch("backend.app.services.metadata.lookup.get_album_metadata") as remote:
             with self.assertRaises(KeyError):
                 _refresh_metadata.refresh_configured_albums("missing")
             remote.assert_not_called()
@@ -110,12 +110,12 @@ class ExplicitProfileTests(unittest.TestCase):
             selection = metadata_refresh.select_operator_album(session, profile, artist="artist", title="selected")
 
         with job_session_factory(initialize=False) as sessions:
-            with patch("album_metadata_service.get_album_metadata") as remote:
+            with patch("backend.app.services.metadata.lookup.get_album_metadata") as remote:
                 actions = _dedupe_albums.refresh_candidates(sessions, profile, [foreign_selection])
                 self.assertIn("skipped", actions[0])
                 remote.assert_not_called()
 
-            with patch("album_metadata_service.get_album_metadata", return_value={"release_year": 2020}) as remote:
+            with patch("backend.app.services.metadata.lookup.get_album_metadata", return_value={"release_year": 2020}) as remote:
                 result = metadata_refresh.refresh_operator_album(sessions, profile, selection)
                 self.assertEqual(result.record["album_key"], "Artist - Selected")
                 remote.assert_called_once_with("Artist", "Selected", spotify_url=None)

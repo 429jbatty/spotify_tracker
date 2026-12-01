@@ -35,9 +35,9 @@ and app state are user-scoped.
 - Spotify tracking: start in `backend/app/services/spotify_tracking/entrypoints.py`
   and `workflow.py`. Find provider work in `preparation.py`, calculations in
   `completion.py`, and user Spotify API calls in `backend/app/clients/spotify_user.py`.
-- MusicBrainz metadata: use `album_metadata_service.py` for matching/shaping
-  and `musicbrainz_client.py` for API calls, retries, and rate limiting.
-  Persisted refresh uses `backend/app/services/metadata/entrypoints.py`.
+- MusicBrainz metadata: use `backend/app/services/metadata/entrypoints.py`
+  for lookup and persisted refresh. Use `backend/app/clients/musicbrainz.py`
+  for provider calls, retries, and rate limiting.
 - Artwork caching: use `backend/app/services/artwork/cache.py` and the
   `MEDIA_DIR`/`DATA_DIR` settings.
 - Imports: use `backend/app/routers/imports.py` for HTTP boundaries and
@@ -118,8 +118,7 @@ and app state are user-scoped.
 
 ## Sharp Edges
 
-- The root modules `main.py`, `album_metadata_service.py`, and
-  `musicbrainz_client.py` still serve active workflows.
+- The root module `main.py` still serves active workflows.
 - Metadata refresh must preserve listen history and user-specific fields.
 - Artwork URLs can be remote or local. API output should prefer usable local
   media URLs when cached artwork exists.

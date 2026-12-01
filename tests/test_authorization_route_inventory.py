@@ -10,7 +10,7 @@ from fastapi.routing import APIRoute
 from backend.app.database.models import User
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.dependencies import detached_owned_profile
-from backend.app.services.manual_album_service import album_metadata_service
+from backend.app.services.metadata import entrypoints as metadata_entrypoints
 from tests.authorization_fixture import AuthorizationFixture
 
 
@@ -129,7 +129,7 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
             self.assertEqual(self.open_request_sessions, 0)
             return {}
 
-        with patch.object(album_metadata_service, "get_album_metadata", side_effect=lookup) as provider:
+        with patch.object(metadata_entrypoints, "get_album_metadata", side_effect=lookup) as provider:
             response = self.client.post(
                 "/api/users/sample-profile/albums", headers=self.sample_headers, json={"artist": "Artist", "name": "Album"},
             )

@@ -105,7 +105,7 @@ The rebuild reads both tuple credits and enriched credit objects.
 - Do not bypass import review behavior when a source session is plausible but
   below confidence thresholds.
 - Keep schema initialization idempotent because app startup calls it.
-- Use `services/metadata/entrypoints.py` for persisted metadata refresh. The
-  root `album_metadata_service.py` still supplies shared lookup.
+- Use `services/metadata/entrypoints.py` for shared metadata lookup and persisted
+  refresh. `clients/musicbrainz.py` owns MusicBrainz and Cover Art Archive requests.
 - Add tests for route behavior, service behavior, repository persistence, and
   schema changes when changing those surfaces.

@@ -230,7 +230,7 @@ class CreditRefreshExperimentScriptTests(unittest.TestCase):
             }
 
             with (
-                patch("album_metadata_service.get_album_metadata", return_value=refreshed),
+                patch("backend.app.services.metadata.lookup.get_album_metadata", return_value=refreshed),
                 patch("sys.argv", [
                     "credit_refresh_experiment", "--user-slug", "listener", "--apply", "--json",
                     "--album-id", str(ids["covered"]), "--database-url", str(session_factory.kw["bind"].url),
@@ -271,7 +271,7 @@ class CreditRefreshExperimentScriptTests(unittest.TestCase):
 
             with (
                 patch.object(experiment, "job_session_factory", replace_before_apply),
-                patch("album_metadata_service.get_album_metadata") as remote,
+                patch("backend.app.services.metadata.lookup.get_album_metadata") as remote,
                 patch("sys.argv", [
                     "credit_refresh_experiment", "--user-slug", "listener", "--apply", "--json",
                     "--album-id", str(ids["covered"]), "--database-url", str(sessions.kw["bind"].url),

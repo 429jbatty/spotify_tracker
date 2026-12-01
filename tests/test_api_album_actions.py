@@ -93,7 +93,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
 
             with patch(
-                "album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.lookup.get_album_metadata",
                 return_value={
                     "artist": "Artist",
                     "name": "Canonical Title",
@@ -130,7 +130,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 }
 
             with patch(
-                "album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.lookup.get_album_metadata",
                 side_effect=update_identity_during_lookup,
             ):
                 response = client.post(f"/api/users/sample-profile/albums/{album_id}/refresh-metadata")
@@ -148,7 +148,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
 
             with patch(
-                "album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.lookup.get_album_metadata",
                 side_effect=LookupError("No metadata returned."),
             ):
                 response = client.post(f"/api/users/sample-profile/albums/{album_id}/refresh-metadata")
@@ -173,7 +173,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, _, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 response = client.post(
@@ -198,7 +198,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, _, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 response = client.post(
@@ -217,7 +217,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, _, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={
                     "artist": "Canonical Artist",
                     "name": "Canonical Album",
@@ -246,7 +246,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, _, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={
                     "artist": "Wrong Artist",
                     "name": "Wrong Album",
@@ -285,7 +285,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                     0.01,
                 ),
                 patch(
-                    "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                    "backend.app.services.metadata.entrypoints.get_album_metadata",
                     side_effect=slow_metadata_lookup,
                 ),
             ):
@@ -305,7 +305,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, _, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 side_effect=OSError("MusicBrainz is unavailable"),
             ):
                 response = client.post(
@@ -326,7 +326,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             }
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 first_response = client.post("/api/users/sample-profile/albums", json=payload)
@@ -356,7 +356,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             }
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 side_effect=[{}, metadata],
             ):
                 first_response = client.post("/api/users/sample-profile/albums", json=payload)
@@ -386,13 +386,13 @@ class ApiAlbumActionTests(unittest.TestCase):
             }
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 created = client.post("/api/users/sample-profile/albums", json=payload)
 
             with patch(
-                "album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.lookup.get_album_metadata",
                 return_value=canonical_metadata,
             ):
                 refreshed = client.post(
@@ -400,7 +400,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 )
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 retried = client.post("/api/users/sample-profile/albums", json=payload)
@@ -423,7 +423,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                     return_value=False,
                 ),
                 patch(
-                    "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                    "backend.app.services.metadata.entrypoints.get_album_metadata",
                 ) as get_metadata,
             ):
                 response = client.post(
@@ -440,7 +440,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, _, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 response = client.post(
@@ -492,7 +492,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 )
             with patch(
                 "backend.app.services.spotify_tracking.workflow.create_user_spotify_client",
-            ) as spotify, patch("album_metadata_service.get_album_metadata", return_value=metadata):
+            ) as spotify, patch("backend.app.services.metadata.entrypoints.get_album_metadata", return_value=metadata):
                 spotify.return_value.fetch_recent_tracks.return_value = [{
                     "album_id": "edition", "album_name": "Old Title (Edition)", "artist": "Artist",
                     "track_spid": "track", "played_at": listened_at,
@@ -509,7 +509,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             self.assertEqual(edited.json()["album_key"], edition_key)
             self.assertEqual(edited.json()["label"], "Edited Label")
 
-            with patch("album_metadata_service.get_album_metadata", return_value={**metadata, "label": "Refreshed Label"}):
+            with patch("backend.app.services.metadata.lookup.get_album_metadata", return_value={**metadata, "label": "Refreshed Label"}):
                 refreshed = client.post(f"/api/users/sample-profile/albums/{edition_id}/refresh-metadata")
             self.assertEqual(refreshed.status_code, 200, refreshed.text)
             self.assertEqual(refreshed.json()["album_key"], edition_key)
@@ -738,7 +738,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 library.add_listen(canonical_id, "2026-04-21T00:00:00.000Z")
 
             with patch(
-                "album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.lookup.get_album_metadata",
                 return_value={
                     "artist": "The Jimi Hendrix Experience",
                     "name": "Electric Ladyland",
