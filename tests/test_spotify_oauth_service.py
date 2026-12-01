@@ -12,13 +12,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from tests.database_helpers import connect_spotify_fixture, create_schema
-from tests.google_account_fixture import create_google_account
+from tests.google_account_fixture import create_google_account, stage_google_session
 from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
 )
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.models import SpotifyOAuthState, User
-from backend.app.services import auth_service
+from backend.app.services.auth import entrypoints as auth
 from backend.app.services import spotify_oauth_service
 
 
@@ -70,7 +70,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
 
             with session_factory() as session:
                 account = create_google_account(session, email="friend@example.com")
-                user = UserRepository(session).create_user(
+                user = UserRepository(session).stage_user(
                     slug="friend",
                     display_name="Friend",
                     owner_account_id=account.id,
@@ -117,7 +117,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
             state_hash = spotify_oauth_service._state_hash("callback-state")
             with sessions() as session:
                 account = create_google_account(session, email="friend@example.com")
-                user = UserRepository(session).create_user(
+                user = UserRepository(session).stage_user(
                     slug="friend", display_name="Friend", owner_account_id=account.id,
                 )
                 user_id = user.id
@@ -156,7 +156,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                 state_hash = spotify_oauth_service._state_hash("callback-state")
                 with sessions() as session:
                     account = create_google_account(session, email="owner@example.test")
-                    user = UserRepository(session).create_user(
+                    user = UserRepository(session).stage_user(
                         slug="listener", display_name="Listener", owner_account_id=account.id,
                     )
                     user_id = user.id
@@ -198,7 +198,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
 
             with session_factory() as session:
                 account = create_google_account(session, email="ineligible@example.com")
-                user = UserRepository(session).create_user(
+                user = UserRepository(session).stage_user(
                     slug="ineligible",
                     display_name="Ineligible",
                     owner_account_id=account.id,
@@ -240,8 +240,8 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                 sessions = sessionmaker(bind=engine, autoflush=False)
                 with sessions() as session:
                     account = create_google_account(session, email="owner@example.test")
-                    authorization = f"Bearer {auth_service.create_session(session, account=account)}"
-                    user = UserRepository(session).create_user(
+                    authorization = f"Bearer {stage_google_session(session, account=account)}"
+                    user = UserRepository(session).stage_user(
                         slug="listener", display_name="Listener", owner_account_id=account.id,
                     )
                     user_id = user.id
@@ -265,7 +265,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                                         session, code="new-code", state="new-state",
                                     )
                             else:
-                                profile = auth_service.require_profile_owner(
+                                profile = auth.require_profile_owner(
                                     session, user_slug="listener", authorization=authorization,
                                 )
                                 spotify_oauth_service.disconnect_profile(session, profile)
@@ -297,7 +297,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
 
             with sessions() as session:
                 account = create_google_account(session, email="owner@example.test")
-                user = UserRepository(session).create_user(
+                user = UserRepository(session).stage_user(
                     slug="listener", display_name="Listener", owner_account_id=account.id,
                 )
                 user_id, account_id, original_uuid = user.id, account.id, user.profile_uuid
@@ -346,7 +346,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
 
             with session_factory() as session:
                 account = create_google_account(session, email="friend@example.com")
-                user = UserRepository(session).create_user(
+                user = UserRepository(session).stage_user(
                     slug="friend",
                     display_name="Friend",
                     owner_account_id=account.id,

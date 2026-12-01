@@ -116,7 +116,8 @@ class DatabaseSchemaTests(unittest.TestCase):
             with patch.object(engine, "dispose", wraps=engine.dispose) as dispose:
                 with TestClient(app) as client:
                     with app.state.session_factory() as session:
-                        UserRepository(session).create_user(slug="private-test", display_name="Private Test")
+                        UserRepository(session).stage_user(slug="private-test", display_name="Private Test")
+                        session.commit()
                     for _ in range(2):
                         response = client.get("/api/users")
                         self.assertEqual(response.status_code, 200)

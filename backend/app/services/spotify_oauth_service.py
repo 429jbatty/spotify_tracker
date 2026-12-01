@@ -16,7 +16,7 @@ from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
 )
 from backend.app.database.transactions import begin_write
-from backend.app.services import auth_service
+from backend.app.services.auth import entrypoints as auth
 from backend.app.services.spotify_access_service import (
     SpotifySyncAccessUnavailable, require_spotify_sync_access,
 )
@@ -42,7 +42,7 @@ def authorize_url(session: Session, *, user_id: int, account_id: int) -> str:
 
 def disconnect_profile(session: Session, profile: AuthorizedProfile) -> None:
     """Recheck current profile identity and ownership before disconnecting."""
-    user = auth_service.begin_profile_write(session, profile)
+    user = auth.begin_profile_write(session, profile)
     SpotifyCredentialsRepository(session).delete_for_user(user.id)
 
 

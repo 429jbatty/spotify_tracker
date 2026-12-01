@@ -9,6 +9,7 @@ maintenance.
 - `backend/app/main.py`: app factory, schema creation, router registration, and
   static artwork mount.
 - `backend/app/config.py`: environment-backed settings.
+- `backend/app/routers/auth.py`: Google sign-in and application sessions.
 - `backend/app/routers/users.py`: user list/create and user-scoped album state
   and album mutations.
 - `backend/app/routers/spotify.py`: Spotify connect, callback, status, and sync.
@@ -18,8 +19,35 @@ maintenance.
 - `backend/app/routers/public.py`: public recent-listen and splash-page data.
 - `backend/app/routers/health.py`: health check.
 - `backend/app/services/`: app services for Spotify tracking/OAuth, artwork
-  cache, imports, public activity, and user administration.
+  cache, imports, profile library actions, public activity, and user administration.
 - `backend/app/jobs/`: scheduled or manual tracking entrypoints.
+
+## Services
+
+`backend/app/services/` contains application workflows and their feature-owned
+logic. Routers, jobs, and commands call the operations listed below. Shared
+database access belongs in repositories; provider transport belongs in clients.
+See [Application boundaries](architecture-boundaries.md) for the rules and
+transaction conventions behind this layout.
+
+| Service | Entry point | Responsibility |
+| --- | --- | --- |
+| `auth/` | `auth/entrypoints.py` | Google sign-in, bearer sessions, profile ownership and operator binding. See [Profile authorization](authorization.md). |
+| `artwork/` | `artwork/entrypoints.py` | Discover missing cover URLs and cache or optimize local artwork, with guarded catalog updates. See [Artwork workflow](musicbrainz.md#artwork-workflow-design). |
+| `connections/` | `connections/entrypoints.py` | Read a profile's credit evidence, discover contributors, build graphs and find album-to-album paths. See [Connections](credit-intelligence-implementation-plan.md). |
+| `imports/` | `imports/entrypoints.py` | Dispatch Last.fm and Spotify ZIP imports and expose their history, review and recovery operations. Source workflows own their checkpoints. See [Imports](imports.md#backend-module-map). |
+| `library/` | `library/entrypoints.py` | Coordinate manual album creation and owner-driven listen, tag, feedback and removal actions; emit activity after committed changes. See [Profile library actions](#profile-library-actions). |
+| `metadata/` | `metadata/entrypoints.py` | Look up shared album metadata and coordinate guarded refresh; callers decide how to use lookup results. See [MusicBrainz metadata](musicbrainz.md). |
+| `spotify_tracking/` | `spotify_tracking/entrypoints.py` | Run manual and scheduled Spotify sync, preparing provider data outside the atomic tracking checkpoint. See [Spotify live tracking](#spotify-live-tracking). |
+| `spotify_oauth_service.py` | Module functions | Connect and disconnect a profile's Spotify account, including state validation and guarded credential updates. |
+| `spotify_access_service.py` | Module functions | Share the Spotify sync eligibility policy between the router, OAuth and tracking. |
+| `public_activity_service.py` | Module functions | Build public recent-listen and splash-page data. |
+| `credit_fact_service.py` | Module functions | Preview or rebuild projected album-credit facts for maintenance. |
+
+`backend/app/clients/` contains provider adapters, including MusicBrainz,
+Google and the Spotify user and application-credential catalog clients. The
+import-owned Last.fm adapter remains in `imports/lastfm_client.py` because it
+also normalizes import events and reports import progress.
 
 ## Request Flow
 
@@ -31,7 +59,7 @@ silent fallbacks.
 Pydantic API contracts live in `backend/app/schemas.py`. Keep frontend API
 usage in `frontend/src/services/albumApi.js` aligned with these contracts.
 
-Import routes use `backend/app/services/import_service.py` for public entry
+Import routes use `backend/app/services/imports/entrypoints.py` for public entry
 points and worker dispatch. The Last.fm and Spotify workflows in
 `backend/app/services/imports/` own their transaction checkpoints. See
 [Imports](imports.md#backend-module-map) for matching, review and recovery.
@@ -41,6 +69,116 @@ error translation.
 See [Profile authorization](authorization.md) for the shared account and owner
 dependencies, session patterns, route inventory, and explicit manual and
 scheduled tracking entry points.
+Authentication and profile access use `backend/app/services/auth/entrypoints.py`.
+The Google client runs after state consumption has committed and before a new
+transaction issues the application session.
+
+## Profile library actions
+
+The browser starts these operations through
+`frontend/src/services/albumApi.js`. `backend/app/routers/users.py` validates
+the request and establishes profile ownership before calling the operation.
+
+All paths below are relative to `/api/users/{user_slug}/albums`.
+
+| Action and route | Browser caller | Behavior to preserve |
+| --- | --- | --- |
+| Add an album, `POST` on the collection | `AlbumCreateDialog` | Save the album and optional initial listen together. Try metadata in the foreground with a wait limit. The browser offers metadata refresh after a fallback. Return the committed album with HTTP 201. |
+| Add a listen, `POST /{album_id}/listens` | `AlbumCreateDialog` and `AlbumListenEditor` | Accept an existing catalog album, add membership for this profile if needed, and insert only a new timestamp. |
+| Remove a listen, `DELETE /{album_id}/listens` | `AlbumListenEditor` | Remove the exact timestamp for this profile. An absent listen returns 404. Keep the album in the library even when its last listen is removed. |
+| Replace tags, `PUT /{album_id}/your-tags` | `AlbumUserTags` | Require membership and use the existing tag normalization and validation. Return 422 for an unsupported tag on a member album. |
+| Replace feedback, `PUT /{album_id}/your-feedback` | `AlbumUserFeedback` | Require membership. Replace both rating and notes using the existing null and trimming semantics. |
+| Remove an album, `DELETE /{album_id}` | `AlbumDeleteDialog` | Remove this profile's membership and listens. Keep other profiles' data and remove an unreferenced catalog row through the existing cleanup. Return HTTP 204. |
+
+The listen, tags and feedback routes return the same `CompletedAlbum` shape as
+creation. Preserve the existing ownership and HTTP error mappings, including a
+409 when the target or profile changes during lookup. The album editor's
+manual metadata patch and explicit merge remain direct guarded repository
+operations with their existing duplicate resolution response. Provider refresh
+remains in the [metadata workflow](musicbrainz.md#persisted-metadata-refresh-design).
+
+### Service and repository responsibilities
+
+| Module under `backend/app/services/library/` | Responsibility |
+| --- | --- |
+| `entrypoints.py` | Expose the six browser actions. Coordinate the read, lookup and write phases of creation. For the shorter actions, call the guarded repository and translate committed change facts into the corresponding activity events. |
+| `manual.py` | Prepare the fallback record and attempt canonical metadata within the manual wait and concurrency limits. Accept plain input fields from the entry point. |
+| `activity.py` | Emit the existing structured events from scalar profile identity and `AlbumChange` facts. Give creation and listen addition one shared event builder. |
+
+The guarded `OwnedAlbumLibrary` dependency already provides a single session
+for the shorter actions. It rechecks authority under the write lock before
+the operation uses the repository. Keep that wiring and have `AlbumLibrary`
+return the committed response plus change facts. `AlbumLibrary` and `AlbumCatalog`
+remain responsible for shared identity, membership, exact timestamp deduplication,
+user-scoped changes, cleanup and credit projection. Import review and candidate
+application continue to use the shared repository, and tracking continues to use
+the staged persistence operations it needs for its own checkpoint.
+
+Use the existing `ManualAlbumCreate` model at the HTTP boundary. Pass its
+non-null album fields and separate optional `listen_date` to creation. Set the
+manual input key once from the original artist and album name and use it for
+both records. It is private metadata used to reuse a prior entry after a
+canonical rename. Override caller-supplied `source` and `entry_source` on the
+fallback with manual markers, while retaining the provider `source` on accepted
+metadata so the UI can distinguish a fallback. The activity helper uses the
+repository's change facts and the profile ID and slug captured before commit.
+
+### Manual creation and activity
+
+1. Use detached owner authorization. In a short read session, recheck profile
+   identity and capture the entered album's initial target and the profile's
+   scalar member targets. A provider result can reveal a different normalized
+   title or release-group ID. Keep the full scalar snapshot so a member selected
+   only by that result can still be checked. Close the session before scheduling
+   the metadata lookup.
+2. Call the shared canonical lookup with the supplied artist, name and optional
+   Spotify URL. Preserve the two concurrent lookup slots and eight-second wait.
+   Carry the request logging context into the worker. Release an acquired slot
+   on every synchronous submission exception, and register exactly one release
+   callback once a future exists, even if the request times out. A running lookup
+   may finish later and has no access to the database or save path. Fall back
+   to the submitted record when slots are busy, the lookup times out or fails,
+   the provider returns no result, or confidence is below the shared threshold
+   of 70. Treat a `RuntimeError` rejecting executor submission as a lookup
+   failure too, restoring the slot and saving the manual record. Keep provider
+   retry and pacing in the client.
+3. Reopen a write session and use the auth guard to validate the profile ID,
+   UUID and owner under the lock. Recheck the original target and any relevant
+   previously loaded membership against the entered and prepared identities.
+   A stale target returns a conflict and writes nothing. Add the prepared album
+   through the existing repository, keeping its shared record, membership,
+   optional listen and credit facts in one transaction. Preserve current
+   identity and enrichment rules, including manual-key reuse and timestamps.
+4. Emit activity only after the repository returns successfully. Keep event
+   names and fields used by the Grafana activity dashboard, including
+   `action_source=manual`, album and profile fields, timestamps for listen
+   actions and tag deltas. Identical writes emit no new change events. Adding a
+   listen to a shared album can emit both the membership and listen events.
+   A rating change can include its rating and change type, while a note event
+   carries its change type only. Keep raw notes, provider payloads and credentials
+   out of logs. Activity logging failures cannot undo or fail a committed action.
+   The `manual_metadata_fallback` and `manual_metadata_accepted` diagnostics
+   report the fallback reason or accepted confidence.
+
+### Validation
+
+- Migrate the existing route and activity tests. Cover fallback on no match,
+  low confidence, busy slots, timeout, lookup exception and rejected scheduling.
+  Mock the shared metadata entry point and preserve request context in the worker.
+- File-backed SQLite tests check that lookup runs after the read session closes,
+  that writes detect profile replacement and membership removal, and that short
+  actions use one session. In the enriched alias case, only the provider's
+  result identifies the former member. The conflict leaves the membership and
+  listen removed.
+- Verify activity after a durable commit, no activity on rejection or rollback,
+  and successful writes when activity logging fails. Preserve duplicate and
+  concurrent no-op behavior, shared album scoping and absence of manual activity
+  during imports. Keep the owner route inventory and run `make test`.
+
+The focused album action, manual activity, authorization write boundary, route
+inventory, and diagnostic logging suites passed all 70 tests. A transport guard
+recorded zero unmocked MusicBrainz or Cover Art Archive calls. The full backend
+suite ran 465 tests with the opt-in live test skipped.
 
 ## Spotify live tracking
 
@@ -101,7 +239,7 @@ The rebuild reads both tuple credits and enriched credit objects.
 - Do not bypass import review behavior when a source session is plausible but
   below confidence thresholds.
 - Keep schema initialization idempotent because app startup calls it.
-- Treat `album_metadata_service.py` and
-  `metadata_refresh_service.py` as active backend modules, not archival files.
+- Use `services/metadata/entrypoints.py` for shared metadata lookup and persisted
+  refresh. `clients/musicbrainz.py` owns MusicBrainz and Cover Art Archive requests.
 - Add tests for route behavior, service behavior, repository persistence, and
   schema changes when changing those surfaces.

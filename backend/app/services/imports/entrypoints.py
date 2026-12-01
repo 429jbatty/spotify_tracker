@@ -12,12 +12,12 @@ from backend.app.persistence_logging import database_error_fields
 from backend.app.database.repositories import import_session_repository as import_sessions
 from backend.app.database.repositories.import_event_repository import (
     latest_timestamp as latest_imported_timestamp,
-    linked_album_ids,
+    linked_album_selection,
 )
-from backend.app.database.repositories.album_catalog import AlbumCatalog
 from backend.app.database.repositories.album_library import AlbumLibrary
+from backend.app.database.transactions import begin_read
 from backend.app.schemas import ImportSessionSummary
-from backend.app.services.artwork_backfill_service import ArtworkBackfillService
+from backend.app.services.artwork.entrypoints import backfill_missing_artwork
 from backend.app.services.imports.events import SPOTIFY_IMPORT_SOURCE, utc_now
 from backend.app.services.imports.history import delete_import_session, import_history, import_session_logs
 from backend.app.services.imports.lastfm import commit_import, preview_import, run_lastfm_import_session
@@ -155,8 +155,13 @@ def _run_post_import_artwork_backfill(
         return
 
     try:
-        album_ids = linked_album_ids(session, import_session.id)
+        begin_read(session)
+        album_count, album_ids = linked_album_selection(
+            session, import_session.id, import_session.user_id,
+            limit=POST_IMPORT_ARTWORK_BACKFILL_LIMIT,
+        )
         if not album_ids:
+            session.rollback()
             return
 
         append_import_log(
@@ -165,17 +170,17 @@ def _run_post_import_artwork_backfill(
             stage="artwork_backfill",
             message="Checking imported albums for missing artwork.",
             metadata={
-                "album_count": len(album_ids),
+                "album_count": album_count,
+                "selected_album_count": len(album_ids),
                 "limit": POST_IMPORT_ARTWORK_BACKFILL_LIMIT,
             },
         )
         session.commit()
 
-        service = ArtworkBackfillService(media_dir=get_settings().media_dir)
-        summary, _ = service.backfill_missing_artwork(
-            AlbumCatalog(session),
+        summary, _ = backfill_missing_artwork(
+            session,
+            media_dir=get_settings().media_dir,
             apply=True,
-            limit=POST_IMPORT_ARTWORK_BACKFILL_LIMIT,
             album_ids=album_ids,
         )
         append_import_log(
@@ -193,6 +198,7 @@ def _run_post_import_artwork_backfill(
             "post_import_artwork_backfill_failed", error_type=type(exc).__name__,
             **error_fields,
         )
+        session.rollback()
         try:
             append_import_log(
                 session,
@@ -204,6 +210,7 @@ def _run_post_import_artwork_backfill(
             )
             session.commit()
         except Exception as warning_exc:
+            session.rollback()
             structlog.get_logger(__name__).warning(
                 "post_import_artwork_warning_record_failed",
                 error_type=type(warning_exc).__name__, **database_error_fields(warning_exc),

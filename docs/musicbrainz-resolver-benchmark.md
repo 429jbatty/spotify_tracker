@@ -25,7 +25,7 @@ MusicBrainz API.
 For each fixture, it runs:
 
 - `legacy`: a local copy of the old one-shot release-group selection flow.
-- `current`: `musicbrainz_resolver.resolve_musicbrainz_candidate(...)`.
+- `current`: `services/metadata/lookup.py` and its bounded release-group and edition resolver.
 
 It reports:
 

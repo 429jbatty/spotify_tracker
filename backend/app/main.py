@@ -11,7 +11,7 @@ from backend.app.request_logging import RequestLoggingMiddleware
 from backend.app.config import get_settings
 from backend.app.database.engine import get_engine, session_factory_for
 from backend.app.database.schema import initialize_database
-from backend.app.services.artwork_static_files import ArtworkStaticFiles
+from backend.app.artwork_static_files import ArtworkStaticFiles
 from backend.app.routers import (
     auth,
     credit_intelligence,
@@ -21,6 +21,18 @@ from backend.app.routers import (
     spotify,
 )
 from backend.app.routers import users
+from backend.app.services.auth.entrypoints import AuthRejected
+
+
+_AUTH_FAILURE_STATUS = {
+    "authentication_required": status.HTTP_401_UNAUTHORIZED,
+    "invalid_session": status.HTTP_401_UNAUTHORIZED,
+    "profile_not_found": status.HTTP_404_NOT_FOUND,
+    "not_owner": status.HTTP_403_FORBIDDEN,
+    "duplicate_owner": status.HTTP_409_CONFLICT,
+    "duplicate_slug": status.HTTP_409_CONFLICT,
+    "unavailable": status.HTTP_503_SERVICE_UNAVAILABLE,
+}
 
 
 def create_app() -> FastAPI:
@@ -49,6 +61,10 @@ def create_app() -> FastAPI:
     @app.exception_handler(ProfileAuthorityChanged)
     async def profile_authority_changed(_request: Request, exc: ProfileAuthorityChanged) -> JSONResponse:
         return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
+
+    @app.exception_handler(AuthRejected)
+    async def auth_rejected(_request: Request, exc: AuthRejected) -> JSONResponse:
+        return JSONResponse(status_code=_AUTH_FAILURE_STATUS[exc.reason], content={"detail": str(exc)})
 
     app.include_router(health.router, prefix=settings.api_prefix)
     app.include_router(auth.router, prefix=settings.api_prefix)

@@ -1,10 +1,9 @@
 import argparse
 
-from backend.app.database.repositories.album_catalog import AlbumCatalog
 from backend.app.job_database import job_session
 from backend.app.config import get_settings
 from backend.app.logging_config import configure_logging
-from backend.app.services.artwork_backfill_service import ArtworkBackfillService
+from backend.app.services.artwork.entrypoints import backfill_missing_artwork
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -51,11 +50,10 @@ def main() -> None:
     configure_logging()
 
     settings = get_settings()
-    service = ArtworkBackfillService(media_dir=settings.media_dir)
     with job_session() as session:
-        catalog = AlbumCatalog(session)
-        summary, results = service.backfill_missing_artwork(
-            catalog,
+        summary, results = backfill_missing_artwork(
+            session,
+            media_dir=settings.media_dir,
             apply=args.apply,
             limit=args.limit,
             album_ids=args.album_ids,

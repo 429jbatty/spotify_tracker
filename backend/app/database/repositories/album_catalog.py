@@ -3,7 +3,7 @@
 from collections import defaultdict
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session, aliased, load_only
 
 from backend.app.album_identity import normalized_artist_title_identity, release_group_identity
@@ -19,10 +19,12 @@ from backend.app.database.repositories.album_records import (
 from backend.app.database.repositories.spotify_tracking_records import TrackingMembership
 
 
-_ARTWORK_COLUMNS = (
-    Album.id, Album.album_key, Album.artist, Album.name, Album.release_group_mbid,
-    Album.release_mbid, Album.image_url, Album.remote_image_url, Album.local_image_path,
+_ARTWORK_GUARD_COLUMNS = (
+    Album.album_key, Album.release_group_mbid, Album.release_mbid,
+    Album.image_url, Album.remote_image_url, Album.local_image_path,
 )
+_ARTWORK_COLUMNS = (Album.id, *_ARTWORK_GUARD_COLUMNS)
+_ARTWORK_ID_BATCH_SIZE = 500
 _ARTWORK_URL_FIELDS = ("image_url", "remote_image_url")
 _RELEASE_DATE_FIELDS = ("release_year", "release_month", "release_day")
 _EMPTY_METADATA_VALUES = (None, "", [], {})
@@ -203,22 +205,30 @@ class AlbumCatalog:
             raise ValueError(f"Album key already exists: {key}")
         apply_catalog_fields(album, record, key)
 
-    def artwork_inventory(self) -> list[dict[str, Any]]:
-        return self._artwork_rows(select(*_ARTWORK_COLUMNS))
+    def artwork_inventory(self, *, existing_only: bool = False) -> list[dict[str, Any]]:
+        query = select(*_ARTWORK_COLUMNS)
+        if existing_only:
+            query = query.where(Album.local_image_path.is_not(None), Album.local_image_path != "")
+        return self._artwork_rows(query)
 
     def artwork_backfill_candidates(
         self, *, ids: list[int] | None = None, limit: int | None = None,
     ) -> list[dict[str, Any]]:
-        query = select(*_ARTWORK_COLUMNS)
-        if ids:
-            query = query.where(Album.id.in_(ids))
-        else:
-            query = query.where(
-                ((Album.release_mbid.is_not(None)) & (Album.release_mbid != ""))
-                | ((Album.release_group_mbid.is_not(None)) & (Album.release_group_mbid != "")),
-                (Album.image_url.is_(None)) | (Album.image_url == ""),
-                (Album.remote_image_url.is_(None)) | (Album.remote_image_url == ""),
-            )
+        if ids is not None:
+            unique_ids = list(dict.fromkeys(ids))
+            rows = []
+            for start in range(0, len(unique_ids), _ARTWORK_ID_BATCH_SIZE):
+                batch = unique_ids[start : start + _ARTWORK_ID_BATCH_SIZE]
+                query = select(*_ARTWORK_COLUMNS).where(Album.id.in_(batch))
+                rows.extend(self._artwork_rows(query if limit is None else query.limit(limit)))
+            rows.sort(key=lambda row: row["album_key"])
+            return rows if limit is None or limit < 0 else rows[:limit]
+        query = select(*_ARTWORK_COLUMNS).where(
+            ((Album.release_mbid.is_not(None)) & (Album.release_mbid != ""))
+            | ((Album.release_group_mbid.is_not(None)) & (Album.release_group_mbid != "")),
+            (Album.image_url.is_(None)) | (Album.image_url == ""),
+            (Album.remote_image_url.is_(None)) | (Album.remote_image_url == ""),
+        )
         if limit is not None:
             query = query.limit(limit)
         return self._artwork_rows(query)
@@ -226,15 +236,25 @@ class AlbumCatalog:
     def _artwork_rows(self, query) -> list[dict[str, Any]]:
         return [dict(row) for row in self.session.execute(query.order_by(Album.album_key)).mappings()]
 
-    def set_remote_artwork(self, album_id: int, url: str) -> None:
-        album = self.require_by_id(album_id)
-        album.image_url = url
-        album.remote_image_url = url
-        self.session.commit()
-
-    def set_local_artwork(self, album_id: int, path: str) -> None:
-        self.require_by_id(album_id).local_image_path = path
-        self.session.commit()
+    def stage_artwork(
+        self, snapshot: dict[str, Any], *, remote_url: str | None, local_path: str | None,
+    ) -> bool:
+        """Stage artwork only if the catalog still matches the selection snapshot."""
+        values = {}
+        if remote_url is not None:
+            values.update(image_url=remote_url, remote_image_url=remote_url)
+        if local_path is not None:
+            values["local_image_path"] = local_path
+        result = self.session.execute(
+            update(Album)
+            .where(
+                Album.id == snapshot["id"],
+                *(column == snapshot[column.key] for column in _ARTWORK_GUARD_COLUMNS),
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
 
     def delete_albums_without_memberships(self, candidate_ids: list[int]) -> int:
         if not candidate_ids:

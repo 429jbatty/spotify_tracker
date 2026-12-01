@@ -11,7 +11,7 @@ from backend.app.database.repositories import (
 )
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.schemas import ImportSessionSummary
-from backend.app.services.spotify_import_parser import (
+from backend.app.services.imports.spotify_archive import (
     spotify_history_entries_from_zip,
     spotify_zip_member_count,
 )

@@ -87,6 +87,23 @@ count appears on `spotify_sync_completed`. Unexpected failures include the
 error type and sanitized diagnostics. Expected conflicts are recorded with `failure_category=conflict`. A failed attempt to
 save error status emits `spotify_sync_error_status_write_failed`.
 
+The post-import artwork start log reports `album_count` for all linked albums
+and `selected_album_count` for the bounded backfill scope. Checkpoint or warning
+write failures include sanitized database diagnostics.
+
+Persisted metadata refresh emits `album_metadata_refreshed` after commit with the
+selected album ID and warning count. A failed lookup or update emits
+`album_metadata_refresh_failed` with the selection key, status, error type, and
+sanitized database diagnostics when available. Maintenance commands log to
+stderr and write reports to stdout or their documented output files.
+
+Shared lookup emits `metadata_lookup_completed` at info level for canonical
+lookups and debug for import matching. It records the source, intent, outcome,
+and confidence when a match is returned. The MusicBrainz client emits one
+`musicbrainz_request_failed` warning when a wrapper exhausts its network retries.
+An exhausted Spotify URL lookup emits `musicbrainz_lookup_fallback` as it moves
+to title search. These warnings omit the original query and provider payload.
+
 ## Bind context to a unit of work
 
 Structlog's `merge_contextvars` processor and a context manager attach identifiers to compatible log events

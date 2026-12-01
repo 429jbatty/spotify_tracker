@@ -10,18 +10,20 @@ from fastapi import HTTPException
 
 import httpx
 import musicbrainzngs
-import musicbrainz_client
 from spotipy.exceptions import SpotifyException
 
 from structlog.testing import capture_logs
 from structlog.contextvars import bound_contextvars, get_contextvars
-import album_metadata_service
 
 from backend.app.authorization import AuthorizedProfile
-from backend.app.schemas import ManualAlbumCreate
-from backend.app.services import auth_service, lastfm_import_client, manual_album_service, metadata_refresh_logging
+from backend.app.clients import musicbrainz as musicbrainz_client
+from backend.app.services.imports import lastfm_client as lastfm_import_client
+from backend.app.services.library import manual
+from backend.app.services.metadata import entrypoints as metadata_entrypoints, refresh as metadata_refresh
+from backend.app.services.metadata import lookup as metadata_lookup
+from backend.app.services.auth import entrypoints as auth_operations, profiles
 from backend.app.routers import auth, spotify
-from backend.app.services.artwork_cache_service import ArtworkCacheService
+from backend.app.services.artwork.cache import ArtworkCacheService
 from backend.app.services.spotify_tracking import entrypoints
 from backend.app.services.spotify_tracking.models import TrackingFailed
 
@@ -38,10 +40,9 @@ class DiagnosticLoggingTests(unittest.TestCase):
             return None
         def lookup(request_id, artist):
             with bound_contextvars(request_id=request_id):
-                manual_album_service._metadata_record(ManualAlbumCreate(artist=artist, name='Fixture Album'))
-        with patch.object(album_metadata_service, 'resolve_spotify_candidate', return_value=None), \
-             patch.object(album_metadata_service, 'resolve_musicbrainz_candidate', side_effect=no_candidate), \
-             patch.object(album_metadata_service, 'metadata_logger', Capture()):
+                manual._lookup_metadata(artist, 'Fixture Album')
+        with patch.object(metadata_lookup, 'resolve_musicbrainz_candidate', side_effect=no_candidate), \
+             patch.object(metadata_lookup, 'metadata_logger', Capture()):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 futures = [pool.submit(lookup, 'request-a', 'Artist A'), pool.submit(lookup, 'request-b', 'Artist B')]
                 for future in futures:
@@ -50,11 +51,11 @@ class DiagnosticLoggingTests(unittest.TestCase):
         self.assertTrue(all(fields['album_title'] == 'Fixture Album' for _, fields, _ in observed))
 
     def test_manual_metadata_reports_no_match_without_user_input(self):
-        with patch.object(manual_album_service, '_metadata_slots') as slots, \
-             patch.object(manual_album_service.album_metadata_service, 'get_album_metadata', return_value={}), \
+        with patch.object(manual, '_metadata_slots') as slots, \
+             patch.object(metadata_entrypoints, 'get_album_metadata', return_value={}), \
              capture_logs() as events:
             slots.acquire.return_value = True
-            self.assertIsNone(manual_album_service._metadata_record(ManualAlbumCreate(artist='Private Artist', name='Private Album')))
+            self.assertIsNone(manual._lookup_metadata('Private Artist', 'Private Album'))
         event = next(e for e in events if e['event'] == 'manual_metadata_fallback')
         self.assertEqual(event['reason'], 'no_match')
         self.assertNotIn('Private', repr(event))
@@ -66,21 +67,22 @@ class DiagnosticLoggingTests(unittest.TestCase):
         repository.require_member.return_value = album
         repository.replace_metadata.return_value = {"id": 4}
         with (
-            patch.object(metadata_refresh_logging, "AlbumLibrary", return_value=repository),
-            patch.object(metadata_refresh_logging, "read_profile_snapshot"),
-            patch.object(metadata_refresh_logging, "begin_profile_write"),
-            patch.object(metadata_refresh_logging, "catalog_record", return_value={"artist": "A", "name": "B", "label": "Existing"}),
-            patch.object(metadata_refresh_logging.metadata_refresh_service.metadata_service, "get_album_metadata") as refresh,
+            patch.object(metadata_entrypoints, "AlbumLibrary", return_value=repository),
+            patch.object(metadata_refresh, "AlbumLibrary", return_value=repository),
+            patch.object(metadata_entrypoints, "read_profile_snapshot"),
+            patch.object(metadata_refresh, "begin_profile_write"),
+            patch.object(metadata_refresh, "catalog_record", return_value={"artist": "A", "name": "B", "label": "Existing"}),
+            patch("backend.app.services.metadata.lookup.get_album_metadata") as refresh,
         ):
             refresh.return_value = {"label": None}
             with capture_logs() as events:
-                self.assertEqual(metadata_refresh_logging.refresh_album(profile, nullcontext, 4), {"id": 4})
+                self.assertEqual(metadata_entrypoints.refresh_owned_album(profile, nullcontext, 4), {"id": 4})
             self.assertEqual([(e["event"], e["warning_count"]) for e in events], [("album_metadata_refreshed", 1)])
             repository.replace_metadata.side_effect = RuntimeError("secret URL")
             refresh.return_value = {"artist": "A", "name": "B"}
             with capture_logs() as events:
                 with self.assertRaises(RuntimeError):
-                    metadata_refresh_logging.refresh_album(profile, nullcontext, 4)
+                    metadata_entrypoints.refresh_owned_album(profile, nullcontext, 4)
         self.assertEqual(events[0]["event"], "album_metadata_refresh_failed")
         self.assertNotIn("secret", repr(events))
 
@@ -108,7 +110,7 @@ class DiagnosticLoggingTests(unittest.TestCase):
     def test_auth_failure_logs_category_without_callback_credentials(self):
         session = Mock()
         with patch.object(auth, 'get_settings', return_value=SimpleNamespace(frontend_origin='https://frontend.test')), \
-             patch.object(auth.auth_service, 'complete_google_sign_in', side_effect=HTTPException(status_code=503, detail='private')), \
+             patch.object(auth_operations, 'complete_google_sign_in', side_effect=auth_operations.AuthRejected("unavailable", "private")), \
              capture_logs() as events:
             response = auth.google_callback(session, code='secret-code', state='secret-state', error=None)
         self.assertEqual(response.status_code, 303)
@@ -120,25 +122,22 @@ class DiagnosticLoggingTests(unittest.TestCase):
         self.assertEqual(events[0]['reason'], 'invalid_request')
         self.assertNotIn('secret', repr(events))
 
-    def test_google_success_logs_account_only_after_commit(self):
-        session = Mock()
-        account = SimpleNamespace(id=42, email='private@example.test')
+    def test_google_success_logs_the_account_id_without_the_bearer(self):
+        sessions = Mock()
         with patch.object(auth, 'get_settings', return_value=SimpleNamespace(frontend_origin='https://frontend.test')), \
-             patch.object(auth.auth_service, 'complete_google_sign_in', return_value=(account, 'secret-token')), \
+             patch.object(auth_operations, 'complete_google_sign_in', return_value=(42, 'secret-token')), \
              capture_logs() as events:
-            response = auth.google_callback(session, code='secret-code', state='secret-state', error=None)
+            response = auth.google_callback(sessions, code='secret-code', state='secret-state', error=None)
         self.assertEqual(response.status_code, 303)
-        session.commit.assert_called_once()
         self.assertEqual((events[0]['event'], events[0]['account_id']), ('sign_in_succeeded', 42))
         self.assertNotIn('secret', repr(events))
-        self.assertNotIn(account.email, repr(events))
 
     def test_profile_denial_logs_resolved_ids_without_token(self):
         session = Mock()
         session.scalars.return_value.first.return_value = SimpleNamespace(id=10, owner_account_id=1)
-        with patch.object(auth_service, 'require_account', return_value=SimpleNamespace(id=2)), capture_logs() as events:
-            with self.assertRaises(HTTPException):
-                auth_service.require_profile_owner(session, user_slug='private-slug', authorization='Bearer secret')
+        with patch.object(profiles, 'require_account', return_value=SimpleNamespace(id=2)), capture_logs() as events:
+            with self.assertRaises(auth_operations.AuthRejected):
+                profiles.require_profile_owner(session, user_slug='private-slug', authorization='Bearer secret')
         self.assertEqual((events[0]['event'], events[0]['user_id'], events[0]['actor_account_id']), ('profile_access_denied', 10, 2))
         self.assertNotIn('secret', repr(events))
         self.assertNotIn('private-slug', repr(events))
@@ -160,9 +159,17 @@ class DiagnosticLoggingTests(unittest.TestCase):
         self.assertNotIn('secret', repr(events))
 
     def test_musicbrainz_spotify_lookup_logs_one_fallback_without_url(self):
-        with patch.object(musicbrainz_client.musicbrainzngs, 'search_releases', side_effect=musicbrainzngs.NetworkError('secret')), \
-             patch.object(musicbrainz_client.time, 'sleep'), capture_logs() as events:
+        with (
+            patch.object(musicbrainzngs, 'search_releases', side_effect=musicbrainzngs.NetworkError('secret')) as search,
+            patch.object(musicbrainz_client, '_rate_limited_request') as pace,
+            patch.object(musicbrainz_client.time, 'sleep') as sleep,
+            capture_logs() as events,
+        ):
             self.assertIsNone(musicbrainz_client.search_release_by_spotify_url('https://example.test/?secret=123'))
+        self.assertEqual(search.call_count, musicbrainz_client.MAX_RETRIES)
+        self.assertEqual(pace.call_count, search.call_count)
+        self.assertEqual(sleep.call_count, search.call_count - 1)
+        search.assert_called_with(query='url:"https://example.test/?secret=123"', limit=1)
         self.assertEqual([e['event'] for e in events], ['musicbrainz_lookup_fallback'])
         self.assertNotIn('secret', repr(events))
 

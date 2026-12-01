@@ -201,6 +201,9 @@ building media paths itself.
 
 ## Artwork Backfill
 
+See the [artwork workflow design](musicbrainz.md#artwork-workflow-design) for
+capabilities, catalog transactions, and cache behavior.
+
 Spotify and Last.fm imports use MusicBrainz metadata for album matching, but
 skip Cover Art Archive lookups during import matching so large imports stay
 fast. Albums created from those import matches can therefore have MusicBrainz

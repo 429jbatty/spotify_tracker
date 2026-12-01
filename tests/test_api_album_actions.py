@@ -1,20 +1,20 @@
 import tempfile
-import time
 import unittest
 from pathlib import Path
+from threading import BoundedSemaphore, Event
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
 from tests.database_helpers import connect_spotify_fixture, create_schema, ensure_test_profile, seed_album_state
-from tests.google_account_fixture import create_google_account
+from tests.google_account_fixture import create_google_account, stage_google_session
 from backend.app.main import create_app
 from backend.app.database.models import Album
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
-from backend.app.services import auth_service
+from backend.app.services.library import manual
 
 
 def sample_album_state():
@@ -46,7 +46,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             album = next(iter(repository.load()["completed_albums"].values()))
             account = create_google_account(session, email="owner@example.com")
             repository.user.owner_account_id = account.id
-            token = auth_service.create_session(session, account=account)
+            token = stage_google_session(session, account=account)
             session.commit()
 
         env = {
@@ -66,7 +66,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             sessions = client.app.state.session_factory
             with sessions() as session:
                 account = create_google_account(session, email="other@example.test")
-                other_token = auth_service.create_session(session, account=account)
+                other_token = stage_google_session(session, account=account)
                 session.commit()
 
             path = f"/api/users/sample-profile/albums/{album_id}/listens"
@@ -94,7 +94,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
+                "backend.app.services.metadata.lookup.get_album_metadata",
                 return_value={
                     "artist": "Artist",
                     "name": "Canonical Title",
@@ -131,7 +131,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 }
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
+                "backend.app.services.metadata.lookup.get_album_metadata",
                 side_effect=update_identity_during_lookup,
             ):
                 response = client.post(f"/api/users/sample-profile/albums/{album_id}/refresh-metadata")
@@ -149,7 +149,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
+                "backend.app.services.metadata.lookup.get_album_metadata",
                 side_effect=LookupError("No metadata returned."),
             ):
                 response = client.post(f"/api/users/sample-profile/albums/{album_id}/refresh-metadata")
@@ -174,7 +174,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, _, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 response = client.post(
@@ -199,7 +199,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, _, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 response = client.post(
@@ -218,7 +218,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, _, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={
                     "artist": "Canonical Artist",
                     "name": "Canonical Album",
@@ -247,7 +247,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, _, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={
                     "artist": "Wrong Artist",
                     "name": "Wrong Album",
@@ -268,32 +268,36 @@ class ApiAlbumActionTests(unittest.TestCase):
         self.assertEqual(payload["entry_source"], "manual")
 
     def test_manual_album_creation_persists_when_metadata_lookup_times_out(self):
+        slots = BoundedSemaphore(1)
+        finish_lookup = Event()
+
+        def slow_metadata_lookup(*_args, **_kwargs):
+            if not finish_lookup.wait(timeout=5):
+                raise RuntimeError("Test did not release the lookup")
+            return {
+                "artist": "Canonical Artist", "name": "Canonical Album", "source": "musicbrainz",
+                "_musicbrainz_match": {"confidence": 100},
+            }
+
         with tempfile.TemporaryDirectory() as temp_dir:
             client, _, _ = self._client(temp_dir)
-
-            def slow_metadata_lookup(*_args, **_kwargs):
-                time.sleep(0.05)
-                return {
-                    "artist": "Canonical Artist",
-                    "name": "Canonical Album",
-                    "source": "musicbrainz",
-                    "_musicbrainz_match": {"confidence": 100},
-                }
-
             with (
+                patch.object(manual, "_metadata_slots", slots),
+                patch.object(manual, "MANUAL_METADATA_TIMEOUT_SECONDS", 0.01),
                 patch(
-                    "backend.app.services.manual_album_service.MANUAL_METADATA_TIMEOUT_SECONDS",
-                    0.01,
-                ),
-                patch(
-                    "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                    "backend.app.services.metadata.entrypoints.get_album_metadata",
                     side_effect=slow_metadata_lookup,
                 ),
             ):
-                response = client.post(
-                    "/api/users/sample-profile/albums",
-                    json={"artist": "New Artist", "name": "New Album"},
-                )
+                try:
+                    response = client.post(
+                        "/api/users/sample-profile/albums",
+                        json={"artist": "New Artist", "name": "New Album"},
+                    )
+                    self.assertFalse(slots.acquire(blocking=False))
+                finally:
+                    finish_lookup.set()
+                    self.assertTrue(slots.acquire(timeout=5))
 
         self.assertEqual(response.status_code, 201)
         payload = response.json()
@@ -306,7 +310,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, _, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 side_effect=OSError("MusicBrainz is unavailable"),
             ):
                 response = client.post(
@@ -327,7 +331,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             }
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 first_response = client.post("/api/users/sample-profile/albums", json=payload)
@@ -357,7 +361,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             }
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 side_effect=[{}, metadata],
             ):
                 first_response = client.post("/api/users/sample-profile/albums", json=payload)
@@ -387,13 +391,13 @@ class ApiAlbumActionTests(unittest.TestCase):
             }
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 created = client.post("/api/users/sample-profile/albums", json=payload)
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
+                "backend.app.services.metadata.lookup.get_album_metadata",
                 return_value=canonical_metadata,
             ):
                 refreshed = client.post(
@@ -401,7 +405,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 )
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 retried = client.post("/api/users/sample-profile/albums", json=payload)
@@ -420,11 +424,11 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, _, _ = self._client(temp_dir)
             with (
                 patch(
-                    "backend.app.services.manual_album_service._metadata_slots.acquire",
+                    "backend.app.services.library.manual._metadata_slots.acquire",
                     return_value=False,
                 ),
                 patch(
-                    "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                    "backend.app.services.metadata.entrypoints.get_album_metadata",
                 ) as get_metadata,
             ):
                 response = client.post(
@@ -436,12 +440,35 @@ class ApiAlbumActionTests(unittest.TestCase):
         self.assertEqual(response.json()["source"], "manual")
         get_metadata.assert_not_called()
 
+    def test_manual_creation_saves_the_listen_when_metadata_submission_is_rejected(self):
+        slots = BoundedSemaphore(2)
+        listened_at = "2026-04-02T10:00:00.000Z"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client, _, _ = self._client(temp_dir)
+            with (
+                patch.object(manual, "_metadata_slots", slots),
+                patch.object(manual._metadata_executor, "submit", side_effect=RuntimeError("shutdown")),
+                patch("backend.app.services.metadata.entrypoints.get_album_metadata") as lookup,
+            ):
+                response = client.post("/api/users/sample-profile/albums", json={
+                    "artist": "New Artist", "name": "New Album", "listen_date": listened_at,
+                    "source": "user-input", "entry_source": "user-input",
+                })
+
+        self.assertEqual(response.status_code, 201, response.text)
+        payload = response.json()
+        self.assertEqual((payload["source"], payload["entry_source"]), ("manual", "manual"))
+        self.assertEqual(payload["listen_history"], [listened_at])
+        lookup.assert_not_called()
+        self.assertTrue(slots.acquire(blocking=False))
+        self.assertTrue(slots.acquire(blocking=False))
+
     def test_manual_creation_reuses_existing_canonical_album(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client, _, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.manual_album_service.album_metadata_service.get_album_metadata",
+                "backend.app.services.metadata.entrypoints.get_album_metadata",
                 return_value={},
             ):
                 response = client.post(
@@ -493,7 +520,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 )
             with patch(
                 "backend.app.services.spotify_tracking.workflow.create_user_spotify_client",
-            ) as spotify, patch("album_metadata_service.get_album_metadata", return_value=metadata):
+            ) as spotify, patch("backend.app.services.metadata.entrypoints.get_album_metadata", return_value=metadata):
                 spotify.return_value.fetch_recent_tracks.return_value = [{
                     "album_id": "edition", "album_name": "Old Title (Edition)", "artist": "Artist",
                     "track_spid": "track", "played_at": listened_at,
@@ -510,11 +537,10 @@ class ApiAlbumActionTests(unittest.TestCase):
             self.assertEqual(edited.json()["album_key"], edition_key)
             self.assertEqual(edited.json()["label"], "Edited Label")
 
-            with sessions() as session:
-                library = AlbumLibrary(session, UserRepository(session).require_user_by_slug("sample-profile"))
-                self.assertEqual(library.replace_catalog_metadata_for_refresh(
-                    edition_key, {**metadata, "label": "Refreshed Label"},
-                ), edition_key)
+            with patch("backend.app.services.metadata.lookup.get_album_metadata", return_value={**metadata, "label": "Refreshed Label"}):
+                refreshed = client.post(f"/api/users/sample-profile/albums/{edition_id}/refresh-metadata")
+            self.assertEqual(refreshed.status_code, 200, refreshed.text)
+            self.assertEqual(refreshed.json()["album_key"], edition_key)
             records = client.get("/api/users/sample-profile/album-state").json()["completed_albums"]
             self.assertEqual(records["Artist - Old Title"]["listen_history"], ["2026-04-01T10:00:00.000Z"])
             edition = records[edition_key]
@@ -701,7 +727,7 @@ class ApiAlbumActionTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 404)
 
-    def test_refresh_duplicate_album_merges_listens_and_deletes_source(self):
+    def test_refresh_duplicate_album_merges_only_the_selected_profile(self):
         state = sample_album_state()
         state["completed_albums"] = {
             "The Jimi Hendrix Experience - Electric Ladyland": {
@@ -709,12 +735,16 @@ class ApiAlbumActionTests(unittest.TestCase):
                 "name": "Electric Ladyland",
                 "release_group_mbid": "canonical-release-group",
                 "source": "musicbrainz",
+                "label": "Target label",
+                "local_image_path": "artwork/target.jpg",
                 "listen_history": ["2026-03-01T10:00:00.000Z"],
             },
             "Jimi Hendrix - Electric Ladyland": {
                 "artist": "Jimi Hendrix",
                 "name": "Electric Ladyland",
                 "source": "unknown",
+                "label": "Source label",
+                "local_image_path": "artwork/source.jpg",
                 "listen_history": ["2026-04-18T23:36:49.796Z"],
             },
         }
@@ -729,8 +759,14 @@ class ApiAlbumActionTests(unittest.TestCase):
                 "The Jimi Hendrix Experience - Electric Ladyland"
             ]["id"]
 
+            with client.app.state.session_factory() as session:
+                other = UserRepository(session).stage_user(slug="other", display_name="Other")
+                library = AlbumLibrary(session, other)
+                library.add_listen(duplicate_id, "2026-04-20T00:00:00.000Z")
+                library.add_listen(canonical_id, "2026-04-21T00:00:00.000Z")
+
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
+                "backend.app.services.metadata.lookup.get_album_metadata",
                 return_value={
                     "artist": "The Jimi Hendrix Experience",
                     "name": "Electric Ladyland",
@@ -742,6 +778,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 response = client.post(f"/api/users/sample-profile/albums/{duplicate_id}/refresh-metadata")
 
             refreshed_state = client.get("/api/users/sample-profile/album-state").json()
+            other_state = client.get("/api/users/other/album-state").json()["completed_albums"]
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -749,6 +786,8 @@ class ApiAlbumActionTests(unittest.TestCase):
         self.assertEqual(payload["artist"], "The Jimi Hendrix Experience")
         self.assertEqual(payload["name"], "Electric Ladyland")
         self.assertEqual(payload["release_year"], 1968)
+        self.assertEqual(payload["label"], "Source label")
+        self.assertEqual(payload["image_url"], "/media/artwork/source.jpg")
         self.assertEqual(
             payload["listen_history"],
             ["2026-03-01T10:00:00.000Z", "2026-04-18T23:36:49.796Z"],
@@ -761,6 +800,12 @@ class ApiAlbumActionTests(unittest.TestCase):
             "Jimi Hendrix - Electric Ladyland",
             refreshed_state["completed_albums"],
         )
+
+        source = other_state["Jimi Hendrix - Electric Ladyland"]
+        target = other_state["The Jimi Hendrix Experience - Electric Ladyland"]
+        self.assertEqual(source["listen_history"], ["2026-04-20T00:00:00.000Z"])
+        self.assertEqual(target["listen_history"], ["2026-04-21T00:00:00.000Z"])
+        self.assertEqual(target["label"], "Source label")
 
     def test_delete_album_removes_album_and_listens(self):
         with tempfile.TemporaryDirectory() as temp_dir:

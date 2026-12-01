@@ -27,20 +27,23 @@ and app state are user-scoped.
 
 - API routes: add or modify endpoints in `backend/app/routers/`, keeping route
   handlers thin.
-- Backend business logic: use `backend/app/services/` or the existing root
-  service modules when the behavior already lives there.
+- Backend business logic: use `backend/app/services/` and the feature's public
+  entry points. See `docs/backend.md#services` for service responsibilities.
 - Persistence: change models, schema initialization, and repositories under
   `backend/app/database/` as needed. Do not bypass repository behavior for
   normal app writes.
 - Spotify tracking: start in `backend/app/services/spotify_tracking/entrypoints.py`
   and `workflow.py`. Find provider work in `preparation.py`, calculations in
   `completion.py`, and user Spotify API calls in `backend/app/clients/spotify_user.py`.
-- MusicBrainz metadata: use `album_metadata_service.py` for matching/shaping
-  and `musicbrainz_client.py` for API calls, retries, and rate limiting.
-- Artwork caching: use `backend/app/services/artwork_cache_service.py` and the
+- MusicBrainz metadata: use `backend/app/services/metadata/entrypoints.py`
+  for lookup and persisted refresh. Use `backend/app/clients/musicbrainz.py`
+  for provider calls, retries, and rate limiting.
+- Profile library actions: use `backend/app/services/library/entrypoints.py`
+  for manual album creation, listens, tags, feedback, and removal.
+- Artwork caching: use `backend/app/services/artwork/entrypoints.py` and the
   `MEDIA_DIR`/`DATA_DIR` settings.
 - Imports: use `backend/app/routers/imports.py` for HTTP boundaries and
-  `backend/app/services/import_service.py` for public entry points and worker
+  `backend/app/services/imports/entrypoints.py` for public entry points and worker
   dispatch. Source workflows, matching, review and diagnostics live in
   `backend/app/services/imports/`. See `docs/imports.md` for the module map.
 - Public activity and splash data: use `backend/app/routers/public.py` and
@@ -56,6 +59,15 @@ and app state are user-scoped.
 ## Logging
 
 - Read `docs/logging.md` before adding or changing application logs. It describes the logging infrastructure and application conventions.
+
+## Architecture documentation
+
+- Keep `docs/backend.md#services` current when adding, removing, moving, or
+  changing the responsibilities or public entry points of a service. Update
+  linked feature guides when their workflows change.
+- Keep `docs/architecture-boundaries.md` current when changing layer boundaries,
+  session or transaction ownership, or the feature-package convention. Describe
+  meaningful exceptions without duplicating the service inventory.
 
 ## Backend Standards
 
@@ -117,9 +129,7 @@ and app state are user-scoped.
 
 ## Sharp Edges
 
-- The root modules are still active. `main.py`,
-  `album_metadata_service.py`, `metadata_refresh_service.py`, and
-  `musicbrainz_client.py` are not dead code.
+- The root module `main.py` still serves active workflows.
 - Metadata refresh must preserve listen history and user-specific fields.
 - Artwork URLs can be remote or local. API output should prefer usable local
   media URLs when cached artwork exists.

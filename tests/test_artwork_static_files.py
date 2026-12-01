@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.app.services.artwork_static_files import (
+from backend.app.artwork_static_files import (
     IMMUTABLE_CACHE_CONTROL,
     LEGACY_CACHE_CONTROL,
     ArtworkStaticFiles,

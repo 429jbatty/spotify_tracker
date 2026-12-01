@@ -18,7 +18,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.engine import get_engine
 from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
-from tests.google_account_fixture import create_google_account
+from tests.google_account_fixture import create_google_account, stage_google_session
 from backend.app.database.models import (
     Album,
     AlbumCreditFact,
@@ -33,12 +33,13 @@ from backend.app.database.models import (
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.job_database import job_session
-from backend.app.services import auth_service, import_service, spotify_catalog_service
+from backend.app.clients import spotify_catalog
+from backend.app.services.imports import entrypoints as import_service
 from backend.app.services.imports.events import SPOTIFY_IMPORT_SOURCE, parse_timestamp, utc_now
 from backend.app.services.imports.metadata import album_metadata_cache_key, write_album_metadata_cache
 from backend.app.services.imports.progress import empty_summary
 from backend.app.services.imports.spotify_candidates import build_spotify_candidates_from_plays
-from backend.app.services.lastfm_import_client import _fetch_lastfm_page
+from backend.app.services.imports.lastfm_client import _fetch_lastfm_page
 
 
 SPOTIFY_IMPORT_REGRESSION_ZIP_ENV = "SPOTIFY_IMPORT_REGRESSION_ZIP"
@@ -118,7 +119,7 @@ class ApiImportTests(unittest.TestCase):
             seed_album_state(session, user, state or sample_album_state())
             account = create_google_account(session, email="owner@example.com")
             user.owner_account_id = account.id
-            token = auth_service.create_session(session, account=account)
+            token = stage_google_session(session, account=account)
             session.commit()
 
         env = {
@@ -148,7 +149,7 @@ class ApiImportTests(unittest.TestCase):
                     owner_account_id=account.id,
                 )
             )
-            token = auth_service.create_session(session, account=account)
+            token = stage_google_session(session, account=account)
             session.commit()
         return token
 
@@ -210,17 +211,10 @@ class ApiImportTests(unittest.TestCase):
                 )
                 session.commit()
 
-                class FailingArtworkBackfillService:
-                    def __init__(self, media_dir):
-                        self.media_dir = media_dir
-
-                    def backfill_missing_artwork(self, *args, **kwargs):
-                        raise RuntimeError("cover art service down")
-
                 with patch.object(
                     import_service,
-                    "ArtworkBackfillService",
-                    FailingArtworkBackfillService,
+                    "backfill_missing_artwork",
+                    side_effect=RuntimeError("cover art service down"),
                 ):
                     import_service._run_post_import_artwork_backfill(session, import_session)
 
@@ -451,7 +445,7 @@ class ApiImportTests(unittest.TestCase):
         resolved = {}
         for index, row in enumerate(rows, start=1):
             uri = row["spotify_track_uri"]
-            resolved[uri] = spotify_catalog_service.SpotifyCatalogTrack(
+            resolved[uri] = spotify_catalog.SpotifyCatalogTrack(
                 track_uri=uri,
                 track_id=uri.removeprefix("spotify:track:"),
                 track_name=row["master_metadata_track_name"],
@@ -710,7 +704,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
@@ -748,7 +742,7 @@ class ApiImportTests(unittest.TestCase):
             expected_sha = hashlib.sha256(zip_bytes).hexdigest()
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
@@ -820,10 +814,10 @@ class ApiImportTests(unittest.TestCase):
             client, database_url = self._client(temp_dir, state=seeded_state)
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
-                side_effect=spotify_catalog_service.SpotifyCatalogUnavailable("mocked"),
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
+                side_effect=spotify_catalog.SpotifyCatalogUnavailable("mocked"),
             ) as catalog_lookup, patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=None,
             ) as metadata_lookup:
                 response = client.post(
@@ -899,7 +893,7 @@ class ApiImportTests(unittest.TestCase):
             zip_file = self._spotify_zip({"Streaming_History_Audio_0.json": rows})
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=None,
             ):
                 response = client.post(
@@ -926,7 +920,7 @@ class ApiImportTests(unittest.TestCase):
             first_sha = hashlib.sha256(first_bytes).hexdigest()
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 first_response = client.post(
@@ -965,7 +959,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=None,
             ):
                 first_response = client.post(
@@ -996,7 +990,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
@@ -1062,7 +1056,7 @@ class ApiImportTests(unittest.TestCase):
             zip_file = self._spotify_zip({"Streaming_History_Audio_0.json": rows})
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=None,
             ):
                 response = client.post(
@@ -1089,7 +1083,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
@@ -1123,7 +1117,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
@@ -1217,7 +1211,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ) as metadata_lookup:
                 response = client.post(
@@ -1254,7 +1248,7 @@ class ApiImportTests(unittest.TestCase):
             zip_file = self._spotify_zip({"Streaming_History_Audio_0.json": rows})
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=None,
             ) as metadata_lookup:
                 response = client.post(
@@ -1289,10 +1283,10 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 return_value=catalog,
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Spotify catalog singles should not call MusicBrainz."),
             ):
                 response = client.post(
@@ -1336,10 +1330,10 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 return_value=catalog,
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Spotify catalog compilations should not call MusicBrainz."),
             ):
                 response = client.post(
@@ -1404,7 +1398,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ):
                 response = client.post(
@@ -1475,14 +1469,14 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 return_value=self._spotify_catalog_tracks(
                     rows,
                     album_id="spotify-dookie",
                     album_total_tracks=15,
                 ),
             ) as catalog_lookup, patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ) as metadata_lookup:
                 response = client.post(
@@ -1550,7 +1544,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ):
                 response = client.post(
@@ -1615,14 +1609,14 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 return_value=self._spotify_catalog_tracks(
                     rows,
                     album_id="spotify-dookie",
                     album_total_tracks=15,
                 ),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ) as metadata_lookup:
                 response = client.post(
@@ -1658,7 +1652,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ):
                 response = client.post(
@@ -1719,10 +1713,10 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 return_value={**first_catalog, **second_catalog},
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ):
                 response = client.post(
@@ -1771,10 +1765,10 @@ class ApiImportTests(unittest.TestCase):
                 return catalog
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 side_effect=resolve,
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ):
                 response = client.post(
@@ -1808,7 +1802,7 @@ class ApiImportTests(unittest.TestCase):
                 }
                 rows.append(row)
                 uri = row["spotify_track_uri"]
-                catalog[uri] = spotify_catalog_service.SpotifyCatalogTrack(
+                catalog[uri] = spotify_catalog.SpotifyCatalogTrack(
                     track_uri=uri,
                     track_id=f"partial-track-{index}",
                     track_name="Only Track",
@@ -1826,10 +1820,10 @@ class ApiImportTests(unittest.TestCase):
             zip_file = self._spotify_zip({"Streaming_History_Audio_0.json": rows})
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 return_value=catalog,
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Spotify partials should not fetch metadata."),
             ):
                 response = client.post(
@@ -1891,7 +1885,7 @@ class ApiImportTests(unittest.TestCase):
 
                 progress_calls = []
                 with patch(
-                    "album_metadata_service.get_album_metadata_for_import_matching",
+                    "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                     side_effect=AssertionError("Spotify partials should not fetch metadata."),
                 ):
                     candidates = build_spotify_candidates_from_plays(
@@ -1956,7 +1950,7 @@ class ApiImportTests(unittest.TestCase):
             zip_file = self._spotify_zip({"Streaming_History_Audio_0.json": full_rows + partial_rows})
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
@@ -2006,7 +2000,7 @@ class ApiImportTests(unittest.TestCase):
             zip_file = self._spotify_zip({"Streaming_History_Audio_0.json": rows})
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=None,
             ):
                 response = client.post(
@@ -2102,7 +2096,7 @@ class ApiImportTests(unittest.TestCase):
                 }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=metadata_lookup,
             ) as metadata_lookup_mock:
                 response = client.post(
@@ -2455,7 +2449,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
@@ -2543,10 +2537,10 @@ class ApiImportTests(unittest.TestCase):
             mock_client = self._mock_lastfm_paged_client(pages, total=3000)
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
@@ -2609,15 +2603,15 @@ class ApiImportTests(unittest.TestCase):
             mock_client = self._mock_lastfm_client(lastfm_payload)
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 first_response = client.post("/api/users/sample-profile/imports/commit", json=request_body)
                 self._run_import_session(database_url, first_response.json()["import_session_id"])
-            with patch("backend.app.services.lastfm_import_client.httpx.Client", return_value=mock_client):
+            with patch("backend.app.services.imports.lastfm_client.httpx.Client", return_value=mock_client):
                 second_preview = client.post("/api/users/sample-profile/imports/preview", json=request_body)
             history_response = client.get("/api/users/sample-profile/imports")
             state_response = client.get("/api/users/sample-profile/album-state")
@@ -2674,10 +2668,10 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
@@ -2737,10 +2731,10 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
@@ -2800,10 +2794,10 @@ class ApiImportTests(unittest.TestCase):
             mock_client = self._mock_lastfm_client(lastfm_payload)
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 commit_response = client.post("/api/users/sample-profile/imports/commit", json=request_body)
@@ -2949,10 +2943,10 @@ class ApiImportTests(unittest.TestCase):
                 return None
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=return_no_metadata,
             ):
                 response = client.post(
@@ -2982,10 +2976,10 @@ class ApiImportTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             session_id = response.json()["import_session_id"]
             with patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=[None, KeyboardInterrupt()],
             ) as first_run:
                 with self.assertRaises(KeyboardInterrupt):
@@ -2996,8 +2990,8 @@ class ApiImportTests(unittest.TestCase):
             self.assertEqual(self._imported_event_count(database_url, "pending_metadata"), 3)
             self.assertEqual(client.get("/api/users/sample-profile/imports").json()[0]["status"], "fetching_metadata")
 
-            with patch("backend.app.services.lastfm_import_client.httpx.Client") as lastfm, patch(
-                "album_metadata_service.get_album_metadata_for_import_matching", return_value=None,
+            with patch("backend.app.services.imports.lastfm_client.httpx.Client") as lastfm, patch(
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching", return_value=None,
             ) as resumed_lookup:
                 self._run_import_session(database_url, session_id)
             lastfm.assert_not_called()
@@ -3032,7 +3026,7 @@ class ApiImportTests(unittest.TestCase):
             mock_client.__exit__ = Mock(return_value=False)
             mock_client.get.return_value = mock_response
 
-            with patch("backend.app.services.lastfm_import_client.httpx.Client", return_value=mock_client):
+            with patch("backend.app.services.imports.lastfm_client.httpx.Client", return_value=mock_client):
                 response = client.post(
                     "/api/users/sample-profile/imports/preview",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
@@ -3071,7 +3065,7 @@ class ApiImportTests(unittest.TestCase):
             mock_client.__exit__ = Mock(return_value=False)
             mock_client.get.return_value = mock_response
 
-            with patch("backend.app.services.lastfm_import_client.httpx.Client", return_value=mock_client), patch(
+            with patch("backend.app.services.imports.lastfm_client.httpx.Client", return_value=mock_client), patch(
                 "backend.app.services.imports.metadata.AlbumLookup.resolve",
                 side_effect=AssertionError("Preview should not call metadata matching."),
             ), patch.object(
@@ -3108,10 +3102,10 @@ class ApiImportTests(unittest.TestCase):
             mock_client.get.return_value = mock_response
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
-                "backend.app.services.lastfm_import_client.time.sleep",
+                "backend.app.services.imports.lastfm_client.time.sleep",
                 return_value=None,
             ):
                 response = client.post(
@@ -3147,7 +3141,7 @@ class ApiImportTests(unittest.TestCase):
         mock_client.get.return_value = mock_response
 
         with patch(
-            "backend.app.services.lastfm_import_client.time.sleep",
+            "backend.app.services.imports.lastfm_client.time.sleep",
             return_value=None,
         ):
             try:
@@ -3175,7 +3169,7 @@ class ApiImportTests(unittest.TestCase):
             lastfm_payload = {"error": 6, "message": "User not found"}
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ):
                 response = client.post(
@@ -3246,10 +3240,10 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ):
                 response = client.post(
@@ -3314,10 +3308,10 @@ class ApiImportTests(unittest.TestCase):
             mock_client.get.return_value = mock_response
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
@@ -3375,10 +3369,10 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ):
                 response = client.post(
@@ -3443,10 +3437,10 @@ class ApiImportTests(unittest.TestCase):
             mock_client.get.return_value = mock_response
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
@@ -3472,10 +3466,10 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Low-evidence candidates should not call MusicBrainz."),
             ):
                 response = client.post(
@@ -3505,10 +3499,10 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Low-evidence candidates should not call MusicBrainz."),
             ):
                 response = client.post(
@@ -3528,7 +3522,7 @@ class ApiImportTests(unittest.TestCase):
         self.assertEqual(partial_listen_count, 2)
         self.assertEqual(review_response.json(), [])
 
-    def test_lastfm_commit_fetches_remote_metadata_for_three_track_candidate(self):
+    def test_lastfm_commit_fetches_metadata_and_accepts_three_tracks_without_primary_type(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client, database_url = self._client(temp_dir)
             lastfm_payload = self._lastfm_payload(
@@ -3539,7 +3533,6 @@ class ApiImportTests(unittest.TestCase):
             metadata = {
                 "artist": "Remote Artist",
                 "name": "Remote Album",
-                "primary_type": "Album",
                 "_musicbrainz_match": {"confidence": 91},
                 "tracklist": [
                     {"title": "Track 1"},
@@ -3549,10 +3542,10 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ) as metadata_lookup:
                 response = client.post(
@@ -3590,10 +3583,10 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ):
                 response = client.post(
@@ -3642,10 +3635,10 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(first_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=RuntimeError("temporary MusicBrainz failure"),
             ):
                 first_response = client.post(
@@ -3656,10 +3649,10 @@ class ApiImportTests(unittest.TestCase):
             cache_count_after_failure = self._metadata_cache_count(database_url)
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(second_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ) as metadata_lookup:
                 second_response = client.post(
@@ -3695,10 +3688,10 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ):
                 response = client.post(
@@ -3744,10 +3737,10 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Cached low-track metadata should not call MusicBrainz."),
             ):
                 response = client.post(
@@ -3779,10 +3772,10 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Existing album tracklist should be reused."),
             ):
                 response = client.post(
@@ -3829,10 +3822,10 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Cached metadata should be reused."),
             ):
                 response = client.post(
@@ -3870,10 +3863,10 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 side_effect=AssertionError("Negative metadata cache should be reused."),
             ):
                 response = client.post(
@@ -3936,10 +3929,10 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ) as metadata_lookup:
                 response = client.post(
@@ -3975,10 +3968,10 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=None,
             ):
                 response = client.post(
@@ -4035,10 +4028,10 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
-                "album_metadata_service.get_album_metadata_for_import_matching",
+                "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=metadata,
             ):
                 response = client.post(

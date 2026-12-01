@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from contextlib import nullcontext
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -168,7 +170,7 @@ class DedupeAlbumsScriptTests(unittest.TestCase):
             factory = self._session_factory(temp_dir)
             with factory() as session:
                 repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
-                other = UserRepository(session).create_user(slug="other", display_name="Other")
+                other = UserRepository(session).stage_user(slug="other", display_name="Other")
                 # Older rows can have distinct keys for the same normalized identity.
                 copies = []
                 for title, owner in [("Pressing", repository.user), ("PRESSING", repository.user), ("pressing", other)]:
@@ -224,41 +226,37 @@ class DedupeAlbumsScriptTests(unittest.TestCase):
             ["2026-04-01T10:00:00.000Z", "2026-04-02T10:00:00.000Z"],
         )
 
-    def test_refresh_candidates_uses_low_confidence_safeguards(self):
+    def test_refresh_candidates_command_releases_report_session_and_skips_low_confidence(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            session_factory = self._session_factory(
-                temp_dir,
-                state={
-                    "last_checked": None,
-                    "albums_in_progress": {},
-                    "completed_albums": {
-                        "Artist - Album": {
-                            "artist": "Artist",
-                            "name": "Album",
-                            "source": "manual",
-                            "listen_history": [],
-                        }
-                    },
-                    "most_recently_listened": [],
-                },
-            )
-            with session_factory() as session:
-                repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
-                album_id = next(iter(AlbumStateRepository(session, repository.user).load()["completed_albums"].values()))[
-                    "id"
-                ]
-                with patch(
-                    "one_time_scripts._dedupe_albums.metadata_refresh_service.refresh_album_record",
-                    side_effect=dedupe.metadata_refresh_service.LowConfidenceMetadataError(
-                        "low confidence"
-                    ),
-                ):
-                    actions = dedupe.refresh_candidates(repository, [album_id])
-                state = AlbumStateRepository(session, repository.user).load()
+            sessions = self._session_factory(temp_dir)
+            engine = sessions.kw["bind"]
 
-        self.assertEqual(state["completed_albums"]["Artist - Album"]["source"], "manual")
-        self.assertIn("skipped", actions[0])
-        self.assertIn("skipped_low_confidence", actions[0])
+            def lookup(*_args, **_kwargs):
+                self.assertEqual(engine.pool.checkedout(), 0)
+                return {"name": "Wrong Album", "_musicbrainz_match": {"confidence": 60}}
+
+            with (
+                patch.object(dedupe, "job_session_factory", return_value=nullcontext(sessions)),
+                patch("sys.argv", [
+                    "dedupe_albums", "--user-slug", "sample-profile", "--refresh-candidates",
+                    "--database-url", str(engine.url),
+                ]),
+                patch("sys.stdout", new_callable=StringIO) as stdout,
+                patch("backend.app.services.metadata.lookup.get_album_metadata", side_effect=lookup) as remote,
+            ):
+                self.assertEqual(dedupe.main(), 0)
+
+            with sessions() as session:
+                user = UserRepository(session).require_user_by_slug("sample-profile")
+                state = AlbumStateRepository(session, user).load()
+
+        self.assertEqual(
+            {(item.args[0], item.args[1]) for item in remote.call_args_list},
+            {("The Beatles", "Revolver"), ("Beatles", "Revolver")},
+        )
+        self.assertEqual(stdout.getvalue().count("skipped_low_confidence"), 2)
+        self.assertIn("The Beatles - Revolver", state["completed_albums"])
+        self.assertIn("Beatles - Revolver", state["completed_albums"])
 
 
 if __name__ == "__main__":

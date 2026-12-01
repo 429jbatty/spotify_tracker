@@ -177,8 +177,10 @@ class AlbumStateRepositoryTests(unittest.TestCase):
             with session_factory() as session:
                 repository = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile"))
                 seed_album_state(session, repository.user, sample_album_state())
-                new_key = AlbumLibrary(session, repository.user).replace_catalog_metadata_for_refresh(
-                    "Artist - Finished Album",
+                library = AlbumLibrary(session, repository.user)
+                target = library.find_for_refresh(key="Artist - Finished Album")
+                updated = library.replace_metadata(
+                    target.id,
                     {
                         "artist": "Artist",
                         "name": "Canonical Album",
@@ -191,7 +193,7 @@ class AlbumStateRepositoryTests(unittest.TestCase):
                 album_count = len(session.scalars(select(Album)).all())
                 listen_count = len(session.scalars(select(AlbumListen)).all())
 
-        self.assertEqual(new_key, "Artist - Canonical Album")
+        self.assertEqual(updated["album_key"], "Artist - Canonical Album")
         self.assertEqual(album_count, 2)
         self.assertEqual(listen_count, 3)
         self.assertNotIn("Artist - Finished Album", loaded["completed_albums"])
@@ -211,8 +213,10 @@ class AlbumStateRepositoryTests(unittest.TestCase):
             with session_factory() as session:
                 repository = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile"))
                 seed_album_state(session, repository.user, sample_album_state())
-                AlbumLibrary(session, repository.user).replace_catalog_metadata_for_refresh(
-                    "Artist - Finished Album",
+                library = AlbumLibrary(session, repository.user)
+                target = library.find_for_refresh(key="Artist - Finished Album")
+                library.replace_metadata(
+                    target.id,
                     {
                         "artist": "Artist",
                         "name": "Finished Album",
@@ -307,8 +311,10 @@ class AlbumStateRepositoryTests(unittest.TestCase):
                 album.local_image_path = "artwork/release-group-mbid.jpg"
                 session.commit()
 
-                AlbumLibrary(session, repository.user).replace_catalog_metadata_for_refresh(
-                    "Artist - Finished Album",
+                library = AlbumLibrary(session, repository.user)
+                target = library.find_for_refresh(key="Artist - Finished Album")
+                library.replace_metadata(
+                    target.id,
                     {
                         "artist": "Artist",
                         "name": "Finished Album",

@@ -10,7 +10,7 @@ from fastapi.routing import APIRoute
 from backend.app.database.models import User
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.dependencies import detached_owned_profile
-from backend.app.services.manual_album_service import album_metadata_service
+from backend.app.services.metadata import entrypoints as metadata_entrypoints
 from tests.authorization_fixture import AuthorizationFixture
 
 
@@ -37,7 +37,7 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
             for route in self.app.routes if isinstance(route, APIRoute)
             for method in route.methods
         }
-        self.assertEqual(len(rows), 40)
+        self.assertEqual(len(rows), 39)
         self.assertEqual(inventory, routes)
 
         for method, path, policy in rows:
@@ -74,7 +74,7 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
             with self.subTest(url=url):
                 self.assertEqual(self.client.get(url).status_code, 200)
         base = "/api/users/listener/connections"
-        for path in ("recurring", "contributors", "graph", "album-pairs"):
+        for path in ("recurring", "contributors", "graph"):
             with self.subTest(connections=path):
                 self.assertEqual(self.client.get(f"{base}/{path}").status_code, 200)
         self.assertEqual(self.client.get(f"{base}/album-connection?album_a_id=1&album_b_id=2").status_code, 404)
@@ -129,7 +129,7 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
             self.assertEqual(self.open_request_sessions, 0)
             return {}
 
-        with patch.object(album_metadata_service, "get_album_metadata", side_effect=lookup) as provider:
+        with patch.object(metadata_entrypoints, "get_album_metadata", side_effect=lookup) as provider:
             response = self.client.post(
                 "/api/users/sample-profile/albums", headers=self.sample_headers, json={"artist": "Artist", "name": "Album"},
             )

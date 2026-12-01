@@ -28,7 +28,7 @@ class UserRepository:
     def __init__(self, session: Session):
         self.session = session
 
-    def create_user(
+    def stage_user(
         self,
         *,
         slug: str,
@@ -46,7 +46,7 @@ class UserRepository:
             owner_account_id=owner_account_id,
         )
         self.session.add(user)
-        self.session.commit()
+        self.session.flush()
         return user
 
     def find_by_slug(self, stored_slug: str) -> User | None:

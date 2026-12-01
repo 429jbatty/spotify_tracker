@@ -6,7 +6,7 @@ from typing import Any, Callable
 import httpx
 import structlog
 
-from backend.app.services.import_parsers import (
+from backend.app.services.imports.normalization import (
     NormalizedImportEvent,
     clean_text,
     normalize_timestamp,

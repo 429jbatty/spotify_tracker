@@ -7,12 +7,12 @@ from typing import Any
 from dateutil.parser import isoparse
 from structlog.contextvars import bind_contextvars
 
-import album_metadata_service
 from backend.app.album_completion import ALBUM_COMPLETION_THRESHOLD
 from backend.app.album_identity import normalized_artist_title_identity, release_group_identity
 from backend.app.clients.spotify_user import SpotifyUserClient
 from backend.app.database.repositories.album_records import album_display_key
 from backend.app.database.repositories.spotify_tracking_records import TrackingSnapshot
+from backend.app.services.metadata import entrypoints as metadata_lookup
 from backend.app.services.spotify_tracking.completion import active_partials, calculate_progress
 from backend.app.services.spotify_tracking.models import CompletionIntent, PreparedTracking
 
@@ -62,10 +62,10 @@ def prepare_tracking(snapshot: TrackingSnapshot, spotify: SpotifyUserClient) -> 
             hint = None
         key = (artist, title)
         if hint is None and key not in metadata_by_title:
-            metadata_by_title[key] = album_metadata_service.get_album_metadata(artist, title)
+            metadata_by_title[key] = metadata_lookup.get_album_metadata(artist, title)
         metadata = metadata_by_title.get(key) if hint is None else None
-        confidence = album_metadata_service.metadata_match_confidence(metadata)
-        if confidence < album_metadata_service.CANONICAL_AUTO_APPLY_CONFIDENCE:
+        confidence = metadata_lookup.metadata_match_confidence(metadata)
+        if confidence < metadata_lookup.CANONICAL_AUTO_APPLY_CONFIDENCE:
             metadata = None
         release_group = release_group_identity(metadata.get("release_group_mbid")) if metadata else None
         saved_identity = completion.musicbrainz_identity

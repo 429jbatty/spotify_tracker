@@ -23,12 +23,14 @@ album actions and metadata refresh scripts.
 ## Backend module map
 
 The router opens a session for the request and passes the application session
-factory to the background worker. `backend/app/services/import_service.py`
+factory to the background worker. `backend/app/services/imports/entrypoints.py`
 dispatches the worker by source and handles failures and post-import artwork.
 The implementation lives in `backend/app/services/imports/`.
 
 | Task | Start here |
 | --- | --- |
+| Normalize source records and validate or parse Spotify ZIP archives | `normalization.py`, `spotify_archive.py` |
+| Fetch and normalize Last.fm pages | `lastfm_client.py` |
 | Preview, queue or resume Last.fm and store scrobbles | `lastfm.py` |
 | Queue a Spotify upload, stream raw play batches or resolve catalog IDs | `spotify_source.py` |
 | Run, resume or repair a Spotify ZIP import | `spotify.py` |
@@ -61,7 +63,7 @@ aligned with the existing data model:
   uploads create an import session directly and process it in the background.
 - Deduplicate by user, source, album candidate, and listened timestamp.
 - Reuse existing albums when artist/album matches are clear.
-- Use MusicBrainz enrichment through `album_metadata_service.py`; do not add
+- Use MusicBrainz enrichment through `services/metadata/entrypoints.py`; do not add
   source-specific metadata lookups in routers or frontend code.
 - Store committed listens in `album_listens` and per-user membership/feedback
   in `user_albums`.

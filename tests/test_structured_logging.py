@@ -103,12 +103,12 @@ class StructuredLoggingTests(unittest.TestCase):
             from types import SimpleNamespace
             from unittest.mock import Mock, patch
             from backend.app.logging_config import configure_logging
-            from backend.app.services.import_service import run_import_session
+            from backend.app.services.imports.entrypoints import run_import_session
             configure_logging()
             item = SimpleNamespace(user_id=42, user=SimpleNamespace(slug='test'), source='lastfm', status='fetching_metadata')
             session = Mock(); session.get.return_value = item
             summary = SimpleNamespace(progress_label='fetch', progress_current=1, progress_total=2)
-            with patch('backend.app.services.import_service.AlbumLibrary'), patch('backend.app.services.import_service.run_lastfm_import_session', side_effect=ValueError('failed')), patch('backend.app.services.import_service.session_summary', return_value=summary), patch('backend.app.services.import_service.append_import_log'), patch('backend.app.services.import_service.set_import_progress'):
+            with patch('backend.app.services.imports.entrypoints.AlbumLibrary'), patch('backend.app.services.imports.entrypoints.run_lastfm_import_session', side_effect=ValueError('failed')), patch('backend.app.services.imports.entrypoints.session_summary', return_value=summary), patch('backend.app.services.imports.entrypoints.append_import_log'), patch('backend.app.services.imports.entrypoints.set_import_progress'):
                 try: run_import_session(session, 99)
                 except ValueError: pass
         """)

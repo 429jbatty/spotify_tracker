@@ -7,7 +7,7 @@ from typing import Iterable
 
 import ijson
 
-from backend.app.services.import_parsers import (
+from backend.app.services.imports.normalization import (
     NormalizedSpotifyStreamingEvent,
     normalize_spotify_streaming_event,
 )

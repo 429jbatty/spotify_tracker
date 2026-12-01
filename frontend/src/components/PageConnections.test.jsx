@@ -149,7 +149,12 @@ describe("PageConnections request lifecycle", () => {
     ));
     const result = await screen.findByRole("button", { name: /Ranked Contributor 29/ });
     fireEvent.mouseDown(result);
-    expect(screen.getByRole("button", { name: "Explore from here" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Explore from here" }));
+    await waitFor(() => expect(fetchConnectionGraph).toHaveBeenLastCalledWith(
+      "listener",
+      expect.objectContaining({ focusNodeId: "contributor:name:ranked-contributor-29" }),
+    ));
+    expect(fetchRecurringContributors).toHaveBeenCalledTimes(1);
   });
 
   it("clears a pending contributor search when the selected user changes", async () => {
@@ -166,9 +171,9 @@ describe("PageConnections request lifecycle", () => {
     rerender(<PageConnections albums={albums} onOpenAlbum={vi.fn()} selectedUser={{ slug: "friend" }} />);
 
     expect(signal.aborted).toBe(true);
-    expect(screen.getByRole("button", { name: "Explore from here" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Explore from here" })).not.toBeInTheDocument();
     await act(async () => pending.resolve({ results: [{ person_key: "name:stale" }] }));
-    expect(screen.getByRole("button", { name: "Explore from here" })).toBeDisabled();
+    expect(screen.queryByText("name:stale")).not.toBeInTheDocument();
   });
 
   it("shows an initial loading failure instead of rendering a graph", async () => {
@@ -193,6 +198,31 @@ describe("PageConnections request lifecycle", () => {
       expect.objectContaining({ albumAId: "1", albumBId: "2", signal: expect.any(AbortSignal) }),
     ));
     expect(await screen.findByTestId("connections-graph-mock")).toHaveTextContent("Album One");
+  });
+
+  it("shows pair results in a sparse profile and clears them when switching profiles", async () => {
+    fetchRecurringContributors.mockImplementation(async (slug) => ({
+      user_slug: slug,
+      results: [],
+      insufficient_data_reason: "low_credit_fact_coverage",
+    }));
+    fetchConnectionGraph.mockImplementation(async (slug) => ({ ...graph(slug), nodes: [] }));
+    fetchAlbumConnectionGraph.mockResolvedValue(connection("Listener Pair"));
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <PageConnections albums={albums} onOpenAlbum={vi.fn()} selectedUser={{ slug: "listener" }} />,
+    );
+    await user.click(screen.getByRole("button", { name: /Connect two albums/ }));
+    await chooseAlbum("First album", "Album One", "Album OneArtist A");
+    await chooseAlbum("Second album", "Album Two", "Album TwoArtist B");
+    await user.click(screen.getByRole("button", { name: "Show connection" }));
+
+    expect(await screen.findByTestId("connections-graph-mock")).toHaveTextContent("Listener Pair");
+
+    rerender(<PageConnections albums={albums} onOpenAlbum={vi.fn()} selectedUser={{ slug: "friend" }} />);
+    expect(screen.queryByText("Listener Pair")).not.toBeInTheDocument();
+    await screen.findByText(/Credit coverage is still too sparse/);
+    expect(screen.queryByTestId("connections-graph-mock")).not.toBeInTheDocument();
   });
 
   it("preserves the limited-result reason returned by the backend", async () => {

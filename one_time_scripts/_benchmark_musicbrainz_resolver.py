@@ -15,8 +15,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import album_metadata_service as metadata_service
-import musicbrainz_resolver as resolver
+from backend.app.clients import musicbrainz as mb
+from backend.app.services.metadata import lookup
+from backend.app.services.metadata.scoring import (
+    normalize,
+    release_date_sort_value,
+    release_relation_count,
+    release_track_count,
+)
 
 
 @dataclass
@@ -67,7 +73,7 @@ class FixtureMusicBrainz:
         self.counts["search_release_groups"] += 1
         return self.case.release_groups[:limit]
 
-    def search_release_groups_by_query(self, query, limit=25):
+    def search_release_groups_by_title(self, artist, album, limit=25):
         self.counts["search_release_groups_by_query"] += 1
         return self.case.fallback_release_groups[:limit]
 
@@ -231,6 +237,69 @@ def _legacy_choose_best_release_group(candidates, artist, album, threshold=75):
     return scored[0][1]
 
 
+def _choose_best_enriched_release(enriched_releases, album_title: str):
+    if not enriched_releases:
+        return None
+
+    track_counts = [
+        release_track_count(item["release"])
+        for item in enriched_releases
+        if release_track_count(item["release"]) > 0
+    ]
+    preferred_track_count = None
+    if track_counts:
+        counts = Counter(track_counts)
+        preferred_track_count = sorted(
+            counts.items(),
+            key=lambda item: (-item[1], item[0]),
+        )[0][0]
+
+    def score(item):
+        release = item["release"]
+        summary = item["summary"]
+        release_title = release.get("title") or summary.get("title", "")
+        media_formats = [
+            medium.get("format", "").lower()
+            for medium in release.get("medium-list", [])
+        ]
+        track_count = release_track_count(release)
+
+        value = 0
+        if normalize(release_title) == normalize(album_title):
+            value += 40
+        if release.get("status") == "Official" or summary.get("status") == "Official":
+            value += 20
+        if item.get("image_url"):
+            value += 30
+        if release.get("label-info-list"):
+            value += 10
+        if release.get("date"):
+            value += 8
+        if preferred_track_count and track_count == preferred_track_count:
+            value += 18
+        elif preferred_track_count and track_count > preferred_track_count:
+            value -= min(track_count - preferred_track_count, 10)
+        if any("digital" in media_format for media_format in media_formats):
+            value += 4
+        if any("cd" == media_format for media_format in media_formats):
+            value += 3
+        if release.get("country") in {"US", "GB", "XW"}:
+            value += 2
+
+        value += min(release_relation_count(release), 20)
+        return value
+
+    return sorted(
+        enriched_releases,
+        key=lambda item: (-score(item), release_date_sort_value(item["release"])),
+    )[0]
+
+
+# ---------------------------
+# Tracklist + Metadata
+# ---------------------------
+
+
 def _legacy_resolve(case: BenchmarkCase):
     fixture = FixtureMusicBrainz(case)
     start = time.perf_counter()
@@ -266,7 +335,7 @@ def _legacy_resolve(case: BenchmarkCase):
                     "image_url": image_url,
                 }
             )
-        chosen = metadata_service._choose_best_enriched_release(
+        chosen = _choose_best_enriched_release(
             enriched_releases,
             selected_group["title"],
         )
@@ -290,22 +359,21 @@ def _current_resolve(case: BenchmarkCase):
     start = time.perf_counter()
 
     with (
-        patch.object(resolver.mb, "search_release_groups", fixture.search_release_groups),
+        patch.object(mb, "search_release_groups", fixture.search_release_groups),
         patch.object(
-            resolver.mb,
-            "search_release_groups_by_query",
-            fixture.search_release_groups_by_query,
+            mb,
+            "search_release_groups_by_title",
+            fixture.search_release_groups_by_title,
         ),
-        patch.object(resolver.mb, "get_release_group_by_id", fixture.get_release_group_by_id),
-        patch.object(resolver.mb, "get_releases_for_group", fixture.get_releases_for_group),
-        patch.object(resolver.mb, "get_release_by_id", fixture.get_release_by_id),
-        patch.object(resolver.mb, "get_cover_art_url", fixture.get_cover_art_url),
+        patch.object(mb, "get_release_group_by_id", fixture.get_release_group_by_id),
+        patch.object(mb, "get_releases_for_group", fixture.get_releases_for_group),
+        patch.object(mb, "get_release_by_id", fixture.get_release_by_id),
+        patch.object(mb, "get_cover_art_url", fixture.get_cover_art_url),
     ):
-        candidate = resolver.resolve_musicbrainz_candidate(
+        candidate = lookup.resolve_musicbrainz_candidate(
             case.artist,
             case.album,
             lookup_intent="canonical",
-            include_cover_art=True,
         )
 
     elapsed_ms = (time.perf_counter() - start) * 1000
@@ -313,7 +381,7 @@ def _current_resolve(case: BenchmarkCase):
     selected_group_mbid = candidate.release_group["id"] if candidate else None
     auto_apply = (
         confidence is not None
-        and confidence >= resolver.CANONICAL_AUTO_APPLY_CONFIDENCE
+        and confidence >= lookup.CANONICAL_AUTO_APPLY_CONFIDENCE
     )
     return _build_run(
         case,
@@ -781,7 +849,7 @@ def print_report(rows):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Compare legacy MusicBrainz one-shot selection to the current bounded resolver."
+        description="Compare legacy MusicBrainz one-shot selection to the current bounded lookup."
     )
     parser.add_argument(
         "--json-output",

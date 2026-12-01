@@ -13,7 +13,7 @@ from backend.app.database.models import (
     SpotifyStreamingEvent,
 )
 from backend.app.database.repositories.album_library import AlbumLibrary
-from backend.app.services.spotify_catalog_service import SpotifyCatalogTrack
+from backend.app.clients.spotify_catalog import SpotifyCatalogTrack
 from one_time_scripts import remediate_spotify_non_album_imports as remediation
 
 

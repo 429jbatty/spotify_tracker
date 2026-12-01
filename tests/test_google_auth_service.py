@@ -1,17 +1,21 @@
 import unittest
-from datetime import datetime, timedelta, timezone
-from unittest.mock import Mock, patch
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 
 import httpx
-from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
+from backend.app.clients import google_auth
 from backend.app.config import Settings
 from tests.database_helpers import create_schema
 from tests.google_account_fixture import create_google_account
-from backend.app.database.models import Account, GoogleOAuthState, User
-from backend.app.services import auth_service
+from backend.app.database.models import Account, ProfileOwnershipAssignment, User
+from backend.app.services.auth import entrypoints as auth, profiles
 
 
 class GoogleAuthServiceTests(unittest.TestCase):
@@ -19,65 +23,13 @@ class GoogleAuthServiceTests(unittest.TestCase):
         self.session_factory = sessionmaker(bind=create_schema("sqlite:///:memory:"))
         self.settings = Settings(google_client_id="client-id", google_client_secret="secret", google_redirect_uri="http://localhost/api/auth/google/callback")
 
-    def test_google_callback_creates_account_and_consumes_state(self):
-        with self.session_factory() as session:
-            authorize_url = auth_service.begin_google_sign_in(session, settings=self.settings)
-            state = authorize_url.split("state=", 1)[1].split("&", 1)[0]
-            with patch("backend.app.services.auth_service.httpx.post", return_value=Mock(is_error=False, json=lambda: {"id_token": "token"})), patch("backend.app.services.auth_service.id_token.verify_oauth2_token", return_value={"sub": "google-subject", "email": "person@example.com", "email_verified": True}):
-                account, token = auth_service.complete_google_sign_in(session, code="code", state=state, settings=self.settings)
-            session.commit()
-            self.assertEqual(account.google_subject, "google-subject")
-            self.assertTrue(token)
-            self.assertIsNone(session.query(GoogleOAuthState).first())
-
-    def test_google_callback_rejects_an_expired_state(self):
-        with self.session_factory() as session:
-            authorize_url = auth_service.begin_google_sign_in(session, settings=self.settings)
-            state = authorize_url.split("state=", 1)[1].split("&", 1)[0]
-            oauth_state = session.query(GoogleOAuthState).one()
-            oauth_state.created_at = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
-            session.commit()
-
-            with self.assertRaises(HTTPException) as raised:
-                auth_service.complete_google_sign_in(
-                    session,
-                    code="code",
-                    state=state,
-                    settings=self.settings,
-                )
-
-        self.assertEqual(raised.exception.status_code, status.HTTP_401_UNAUTHORIZED)
-        with self.session_factory() as session:
-            self.assertIsNone(session.query(GoogleOAuthState).first())
-
-    def test_google_callback_turns_transport_failures_into_retryable_errors(self):
-        with self.session_factory() as session:
-            authorize_url = auth_service.begin_google_sign_in(session, settings=self.settings)
-            state = authorize_url.split("state=", 1)[1].split("&", 1)[0]
-            session.commit()
-
-            with patch(
-                "backend.app.services.auth_service.httpx.post",
-                side_effect=httpx.ConnectError("offline"),
-            ), self.assertRaises(HTTPException) as raised:
-                auth_service.complete_google_sign_in(
-                    session,
-                    code="code",
-                    state=state,
-                    settings=self.settings,
-                )
-
-        self.assertEqual(raised.exception.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
-        with self.session_factory() as session:
-            self.assertIsNotNone(session.query(GoogleOAuthState).first())
-
     def test_operator_can_bind_only_google_authenticated_account(self):
         with self.session_factory() as session:
             account = create_google_account(session, email="person@example.com", google_subject="google-subject", created_at="2026-01-01T00:00:00+00:00")
             user = User(slug="existing-listener", display_name="Existing Listener", is_active=True)
             session.add(user)
             session.commit()
-            bound = auth_service.bind_profile_owner(session, user_slug="existing-listener", account_email="person@example.com")
+            bound = auth.bind_profile_owner(session, user_slug="existing-listener", account_email="person@example.com")
             self.assertEqual(bound.owner_account_id, account.id)
 
     def test_operator_cannot_bind_an_account_without_google_identity(self):
@@ -85,7 +37,7 @@ class GoogleAuthServiceTests(unittest.TestCase):
             session.add_all((Account(email="person@example.com", created_at="2026-01-01T00:00:00+00:00"), User(slug="existing-listener", display_name="Existing Listener", is_active=True)))
             session.commit()
             with self.assertRaisesRegex(ValueError, "has not signed in with Google"):
-                auth_service.bind_profile_owner(session, user_slug="existing-listener", account_email="person@example.com")
+                auth.bind_profile_owner(session, user_slug="existing-listener", account_email="person@example.com")
 
     def test_operator_can_prebind_a_profile_before_first_google_sign_in(self):
         with self.session_factory() as session:
@@ -93,7 +45,7 @@ class GoogleAuthServiceTests(unittest.TestCase):
             session.add(user)
             session.commit()
 
-            prebound = auth_service.prebind_profile_owner(
+            prebound = auth.prebind_profile_owner(
                 session,
                 user_slug="existing-listener",
                 account_email="person@example.com",
@@ -103,26 +55,32 @@ class GoogleAuthServiceTests(unittest.TestCase):
             self.assertEqual(account.email, "person@example.com")
             self.assertIsNone(account.google_subject)
 
-    def test_google_callback_claims_prebound_profile(self):
+    def test_google_callback_claims_prebound_profile_by_normalized_email(self):
         with self.session_factory() as session:
-            user = User(slug="existing-listener", display_name="Existing Listener", is_active=True)
-            session.add(user)
+            session.add(User(slug="existing-listener", display_name="Existing Listener", is_active=True))
             session.commit()
-            prebound = auth_service.prebind_profile_owner(
-                session,
-                user_slug="existing-listener",
-                account_email="person@example.com",
+            owner_id = auth.prebind_profile_owner(
+                session, user_slug="existing-listener", account_email=" PERSON@example.com ",
+            ).owner_account_id
+        with self.session_factory() as session:
+            url = auth.begin_google_sign_in(session, settings=self.settings)
+        state = parse_qs(urlsplit(url).query)["state"][0]
+
+        claims = {"sub": "google-subject", "email": "Person@EXAMPLE.com", "email_verified": True}
+        with (
+            patch.object(google_auth.httpx, "post", return_value=httpx.Response(200, json={"id_token": "token"})),
+            patch.object(google_auth.id_token, "verify_oauth2_token", return_value=claims),
+        ):
+            account_id, token = auth.complete_google_sign_in(
+                self.session_factory, code="code", state=state, settings=self.settings,
             )
-            authorize_url = auth_service.begin_google_sign_in(session, settings=self.settings)
-            state = authorize_url.split("state=", 1)[1].split("&", 1)[0]
 
-            with patch("backend.app.services.auth_service.httpx.post", return_value=Mock(is_error=False, json=lambda: {"id_token": "token"})), patch("backend.app.services.auth_service.id_token.verify_oauth2_token", return_value={"sub": "google-subject", "email": "person@example.com", "email_verified": True}):
-                account, _ = auth_service.complete_google_sign_in(session, code="code", state=state, settings=self.settings)
-            session.commit()
-
-            self.assertEqual(account.id, prebound.owner_account_id)
-            self.assertEqual(account.google_subject, "google-subject")
-            self.assertEqual(auth_service.account_payload(session, account), {
+        self.assertEqual(account_id, owner_id)
+        with self.session_factory() as session:
+            self.assertEqual(session.get(Account, account_id).google_subject, "google-subject")
+            self.assertEqual(session.query(Account).count(), 1)
+            account = auth.require_account(session, authorization=f"Bearer {token}")
+            self.assertEqual(auth.account_payload(session, account), {
                 "email": "person@example.com",
                 "profiles": [{"slug": "existing-listener", "display_name": "Existing Listener"}],
             })
@@ -133,8 +91,8 @@ class GoogleAuthServiceTests(unittest.TestCase):
             session.add(user)
             session.commit()
 
-            auth_service.prebind_profile_owner(session, user_slug="existing-listener", account_email="person@example.com")
-            auth_service.prebind_profile_owner(session, user_slug="existing-listener", account_email="person@example.com")
+            auth.prebind_profile_owner(session, user_slug="existing-listener", account_email="person@example.com")
+            auth.prebind_profile_owner(session, user_slug="existing-listener", account_email="person@example.com")
 
             self.assertEqual(session.query(Account).count(), 1)
 
@@ -146,7 +104,7 @@ class GoogleAuthServiceTests(unittest.TestCase):
             session.commit()
 
             with self.assertRaisesRegex(ValueError, "already assigned"):
-                auth_service.prebind_profile_owner(
+                auth.prebind_profile_owner(
                     session,
                     user_slug="existing-listener",
                     account_email="other@example.com",
@@ -161,10 +119,10 @@ class GoogleAuthServiceTests(unittest.TestCase):
             second_user = User(slug="second-profile", display_name="Second", is_active=True)
             session.add_all((first_user, second_user))
             session.commit()
-            auth_service.bind_profile_owner(session, user_slug="first-profile", account_email="person@example.com")
+            auth.bind_profile_owner(session, user_slug="first-profile", account_email="person@example.com")
 
             with self.assertRaisesRegex(ValueError, "already owns profile first-profile"):
-                auth_service.bind_profile_owner(session, user_slug="second-profile", account_email="person@example.com")
+                auth.bind_profile_owner(session, user_slug="second-profile", account_email="person@example.com")
 
     def test_database_rejects_second_profile_for_the_same_account(self):
         with self.session_factory() as session:
@@ -182,10 +140,45 @@ class GoogleAuthServiceTests(unittest.TestCase):
             user = User(slug="existing-listener", display_name="Existing Listener", is_active=True)
             session.add(user)
             session.commit()
-            auth_service.bind_profile_owner(session, user_slug="existing-listener", account_email="person@example.com")
-            auth_service.bind_profile_owner(session, user_slug="existing-listener", account_email="person@example.com")
-            from backend.app.database.models import ProfileOwnershipAssignment
+            auth.bind_profile_owner(session, user_slug="existing-listener", account_email="person@example.com")
+            auth.bind_profile_owner(session, user_slug="existing-listener", account_email="person@example.com")
             self.assertEqual(session.query(ProfileOwnershipAssignment).count(), 1)
+
+    def test_competing_bindings_preserve_the_first_owner_and_one_audit_record(self):
+        with TemporaryDirectory() as directory:
+            engine = create_schema(f"sqlite:///{Path(directory) / 'owners.sqlite'}")
+            self.addCleanup(engine.dispose)
+            sessions = sessionmaker(bind=engine)
+            emails = ("first@example.com", "second@example.com")
+            with sessions.begin() as session:
+                for email in emails:
+                    create_google_account(session, email=email)
+                session.add(User(slug="listener", display_name="Listener"))
+
+            ready = Barrier(2, timeout=5)
+            begin_write = profiles.begin_write
+
+            def start_write(session):
+                ready.wait()
+                begin_write(session)
+
+            def bind(email):
+                with sessions() as session:
+                    try:
+                        auth.bind_profile_owner(session, user_slug="listener", account_email=email)
+                    except ValueError as exc:
+                        return str(exc)
+                    return email
+
+            with patch.object(profiles, "begin_write", side_effect=start_write), ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(bind, emails))
+
+            self.assertIn("Profile listener is already assigned to another account.", results)
+            with sessions() as session:
+                owner = session.query(User).one().owner_account
+                audit = session.query(ProfileOwnershipAssignment).one()
+                self.assertIn(owner.email, results)
+                self.assertEqual(audit.account_id, owner.id)
 
     def test_operator_can_unbind_a_profile_without_deleting_its_account(self):
         with self.session_factory() as session:
@@ -194,7 +187,7 @@ class GoogleAuthServiceTests(unittest.TestCase):
             session.add(user)
             session.commit()
 
-            unbound = auth_service.unbind_profile_owner(session, user_slug="existing-listener")
+            unbound = auth.unbind_profile_owner(session, user_slug="existing-listener")
 
             self.assertIsNone(unbound.owner_account_id)
             self.assertEqual(session.get(Account, account.id).email, "person@example.com")
@@ -205,6 +198,6 @@ class GoogleAuthServiceTests(unittest.TestCase):
             session.add(user)
             session.commit()
 
-            unbound = auth_service.unbind_profile_owner(session, user_slug="existing-listener")
+            unbound = auth.unbind_profile_owner(session, user_slug="existing-listener")
 
             self.assertIsNone(unbound.owner_account_id)

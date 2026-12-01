@@ -2,24 +2,13 @@ import argparse
 
 import structlog
 
-from backend.app.database.repositories.album_catalog import AlbumCatalog
 from backend.app.job_database import job_session
 from backend.app.config import get_settings
 from backend.app.logging_config import configure_logging
-from backend.app.services.artwork_cache_service import ArtworkCacheService
+from backend.app.persistence_logging import database_error_fields
+from backend.app.services.artwork.entrypoints import cache_catalog_artwork
 
 logger = structlog.get_logger(__name__)
-
-
-def cache_artwork(*, existing_only: bool = False) -> list:
-    settings = get_settings()
-    service = ArtworkCacheService(settings.media_dir)
-
-    with job_session() as session:
-        catalog = AlbumCatalog(session)
-        if existing_only:
-            return service.optimize_existing_artwork(catalog)
-        return service.cache_missing_artwork(catalog)
 
 
 def main() -> None:
@@ -33,9 +22,13 @@ def main() -> None:
 
     configure_logging()
     try:
-        results = cache_artwork(existing_only=args.existing_only)
+        settings = get_settings()
+        with job_session() as session:
+            results = cache_catalog_artwork(
+                session, media_dir=settings.media_dir, existing_only=args.existing_only,
+            )
     except Exception as exc:
-        logger.error("artwork_cache_batch_failed", mode="optimize" if args.existing_only else "cache", error_type=type(exc).__name__, partial_commits_possible=True)
+        logger.error("artwork_cache_batch_failed", mode="optimize" if args.existing_only else "cache", error_type=type(exc).__name__, partial_commits_possible=True, **database_error_fields(exc))
         raise
     cached = [result for result in results if result.cached]
     optimized = [result for result in results if result.optimized]

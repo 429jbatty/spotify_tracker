@@ -4,11 +4,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Iterable
 
-from sqlalchemy import LargeBinary, cast, delete, func, select
+from sqlalchemy import LargeBinary, cast, delete, select
 from sqlalchemy.orm import Session
 
 from backend.app.credit_projection import AlbumCreditSource, ProjectedCreditFact, project_credit_facts
-from backend.app.database.models import Album, AlbumCreditFact, UserAlbum
+from backend.app.database.models import Album, AlbumCreditFact
 
 
 @dataclass(frozen=True)
@@ -69,64 +69,6 @@ class CreditRepository:
     def stage_facts(self, facts: list[ProjectedCreditFact]) -> None:
         """Add calculated facts for the caller to flush or commit."""
         self.session.add_all(AlbumCreditFact(**vars(fact)) for fact in facts)
-
-    def library_album_ids(self, user_id: int, album_ids: set[int]):
-        return set(
-            self.session.scalars(
-                select(UserAlbum.album_id)
-                .where(UserAlbum.user_id == user_id)
-                .where(UserAlbum.album_id.in_(album_ids))
-            ).all()
-        )
-
-    def library_album_details(self, user_id: int, album_ids: set[int]):
-        return self.session.execute(
-            select(
-                Album.id,
-                Album.album_key,
-                Album.artist,
-                Album.name,
-                Album.artist_mbid,
-                Album.image_url,
-                Album.local_image_path,
-            )
-            .join(UserAlbum, UserAlbum.album_id == Album.id)
-            .where(UserAlbum.user_id == user_id)
-            .where(Album.id.in_(album_ids))
-        ).all()
-
-    def library_coverage_counts(self, user_id: int):
-        library_album_count = self.session.scalar(
-            select(func.count(UserAlbum.id)).where(UserAlbum.user_id == user_id)
-        ) or 0
-        albums_with_facts = self.session.scalar(
-            select(func.count(func.distinct(AlbumCreditFact.album_id)))
-            .join(UserAlbum, UserAlbum.album_id == AlbumCreditFact.album_id)
-            .where(UserAlbum.user_id == user_id)
-        ) or 0
-        fact_count = self.session.scalar(
-            select(func.count(AlbumCreditFact.id))
-            .join(UserAlbum, UserAlbum.album_id == AlbumCreditFact.album_id)
-            .where(UserAlbum.user_id == user_id)
-        ) or 0
-        return library_album_count, albums_with_facts, fact_count
-
-    def library_credit_facts(self, user_id: int):
-        return self.session.execute(
-            select(
-                AlbumCreditFact,
-                Album.album_key,
-                Album.artist,
-                Album.name,
-                Album.artist_mbid,
-                Album.image_url,
-                Album.local_image_path,
-            )
-            .join(Album, Album.id == AlbumCreditFact.album_id)
-            .join(UserAlbum, UserAlbum.album_id == Album.id)
-            .where(UserAlbum.user_id == user_id)
-            .order_by(AlbumCreditFact.person_name, Album.artist, Album.name)
-        ).all()
 
     def album_credit_sources(self, *, album_ids: Iterable[int] | None = None) -> list[AlbumCreditSource]:
         stmt = select(

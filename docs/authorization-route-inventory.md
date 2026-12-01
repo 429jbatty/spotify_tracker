@@ -23,7 +23,6 @@ with the registered method/path pairs, including the Connections path converter.
 | `GET /users/{user_slug}/connections/recurring` | Public | Public read through the existing route and data scope. | Verified |
 | `GET /users/{user_slug}/connections/contributors` | Public | Public read through the existing route and data scope. | Verified |
 | `GET /users/{user_slug}/connections/graph` | Public | Public read through the existing route and data scope. | Verified |
-| `GET /users/{user_slug}/connections/album-pairs` | Public | Public read through the existing route and data scope. | Verified |
 | `GET /users/{user_slug}/connections/album-connection` | Public | Public read through the existing route and data scope. | Verified |
 | `GET /users/{user_slug}/connections/people/{person_key:path}` | Public | Public read through the existing route and data scope. | Verified |
 

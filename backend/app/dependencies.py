@@ -6,10 +6,9 @@ from sqlalchemy.orm import Session
 
 from backend.app.authorization import AuthorizedProfile
 from backend.app.database.engine import SessionFactory
-from backend.app.database.models import Account
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.transactions import begin_read
-from backend.app.services import auth_service
+from backend.app.services.auth import entrypoints as auth
 
 
 def get_session_factory(request: Request) -> SessionFactory:
@@ -31,17 +30,18 @@ AppSession = Annotated[Session, Depends(get_session)]
 BearerAuthorization = Annotated[str | None, Header()]
 
 
-def authenticated_account(session: AppSession, authorization: BearerAuthorization = None) -> Account:
-    return auth_service.require_account(session, authorization=authorization)
+def authenticated_account(session: AppSession, authorization: BearerAuthorization = None) -> auth.AccountIdentity:
+    begin_read(session)
+    return auth.require_account(session, authorization=authorization)
 
 
-AuthenticatedAccount = Annotated[Account, Depends(authenticated_account)]
+AuthenticatedAccount = Annotated[auth.AccountIdentity, Depends(authenticated_account)]
 
 
 def _authorized_profile(session: Session, user_slug: str, authorization: str | None) -> AuthorizedProfile:
     # A bound reader shares the authorization snapshot with its resource query.
     begin_read(session)
-    return auth_service.require_profile_owner(
+    return auth.require_profile_owner(
         session, user_slug=user_slug, authorization=authorization,
     )
 
@@ -64,7 +64,7 @@ DetachedOwnedProfile = Annotated[AuthorizedProfile, Depends(detached_owned_profi
 
 
 def owned_album_library(session: AppSession, profile: OwnedProfile) -> AlbumLibrary:
-    return AlbumLibrary(session, auth_service.begin_profile_write(session, profile))
+    return AlbumLibrary(session, auth.begin_profile_write(session, profile))
 
 
 OwnedAlbumLibrary = Annotated[AlbumLibrary, Depends(owned_album_library)]

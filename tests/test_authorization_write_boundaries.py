@@ -9,22 +9,23 @@ from uuid import UUID
 import httpx
 from sqlalchemy import func, select
 
-from backend.app.database.models import Account, Album, ImportedListeningEvent, ImportSession, User, UserAlbum
+from backend.app.database.models import Account, Album, AlbumListen, ImportedListeningEvent, ImportSession, User, UserAlbum
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.routers import imports
-from backend.app.services import auth_service, metadata_refresh_logging
+from backend.app.services.auth import entrypoints as auth
 from backend.app.services.imports import lastfm, review, spotify_source
-from backend.app.services.lastfm_import_client import LastfmFetchResult
-from backend.app.services.manual_album_service import album_metadata_service
+from backend.app.services.imports.lastfm_client import LastfmFetchResult
+from backend.app.services.metadata import entrypoints as metadata_entrypoints
+from backend.app.services.metadata import lookup as metadata_lookup
 from tests.database_helpers import connect_spotify_fixture
 from tests.authorization_fixture import AuthorizationFixture
 
 
 class AuthorizationWriteBoundaryTests(AuthorizationFixture):
     def _create_album(self, name="Record"):
-        with patch.object(album_metadata_service, "get_album_metadata", return_value={}):
+        with patch.object(metadata_entrypoints, "get_album_metadata", return_value={}):
             response = self.client.post(
                 "/api/users/listener/albums", headers=self.listener_headers,
                 json={"artist": "Artist", "name": name},
@@ -49,8 +50,8 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
             session.commit()
             connect_spotify_fixture(session, user_id=self.listener_id, refresh_token="fixture-1")
             connect_spotify_fixture(session, user_id=self.listener_id, refresh_token="fixture-2")
-            auth_service.unbind_profile_owner(session, user_slug="renamed-listener")
-            auth_service.bind_profile_owner(session, user_slug="renamed-listener", account_email="listener@fixture.test")
+            auth.unbind_profile_owner(session, user_slug="renamed-listener")
+            auth.bind_profile_owner(session, user_slug="renamed-listener", account_email="listener@fixture.test")
             self.assertEqual(users.require_user_by_slug("renamed-listener").profile_uuid, original["listener"])
 
     def test_manual_create_refuses_replacement_with_the_same_id_slug_and_owner(self):
@@ -59,7 +60,7 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
             self.replace_listener()
             return {}
 
-        with patch.object(album_metadata_service, "get_album_metadata", side_effect=lookup):
+        with patch.object(metadata_entrypoints, "get_album_metadata", side_effect=lookup):
             response = self.client.post(
                 "/api/users/listener/albums", headers=self.listener_headers,
                 json={"artist": "Artist", "name": "Record"},
@@ -77,7 +78,7 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
                 AlbumLibrary(session, session.get(User, self.listener_id)).remove_album(album_id)
             return {}
 
-        with patch.object(album_metadata_service, "get_album_metadata", side_effect=lookup):
+        with patch.object(metadata_entrypoints, "get_album_metadata", side_effect=lookup):
             response = self.client.post(
                 "/api/users/listener/albums", headers=self.listener_headers,
                 json={"artist": "Artist", "name": "Record", "listen_date": "2026-01-02"},
@@ -86,6 +87,42 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
         with self.sessions() as session:
             memberships = session.scalars(select(UserAlbum.user_id).where(UserAlbum.album_id == album_id)).all()
             self.assertEqual(memberships, [self.outside_id])
+
+    def test_manual_create_cannot_restore_a_membership_identified_only_by_enrichment(self):
+        album_id = self._create_album(name="Canonical Record")
+        entered = {"artist": "Alias Artist", "name": "Entered Title", "listen_date": "2026-01-02"}
+        prepared = {
+            "artist": "Artist", "name": "Canonical Record", "source": "musicbrainz",
+            "_musicbrainz_match": {"confidence": 100},
+        }
+        with self.sessions() as session:
+            AlbumLibrary(session, session.get(User, self.outside_id)).add_listen(album_id, "2026-01-01")
+            library = AlbumLibrary(session, session.get(User, self.listener_id))
+            self.assertIsNone(library.find_album_to_add(entered))
+            self.assertEqual(library.find_album_to_add(prepared).id, album_id)
+
+        def lookup(artist, title, **kwargs):
+            self.assertEqual((artist, title), (entered["artist"], entered["name"]))
+            self.assertEqual(self.open_request_sessions, 0)
+            with self.sessions() as session:
+                AlbumLibrary(session, session.get(User, self.listener_id)).remove_album(album_id)
+            return prepared
+
+        with patch.object(metadata_entrypoints, "get_album_metadata", side_effect=lookup):
+            response = self.client.post("/api/users/listener/albums", headers=self.listener_headers, json=entered)
+
+        self.assertEqual(response.status_code, 409, response.text)
+        with self.sessions() as session:
+            self.assertEqual(session.scalars(select(UserAlbum.user_id).where(UserAlbum.album_id == album_id)).all(), [
+                self.outside_id,
+            ])
+            self.assertEqual(
+                session.execute(select(AlbumListen.user_id, AlbumListen.listened_at).where(
+                    AlbumListen.album_id == album_id,
+                )).all(),
+                [(self.outside_id, "2026-01-01")],
+            )
+            self.assertIsNone(AlbumLibrary(session, session.get(User, self.listener_id)).find_album_to_add(entered))
 
     def test_refresh_discards_old_result_if_owner_or_album_identity_changes(self):
         for operation in ("rename", "remove membership", "change owner"):
@@ -107,7 +144,7 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
                             self.unbind_listener()
                     return {"artist": artist, "name": title, "label": "Old metadata result"}
 
-                with patch.object(metadata_refresh_logging.metadata_refresh_service.metadata_service, "get_album_metadata", side_effect=refresh):
+                with patch.object(metadata_lookup, "get_album_metadata", side_effect=refresh):
                     response = self.client.post(
                         f"/api/users/listener/albums/{album_id}/refresh-metadata", headers=self.listener_headers,
                     )
@@ -123,13 +160,13 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
 
     def test_database_only_album_write_rechecks_authority_under_lock(self):
         album_id = self._create_album()
-        begin_write = auth_service.begin_profile_write
+        begin_write = auth.begin_profile_write
 
         def revoke_before_write(session, profile):
             self.unbind_listener()
             return begin_write(session, profile)
 
-        with patch.object(auth_service, "begin_profile_write", side_effect=revoke_before_write):
+        with patch.object(auth, "begin_profile_write", side_effect=revoke_before_write):
             response = self.client.put(
                 f"/api/users/listener/albums/{album_id}/your-feedback", headers=self.listener_headers,
                 json={"rating": 8},
@@ -139,7 +176,7 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
             self.assertIsNone(session.scalar(select(UserAlbum.rating).where(UserAlbum.album_id == album_id)))
 
     def test_spotify_disconnect_refuses_replacement_with_the_same_id_slug_and_owner(self):
-        begin_profile_write = auth_service.begin_profile_write
+        begin_profile_write = auth.begin_profile_write
 
         def replace_before_write(session, profile):
             self.replace_listener()
@@ -147,7 +184,7 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
                 connect_spotify_fixture(replacement_session, user_id=self.listener_id, refresh_token="replacement")
             return begin_profile_write(session, profile)
 
-        with patch.object(auth_service, "begin_profile_write", side_effect=replace_before_write):
+        with patch.object(auth, "begin_profile_write", side_effect=replace_before_write):
             response = self.client.delete("/api/users/listener/spotify", headers=self.listener_headers)
         self.assertEqual(response.status_code, 409, response.text)
         with self.sessions() as session:

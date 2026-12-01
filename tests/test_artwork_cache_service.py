@@ -8,11 +8,12 @@ from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
+from backend.app.services.artwork.maintenance import cache_catalog_artwork
 from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
 from backend.app.database.models import Album
 from backend.app.database.repositories.album_catalog import AlbumCatalog
 from backend.app.database.repositories.album_state import AlbumStateRepository
-from backend.app.services.artwork_cache_service import (
+from backend.app.services.artwork.cache import (
     MAX_ARTWORK_BYTES,
     ArtworkCacheService,
     download_url,
@@ -62,7 +63,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
             )
 
             try:
-                results = service.cache_missing_artwork(repository)
+                results = cache_catalog_artwork(repository, service)
                 loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
                 album = loaded["completed_albums"]["Artist - Album"]
                 output_path = Path(temp_dir) / album["local_image_path"]
@@ -102,7 +103,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
             )
 
             try:
-                results = service.cache_missing_artwork(repository)
+                results = cache_catalog_artwork(repository, service)
                 loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
                 album = loaded["completed_albums"]["Artist - Album"]
 
@@ -130,11 +131,8 @@ class ArtworkCacheServiceTests(unittest.TestCase):
             album = session.scalars(select(Album)).one()
             album.image_url = None
             album.remote_image_url = None
+            album.local_image_path = "artwork/release-group-mbid.jpg"
             session.commit()
-            repository.set_local_artwork(
-                album.id,
-                "artwork/release-group-mbid.jpg",
-            )
 
             service = ArtworkCacheService(
                 media_dir=temp_dir,
@@ -144,14 +142,14 @@ class ArtworkCacheServiceTests(unittest.TestCase):
             )
 
             try:
-                results = service.optimize_existing_artwork(repository)
+                results = cache_catalog_artwork(repository, service, existing_only=True)
                 optimized_path = media_dir / results[0].local_image_path
                 variant_path = optimized_path.with_name(
                     f"{optimized_path.stem}-240.webp"
                 )
                 initial_mtime = variant_path.stat().st_mtime_ns
 
-                repeated_results = service.optimize_existing_artwork(repository)
+                repeated_results = cache_catalog_artwork(repository, service, existing_only=True)
                 repeated_mtime = variant_path.stat().st_mtime_ns
             finally:
                 session.close()
@@ -173,7 +171,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
             )
 
             try:
-                results = service.optimize_existing_artwork(repository)
+                results = cache_catalog_artwork(repository, service, existing_only=True)
             finally:
                 session.close()
 
@@ -188,7 +186,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
             )
 
             try:
-                results = service.cache_missing_artwork(repository)
+                results = cache_catalog_artwork(repository, service)
                 loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
             finally:
                 session.close()
@@ -215,7 +213,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
                     media_dir=temp_dir,
                     downloader=lambda url: (image_bytes(format="PNG"), "image/png"),
                 )
-                results = service.cache_missing_artwork(repository)
+                results = cache_catalog_artwork(repository, service)
                 loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
             finally:
                 session.close()
@@ -225,7 +223,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
         self.assertTrue(results[0].cached)
         self.assertRegex(
             album["local_image_path"],
-            r"^artwork/album-\d+-sha256-[0-9a-f]{12}\.jpg$",
+            r"^artwork/album-\d+-sha256-[0-9a-f]{12}\.png$",
         )
 
     def test_invalid_download_is_not_cached(self):
@@ -237,7 +235,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
             )
 
             try:
-                results = service.cache_missing_artwork(repository)
+                results = cache_catalog_artwork(repository, service)
                 loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
             finally:
                 session.close()
@@ -261,10 +259,10 @@ class ArtworkCacheServiceTests(unittest.TestCase):
 
             try:
                 with patch(
-                    "backend.app.services.artwork_cache_service.MAX_ARTWORK_PIXELS",
+                    "backend.app.services.artwork.cache.MAX_ARTWORK_PIXELS",
                     100,
                 ):
-                    results = service.cache_missing_artwork(repository)
+                    results = cache_catalog_artwork(repository, service)
             finally:
                 session.close()
 
@@ -288,7 +286,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
                 return False
 
         with patch(
-            "backend.app.services.artwork_cache_service.urlopen",
+            "backend.app.services.artwork.cache.urlopen",
             return_value=OversizedResponse(),
         ):
             with self.assertRaisesRegex(ValueError, "size limit"):

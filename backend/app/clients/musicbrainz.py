@@ -1,15 +1,11 @@
-# musicbrainz_client.py
+"""MusicBrainz and Cover Art Archive requests, pacing, and retries."""
 
 import socket
-import time
-import musicbrainzngs
 import threading
+import time
+
+import musicbrainzngs
 import structlog
-
-# ---------------------------
-# Config
-# ---------------------------
-
 
 musicbrainzngs.set_useragent(
     "AlbumTracker",
@@ -18,49 +14,52 @@ musicbrainzngs.set_useragent(
 )
 
 
-# Rate limiting help
 RATE_LIMIT = 1.1
 MAX_RETRIES = 5
-REQUEST_DELAY = 1.1
+RETRY_DELAY = 3
 REQUEST_TIMEOUT_SECONDS = 20
 
+# This SDK uses the default socket timeout and can retry inside one wrapper attempt.
 socket.setdefaulttimeout(REQUEST_TIMEOUT_SECONDS)
+NetworkError = musicbrainzngs.NetworkError
 
 logger = structlog.get_logger(__name__)
 
 _rate_lock = threading.Lock()
-_last_request_time = 0
+_last_request_time: float | None = None
 
 
 def _rate_limited_request():
     global _last_request_time
 
     with _rate_lock:
-        now = time.time()
-        elapsed = now - _last_request_time
-
-        if elapsed < RATE_LIMIT:
-            time.sleep(RATE_LIMIT - elapsed)
-
-        _last_request_time = time.time()
+        if _last_request_time is not None:
+            remaining = RATE_LIMIT - (time.monotonic() - _last_request_time)
+            if remaining > 0:
+                time.sleep(remaining)
+        _last_request_time = time.monotonic()
 
 
-def _with_retries(func, *args, **kwargs):
+def _with_retries(func, *args, spotify_url_lookup: bool = False, **kwargs):
     for attempt in range(MAX_RETRIES):
         try:
             _rate_limited_request()
             return func(*args, **kwargs)
-
-        except musicbrainzngs.NetworkError:
-            if attempt == MAX_RETRIES - 1:
-                logger.warning("musicbrainz_request_failed", reason="network_error", attempts=MAX_RETRIES, operation=getattr(func, "__name__", "unknown"))
-                raise
-            time.sleep(3)
-
-
-# ---------------------------
-# Release Group Search
-# ---------------------------
+        except NetworkError:
+            if attempt < MAX_RETRIES - 1:
+                time.sleep(RETRY_DELAY)
+                continue
+            if spotify_url_lookup:
+                logger.warning(
+                    "musicbrainz_lookup_fallback", reason="network_error",
+                    attempts=MAX_RETRIES, operation="spotify_url_search",
+                )
+                return {}
+            logger.warning(
+                "musicbrainz_request_failed", reason="network_error", attempts=MAX_RETRIES,
+                operation=getattr(func, "__name__", "unknown"),
+            )
+            raise
 
 
 def search_release_groups(artist: str, album: str, limit: int = 25):
@@ -73,12 +72,13 @@ def search_release_groups(artist: str, album: str, limit: int = 25):
     return result.get("release-group-list", [])
 
 
-def search_release_groups_by_query(query: str, limit: int = 25):
-    result = _with_retries(
-        musicbrainzngs.search_release_groups,
-        query=query,
-        limit=limit,
-    )
+def _escape_lucene_phrase(value: str) -> str:
+    return str(value or "").replace("\\", "\\\\").replace('"', '\\"')
+
+
+def search_release_groups_by_title(artist: str, album: str, limit: int = 25):
+    query = f'artist:"{_escape_lucene_phrase(artist)}" AND {_escape_lucene_phrase(album)}'
+    result = _with_retries(musicbrainzngs.search_release_groups, query=query, limit=limit)
     return result.get("release-group-list", [])
 
 
@@ -89,25 +89,6 @@ def get_release_group_by_id(release_group_mbid: str):
         includes=["artist-credits", "aliases", "tags", "url-rels"],
     )
     return result.get("release-group")
-
-
-# ---------------------------
-# Artist Search
-# ---------------------------
-
-
-def search_artists(name: str):
-    result = _with_retries(
-        musicbrainzngs.search_artists,
-        artist=name,
-        limit=10,
-    )
-    return result.get("artist-list", [])
-
-
-# ---------------------------
-# Releases
-# ---------------------------
 
 
 def get_releases_for_group(release_group_mbid: str):
@@ -142,21 +123,6 @@ def get_release_by_id(release_id: str):
     return result.get("release")
 
 
-# ---------------------------
-# Work
-# ---------------------------
-
-
-def get_work_by_id(work_id: str):
-    result = _with_retries(musicbrainzngs.get_work_by_id, work_id)
-    return result.get("work")
-
-
-# ---------------------------
-# Cover Art
-# ---------------------------
-
-
 def _https_url(url: str | None):
     if not url:
         return None
@@ -182,59 +148,28 @@ def _front_cover_url_from_images(cover_art: dict):
     )
 
 
-def get_release_cover_art_url(release_mbid: str):
+def _cover_art_url(fetch_images, mbid: str):
     try:
-        cover_art = _with_retries(musicbrainzngs.get_image_list, release_mbid)
+        cover_art = _with_retries(fetch_images, mbid)
     except musicbrainzngs.ResponseError:
         return None
-
     return _front_cover_url_from_images(cover_art)
 
 
-def get_release_group_cover_art_url(release_group_mbid: str):
-    try:
-        cover_art = _with_retries(
-            musicbrainzngs.get_release_group_image_list, release_group_mbid
-        )
-    except musicbrainzngs.ResponseError:
-        return None
-
-    return _front_cover_url_from_images(cover_art)
-
-
-def get_cover_art_url(release_mbid: str, release_group_mbid: str | None = None):
-    release_image = get_release_cover_art_url(release_mbid)
-    if release_image:
-        return release_image
-
+def get_cover_art_url(release_mbid: str | None, release_group_mbid: str | None = None):
+    if release_mbid:
+        release_image = _cover_art_url(musicbrainzngs.get_image_list, release_mbid)
+        if release_image:
+            return release_image
     if release_group_mbid:
-        return get_release_group_cover_art_url(release_group_mbid)
-
+        return _cover_art_url(musicbrainzngs.get_release_group_image_list, release_group_mbid)
     return None
-
-
-# musicbrain_client.py
 
 
 def search_release_by_spotify_url(spotify_url: str):
-    """
-    Find a MusicBrainz release by Spotify URL.
-
-    Returns the release dict if found, else None.
-    """
-    for attempt in range(MAX_RETRIES):
-        try:
-            time.sleep(REQUEST_DELAY)
-            # MusicBrainz can search for URLs using 'url:"<full_url>"'
-            result = musicbrainzngs.search_releases(
-                query=f'url:"{spotify_url}"', limit=1
-            )
-            release_list = result.get("release-list", [])
-            if release_list:
-                return release_list[0]
-            return None
-        except musicbrainzngs.NetworkError:
-            if attempt < MAX_RETRIES - 1:
-                time.sleep(3)
-    logger.warning("musicbrainz_lookup_fallback", reason="network_error", attempts=MAX_RETRIES, operation="spotify_url_search")
-    return None
+    """Find a release by Spotify URL. A failed search falls back to title lookup."""
+    result = _with_retries(
+        musicbrainzngs.search_releases, query=f'url:"{spotify_url}"', limit=1, spotify_url_lookup=True,
+    )
+    releases = result.get("release-list", [])
+    return releases[0] if releases else None

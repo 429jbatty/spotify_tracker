@@ -1,5 +1,8 @@
+import json
 import tempfile
 import unittest
+from contextlib import contextmanager
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -7,9 +10,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 from tests.database_helpers import create_schema
-from backend.app.database.models import Album, AlbumListen, User, UserAlbum
-from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.job_database import job_session_factory
+from backend.app.database.models import Album, AlbumListen, User, UserAlbum
 from one_time_scripts import _credit_refresh_experiment as experiment
 
 
@@ -205,48 +208,82 @@ class CreditRefreshExperimentScriptTests(unittest.TestCase):
             with session_factory() as session:
                 ids = self._seed_fixture(session)
 
-            with session_factory() as session:
-                candidate = next(
-                    candidate
-                    for candidate in experiment.select_refresh_candidates(
-                        session,
-                        "listener",
-                        limit=4,
-                    )
-                    if candidate.album_id == ids["covered"]
-                )
-                repository = AlbumLibrary(session, UserRepository(session).require_user_by_slug("listener"))
-                refreshed = {
-                    "artist": "Artist",
-                    "name": "Covered",
-                    "tracklist": [
-                        {
-                            "title": "Track",
-                            "credits": [
-                                {
-                                    "name": "Producer One",
-                                    "role": "producer",
-                                    "artist_mbid": "artist-1",
-                                    "source_scope": "recording",
-                                    "attributes": [],
-                                    "ingestion_version": "musicbrainz_credit_v2",
-                                }
-                            ],
-                        }
-                    ],
-                    "source": "musicbrainz",
-                }
+            refreshed = {
+                "artist": "Artist",
+                "name": "Covered",
+                "tracklist": [
+                    {
+                        "title": "Track",
+                        "credits": [
+                            {
+                                "name": "Producer One",
+                                "role": "producer",
+                                "artist_mbid": "artist-1",
+                                "source_scope": "recording",
+                                "attributes": [],
+                                "ingestion_version": "musicbrainz_credit_v2",
+                            }
+                        ],
+                    }
+                ],
+                "source": "musicbrainz",
+            }
 
-                with patch(
-                    "one_time_scripts._credit_refresh_experiment.metadata_refresh_service.refresh_album_record",
-                    return_value=refreshed,
-                ):
-                    results = experiment.apply_refresh_experiment(repository, [candidate])
+            with (
+                patch("backend.app.services.metadata.lookup.get_album_metadata", return_value=refreshed),
+                patch("sys.argv", [
+                    "credit_refresh_experiment", "--user-slug", "listener", "--apply", "--json",
+                    "--album-id", str(ids["covered"]), "--database-url", str(session_factory.kw["bind"].url),
+                ]),
+                patch("sys.stdout", new_callable=StringIO) as stdout,
+            ):
+                self.assertEqual(experiment.main(), 0)
+            result, = json.loads(stdout.getvalue())
 
-        self.assertEqual(results[0].status, "refreshed")
-        self.assertEqual(results[0].before.legacy_credit_count, 1)
-        self.assertEqual(results[0].after.structured_credit_count, 1)
-        self.assertEqual(results[0].after.mbid_credit_count, 1)
+        self.assertEqual(result["status"], "refreshed")
+        self.assertEqual(result["before"]["legacy_credit_count"], 1)
+        self.assertEqual(result["after"]["structured_credit_count"], 1)
+        self.assertEqual(result["after"]["mbid_credit_count"], 1)
+
+
+    def test_apply_refuses_profile_replaced_after_candidate_selection(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            sessions = self._session_factory(temp_dir)
+            with sessions() as session:
+                ids = self._seed_fixture(session)
+                listener_id = UserRepository(session).require_user_by_slug("listener").id
+                other = User(slug="other", display_name="Other", is_active=True)
+                session.add(other)
+                session.flush()
+                session.add(UserAlbum(user_id=other.id, album_id=ids["covered"]))
+                session.commit()
+
+            @contextmanager
+            def replace_before_apply(database_url):
+                with sessions() as session:
+                    UserRepository(session).delete_profile("listener")
+                    session.add(User(id=listener_id, slug="listener", display_name="Replacement", is_active=True))
+                    session.flush()
+                    session.add(UserAlbum(user_id=listener_id, album_id=ids["covered"]))
+                    session.commit()
+                with job_session_factory(database_url) as writer_sessions:
+                    yield writer_sessions
+
+            with (
+                patch.object(experiment, "job_session_factory", replace_before_apply),
+                patch("backend.app.services.metadata.lookup.get_album_metadata") as remote,
+                patch("sys.argv", [
+                    "credit_refresh_experiment", "--user-slug", "listener", "--apply", "--json",
+                    "--album-id", str(ids["covered"]), "--database-url", str(sessions.kw["bind"].url),
+                ]),
+                patch("sys.stdout", new_callable=StringIO) as stdout,
+            ):
+                self.assertEqual(experiment.main(), 0)
+                remote.assert_not_called()
+            result, = json.loads(stdout.getvalue())
+
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("profile or its owner changed", result["error"])
 
 
 if __name__ == "__main__":

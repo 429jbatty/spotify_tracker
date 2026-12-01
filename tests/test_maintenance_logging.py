@@ -1,20 +1,20 @@
 import unittest
 import sqlite3
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, OperationalError
 from structlog.testing import capture_logs
 
-import metadata_refresh_service
+from backend.app.services.metadata import refresh
 
 from tests.database_helpers import create_schema
 from backend.app.persistence_logging import database_error_fields
 from backend.app.request_logging import RequestLoggingMiddleware
-from backend.app.services import import_service
-from backend.app.services.artwork_backfill_service import ArtworkBackfillResult, ArtworkBackfillService
+from backend.app.services.imports import entrypoints as import_service
+from backend.app.services.artwork.backfill import ArtworkBackfillResult, ArtworkBackfillService
 from backend.app.credit_projection import AlbumCreditSource
 from backend.app.database.repositories.credit_repository import CreditRepository
 from backend.app.services.credit_fact_service import rebuild_credit_facts
@@ -68,9 +68,9 @@ class MaintenanceLoggingTests(unittest.TestCase):
     def test_batch_refresh_database_failure_excludes_statement_and_parameters(self):
         exc = IntegrityError('INSERT INTO secrets VALUES (?)', ('private-token',), sqlite3.IntegrityError('constraint failed'))
         with capture_logs() as events:
-            metadata_refresh_service._log_refresh_error('Fixture - Album', exc)
+            refresh.log_refresh_failure('Fixture - Album', exc)
         self.assertEqual(events[0]['database_operation'], 'write')
-        self.assertFalse(events[0]['exc_info'])
+        self.assertNotIn('exc_info', events[0])
         self.assertNotIn('private-token', repr(events))
         self.assertNotIn('INSERT INTO', repr(events))
 
@@ -79,9 +79,9 @@ class MaintenanceLoggingTests(unittest.TestCase):
             'INSERT INTO secrets VALUES (?)', ('private-token',), sqlite3.IntegrityError('constraint failed'),
         )
         session = Mock()
-        import_session = SimpleNamespace(status='completed', id=7)
+        import_session = SimpleNamespace(status='completed', id=7, user_id=3)
         with (
-            patch.object(import_service, 'linked_album_ids', side_effect=error),
+            patch.object(import_service, 'linked_album_selection', side_effect=error),
             patch.object(import_service, 'append_import_log') as append_log,
             capture_logs() as events,
         ):
@@ -95,7 +95,7 @@ class MaintenanceLoggingTests(unittest.TestCase):
         self.assertEqual(import_session.status, 'completed')
 
     def test_backfill_reports_completed_items_on_failure(self):
-        repository = Mock()
+        repository = MagicMock()
         repository.artwork_backfill_candidates.return_value = [{'id': 1}, {'id': 2}]
         service = ArtworkBackfillService(media_dir='/unused')
         first = ArtworkBackfillResult(album_id=1, album_key='Fixture', status='updated')

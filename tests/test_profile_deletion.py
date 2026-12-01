@@ -56,7 +56,7 @@ class ProfileDeletionTests(unittest.TestCase):
             with session_factory() as session:
                 seed_album_state(session, ensure_test_profile(session, slug="sample-profile"), sample_album_state())
 
-                friend = UserRepository(session).create_user(
+                friend = UserRepository(session).stage_user(
                     slug="friend",
                     display_name="Friend",
                 )

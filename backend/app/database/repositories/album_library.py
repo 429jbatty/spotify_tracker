@@ -5,14 +5,12 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from sqlalchemy import LargeBinary, cast, func, select
+from sqlalchemy import LargeBinary, Row, cast, func, select
 from sqlalchemy.orm import Session
 
 from backend.app.database.models import Album, AlbumListen, ImportedListeningEvent, User, UserAlbum
 from backend.app.database.repositories.album_catalog import (
     AlbumCatalog,
-    apply_catalog_fields,
-    normalize_catalog_replacement,
     preserve_manual_input_identity,
 )
 from backend.app.database.repositories.album_library_entries import (
@@ -99,12 +97,12 @@ class AlbumLibrary:
             .order_by(AlbumListen.listened_at)
         ))
 
-    def list_keys(self) -> list[str]:
-        return list(self.session.scalars(
-            select(Album.album_key).join(UserAlbum)
+    def list_for_refresh(self) -> list[Row]:
+        return self.session.execute(
+            select(Album.id, Album.album_key, Album.artist, Album.name, Album.release_group_mbid).join(UserAlbum)
             .where(UserAlbum.user_id == self.user.id)
             .order_by(Album.album_key)
-        ))
+        ).all()
 
     def find_for_refresh(
         self, *, artist: str | None = None, title: str | None = None, key: str | None = None,
@@ -282,26 +280,6 @@ class AlbumLibrary:
         self.catalog.replace_record(album, record)
         CreditRepository(self.session).stage_changed_album_credits([album.id])
         return self._commit_record(album)
-
-    def replace_catalog_metadata_for_refresh(
-        self, album_key: str, refreshed_record: dict[str, Any],
-    ) -> str:
-        """Commit a maintenance key refresh, using profile membership only for merges."""
-        # Another writer may have renamed the key or updated the row during lookup.
-        album = self.catalog.require_by_key(album_key, refresh=True)
-        record = preserve_manual_input_identity(album, refreshed_record)
-        key, normalized = normalize_catalog_replacement(album, record)
-        duplicate = self.catalog.resolve_identity(record)
-        if duplicate is not None and duplicate.id != album.id:
-            # Maintenance stages the target before the scoped merge checks memberships.
-            self.catalog.enrich(duplicate, normalized)
-            CreditRepository(self.session).stage_changed_album_credits([duplicate.id])
-            return self.merge(album.id, duplicate.id)["album_key"]
-
-        apply_catalog_fields(album, normalized, key)
-        CreditRepository(self.session).stage_changed_album_credits([album.id])
-        self.session.commit()
-        return key
 
     def merge(self, source_id: int, target_id: int) -> dict[str, Any]:
         source, source_membership = self._require_entry(source_id)
