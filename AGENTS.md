@@ -117,6 +117,18 @@ and app state are user-scoped.
 
 ## Testing Expectations
 
+- As of December 1, 2026, all existing tests have been AI-generated, and the
+  maintainer has low confidence in them. Treat them as unverified evidence,
+  not authoritative specifications of intended behavior.
+- Preserving existing tests or their assertions is not a requirement when
+  developing or modifying code. Evaluate them against the user's requirements
+  and documented domain rules. Rewrite or remove tests that encode incorrect
+  behavior, duplicate coverage, or constrain implementation details without
+  protecting a meaningful behavior. Do not preserve faulty application behavior
+  merely to satisfy an existing test.
+- Explain material test removals or rewrites and how the intended behavior was
+  validated. Passing the existing suite alone does not establish correctness;
+  a failing test should prompt investigation of both the test and the code.
 - Run `make test` for backend behavior changes.
 - Run `npm run build` and `npm run lint` from `frontend/` for meaningful
   frontend changes. Existing shadcn/Radix fast-refresh warnings may appear in
