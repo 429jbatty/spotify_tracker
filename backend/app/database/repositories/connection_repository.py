@@ -42,7 +42,6 @@ class ConnectionRepository:
                 AlbumCreditFact.person_mbid,
                 AlbumCreditFact.role_bucket,
                 AlbumCreditFact.raw_role,
-                AlbumCreditFact.track_count,
                 AlbumCreditFact.quality_flags_json,
                 AlbumCreditFact.identity_resolution,
                 AlbumCreditFact.ingestion_version,

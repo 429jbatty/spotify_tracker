@@ -215,33 +215,6 @@ class CreditPersonDetail(RecurringContributor):
     albums: list[CreditAlbumFactSummary] = Field(default_factory=list)
 
 
-class AlbumCreditPairContributor(BaseModel):
-    person_key: str
-    person_name: str
-    person_mbid: str | None = None
-    role_bucket: str
-    raw_roles: dict[str, int] = Field(default_factory=dict)
-    quality_flags: list[str] = Field(default_factory=list)
-    identity_resolution: list[str] = Field(default_factory=list)
-    ingestion_versions: list[str] = Field(default_factory=list)
-
-
-class AlbumCreditPair(BaseModel):
-    pair_key: str
-    album_a: CreditAlbumFactSummary
-    album_b: CreditAlbumFactSummary
-    contributor: AlbumCreditPairContributor
-    cross_primary_artist: bool
-    evidence_track_count: int
-
-
-class AlbumCreditPairsResponse(BaseModel):
-    user_slug: str
-    coverage: CreditCoverage
-    results: list[AlbumCreditPair] = Field(default_factory=list)
-    insufficient_data_reason: str | None = None
-
-
 class ConnectionGraphNode(BaseModel):
     id: str
     type: str

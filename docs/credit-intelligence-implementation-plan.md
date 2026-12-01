@@ -8,7 +8,12 @@
 | What can I explore from here? | A graph of albums and people with credited roles on the edges, optionally focused on an album or person. | `/graph` |
 | How are these two albums connected? | Shared contributors, or a short chain through other library albums, with explanations and up to three alternatives. | `/album-connection` |
 
-The current UI uses all five routes. It uses credit-coverage and search-limit reasons to explain sparse or incomplete results. Numeric coverage and search diagnostics are also part of the public response. A sixth route, `/album-pairs`, has tests and no known in-repository production caller. Keep it working through the redesign and decide its future separately.
+The current UI uses all five routes. It uses credit-coverage and search-limit reasons to explain sparse or incomplete results. Numeric coverage and search diagnostics are also part of the public response. The unused suggested album-pairs endpoint has been removed.
+
+After removal, the backend suite ran 456 tests with one opt-in live test
+skipped. To independently check the remaining feature, search for a contributor
+and connect two albums on a profile with credit data. Future work should focus on
+the remaining discovery and path capabilities rather than restoring unused pairs.
 
 ## Responsibilities
 
@@ -23,7 +28,7 @@ The [application architecture](architecture-boundaries.md#feature-package-conven
 | `credits.py` | Group facts by album and person and apply the credit eligibility and evidence rules shared by those operations. |
 | `models.py` | Keep types shared by multiple operations, such as contributor and album summaries. Keep single-operation helpers beside their callers. |
 
-Keep album-pair logic isolated in its existing module. Build response fields alongside the operation that knows what they mean. Share album or edge formatting when two operations actually need the same representation. The existing Pydantic schemas define the wire format.
+Build response fields alongside the operation that knows what they mean. Share album or edge formatting when two operations actually need the same representation. The existing Pydantic schemas define the wire format.
 
 ## SQLite reads and scope
 
@@ -36,7 +41,7 @@ Use one read transaction per operation and capture the scalar profile ID and slu
 The reader needs three operations:
 
 - **Album details by ID.** Return the selected library albums, including those with zero credit facts. The membership check and the display lookup are the same query.
-- **Credit rows.** Use one scoped query over membership, albums and facts. Select only album display fields, person identity, role, evidence flags, ingestion version and track count used by the API. Give this query an exact person-key filter for detail and an album-ID filter for direct comparisons. Its unrestricted form serves discovery, graph and indirect search. Use named scalar columns so helpers can consume the rows after the transaction. The same query can support the album-pair compatibility route.
+- **Credit rows.** Use one scoped query over membership, albums and facts. Select only album display fields, person identity, role, evidence flags, ingestion version used by the API. Give this query an exact person-key filter for detail and an album-ID filter for direct comparisons. Its unrestricted form serves discovery, graph and indirect search. Use named scalar columns so helpers can consume the rows after the transaction.
 - **Coverage.** Count library memberships, distinct albums with facts and total facts before filtering. Use SQL aggregates for routes that return coverage. An empty library has a zero coverage ratio. Contributor search and detail can skip these counts.
 
 This uses the current tables and indexes. Detail reads only one person's facts. Direct comparisons load only the two albums' facts, plus the inexpensive-to-transfer aggregate coverage result. Discovery needs all recurring candidates before ranking or pagination, so begin with one scoped library read. Keep sorting and selection in one place. If reading repeated display data or computing discovery results becomes expensive on a representative library, use its query plan and row counts to choose the next improvement.
@@ -66,15 +71,15 @@ Return `shared_contributors`, `no_direct_connection`, `best_path`, `alternate_pa
 ## Implementation and acceptance criteria
 
 1. **Data access and direct comparisons.** Establish a baseline on the existing API fixture and a representative larger, disposable library. Implement the scoped reader and shared evidence rules. Move person detail and direct comparisons first. Test cross-profile evidence, a bridge album available only to another profile, zero-fact membership, and membership/fact changes during a multi-query read. Verify detail and direct/isolated pairs avoid loading unrelated fact rows.
-2. **Discovery and graph.** Move selection and formatting to the modules above. Preserve pagination, ranking, role evidence, sparse-coverage messages, and deterministic ordering under shuffled input. Test a focused album that would otherwise fall outside the display cap. Move the compatibility route to the same scoped reader and remove superseded code once its callers have moved.
+2. **Discovery and graph.** Move selection and formatting to the modules above. Preserve pagination, ranking, role evidence, sparse-coverage messages, and deterministic ordering under shuffled input. Test a focused album that would otherwise fall outside the display cap. Remove superseded code once callers have moved.
 3. **Indirect search.** Reuse the existing traversal with the new input. Test a four-hop explanation, alternative paths, a hub, cycles, and completed versus limited negatives. A cutoff test must use albums with eligible links at both ends and no direct connection so it exercises traversal; separately verify an isolated pair completes even with a zero search budget. If a load ceiling is adopted, test the exact limit and one fact above it. Verify the graph and each hop contain only library-scoped evidence.
-4. **Client and measurement.** A focus change should fetch the graph without refetching recurring contributors. Display a pair-search result even when the recurring list is empty. Scope completed pair responses and search state to the selected profile and abort or reset them on profile changes; test switching profiles after a completed result, including to a sparse profile. Exercise these interactions and limited/no-path messages in frontend tests. On the same larger fixture, compare elapsed time, query count and rows loaded for detail, initial discovery, a direct pair and a difficult indirect pair. Check peak memory and whether any proposed input ceiling would exclude ordinary libraries. Use measured costs to justify any further index, query split or search change. The compatibility album-pairs route has its own potentially large pair enumeration and is not bounded by the indirect-search controls.
+4. **Client and measurement.** A focus change should fetch the graph without refetching recurring contributors. Display a pair-search result even when the recurring list is empty. Scope completed pair responses and search state to the selected profile and abort or reset them on profile changes; test switching profiles after a completed result, including to a sparse profile. Exercise these interactions and limited/no-path messages in frontend tests. On the same larger fixture, compare elapsed time, query count and rows loaded for detail, initial discovery, a direct pair and a difficult indirect pair. Check peak memory and whether any proposed input ceiling would exclude ordinary libraries. Use measured costs to justify any further index, query split or search change.
 
 Run the focused Connections API and credit-projection tests, then `make test`. For client changes, run the frontend tests, lint and build, and check focus and pair results in the browser. The implementation is ready to ship when the public contracts hold, data stays scoped, direct/detail reads are narrow, and dense searches report their limits honestly.
 
 ## Decisions and status
 
-Retain the current eligibility thresholds, direct-first policy and role ordering as the implementation baseline. Changes to the meaning of “best,” showing indirect alternatives alongside a direct match, and retiring suggested pairs require a product decision. The implementation uses the existing traversal budgets. A hard input ceiling requires an explicit release decision and measurements on libraries larger than the test fixture below.
+Retain the current eligibility thresholds, direct-first policy and role ordering as the implementation baseline. Changes to the meaning of “best,” showing indirect alternatives alongside a direct match require a product decision. The implementation uses the existing traversal budgets. A hard input ceiling requires an explicit release decision and measurements on libraries larger than the test fixture below.
 
 ## Validation and measured costs
 

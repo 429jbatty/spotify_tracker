@@ -3,7 +3,6 @@ from fastapi import APIRouter, HTTPException, Query, status
 from backend.app.dependencies import AppSessions
 from backend.app.schemas import (
     AlbumConnectionGraphResponse,
-    AlbumCreditPairsResponse,
     ContributorSearchResponse,
     ConnectionGraphResponse,
     CreditPersonDetail,
@@ -17,7 +16,6 @@ from backend.app.services.connections.entrypoints import (
     person_detail,
     recurring_contributors,
     search_recurring_contributors,
-    suggested_album_pairs,
 )
 
 
@@ -83,21 +81,6 @@ def get_connection_graph(
             album_limit=album_limit,
             focus_node_id=focus_node_id,
         )
-    except ConnectionNotFound as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-
-
-@router.get(
-    "/{user_slug}/connections/album-pairs",
-    response_model=AlbumCreditPairsResponse,
-)
-def get_suggested_album_pairs(
-    sessions: AppSessions,
-    user_slug: str,
-    limit: int = Query(default=12, ge=1, le=50),
-) -> dict:
-    try:
-        return suggested_album_pairs(sessions, user_slug, limit=limit)
     except ConnectionNotFound as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 

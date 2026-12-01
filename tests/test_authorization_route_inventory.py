@@ -37,7 +37,7 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
             for route in self.app.routes if isinstance(route, APIRoute)
             for method in route.methods
         }
-        self.assertEqual(len(rows), 40)
+        self.assertEqual(len(rows), 39)
         self.assertEqual(inventory, routes)
 
         for method, path, policy in rows:
@@ -74,7 +74,7 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
             with self.subTest(url=url):
                 self.assertEqual(self.client.get(url).status_code, 200)
         base = "/api/users/listener/connections"
-        for path in ("recurring", "contributors", "graph", "album-pairs"):
+        for path in ("recurring", "contributors", "graph"):
             with self.subTest(connections=path):
                 self.assertEqual(self.client.get(f"{base}/{path}").status_code, 200)
         self.assertEqual(self.client.get(f"{base}/album-connection?album_a_id=1&album_b_id=2").status_code, 404)

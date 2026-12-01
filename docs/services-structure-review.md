@@ -98,7 +98,6 @@ backend/app/
     connections/
       entrypoints.py
       contributors.py
-      album_pairs.py
       paths.py
       payloads.py
       models.py

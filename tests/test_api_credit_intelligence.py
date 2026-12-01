@@ -412,47 +412,6 @@ class ApiCreditIntelligenceTests(unittest.TestCase):
         self.assertEqual(noise_response.status_code, 200)
         self.assertEqual(noise_response.json()["results"], [])
 
-    def test_album_pairs_return_traceable_direct_connections(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            client = self._client(temp_dir)
-            response = client.get("/api/users/listener/connections/album-pairs?limit=10")
-
-        self.assertEqual(response.status_code, 200)
-        payload = response.json()
-        self.assertEqual(payload["user_slug"], "listener")
-        self.assertIsNone(payload["insufficient_data_reason"])
-
-        results = payload["results"]
-        self.assertGreaterEqual(len(results), 1)
-        first = results[0]
-        self.assertEqual(first["contributor"]["person_name"], "Producer One")
-        self.assertEqual(first["contributor"]["role_bucket"], "producer")
-        self.assertTrue(first["cross_primary_artist"])
-        self.assertEqual(first["evidence_track_count"], 4)
-        self.assertIn(first["album_a"]["name"], {"Album One", "Album Two", "Album Three"})
-        self.assertIn(first["album_b"]["name"], {"Album One", "Album Two", "Album Three"})
-
-        pair_people = [item["contributor"]["person_name"] for item in results]
-        self.assertNotIn("Duplicate Producer", pair_people)
-        self.assertIn("Weak Link", pair_people)
-        self.assertNotIn("[traditional]", pair_people)
-        self.assertNotIn("Friend Album", [item["album_a"]["name"] for item in results])
-        self.assertNotIn("Friend Album", [item["album_b"]["name"] for item in results])
-        self.assertTrue(all(item["album_a"]["album_id"] != item["album_b"]["album_id"] for item in results))
-
-    def test_album_pairs_are_empty_for_sparse_credit_data(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            client = self._client(temp_dir)
-            response = client.get("/api/users/sparse/connections/album-pairs")
-
-        self.assertEqual(response.status_code, 200)
-        payload = response.json()
-        self.assertEqual(payload["results"], [])
-        self.assertEqual(
-            payload["insufficient_data_reason"],
-            "no_projected_credit_facts",
-        )
-
     def test_connection_graph_returns_direct_nodes_edges_and_artwork(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)

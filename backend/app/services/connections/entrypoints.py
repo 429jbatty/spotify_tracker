@@ -9,7 +9,6 @@ from backend.app.database.repositories.connection_repository import ConnectionRe
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_read
 
-from .album_pairs import suggest_pairs
 from .contributors import contributor_payload, describe_person, recurring_people, search_people
 from .credits import album_payload, album_summary, collect_albums
 from .graph import album_connection_graph_payload, explore_graph
@@ -83,20 +82,6 @@ def person_detail(sessions: SessionFactory, user_slug: str, person_key: str) -> 
     if not rows:
         raise ConnectionNotFound(f"Contributor not found for user: {person_key}")
     return describe_person(rows, person_key)
-
-
-def suggested_album_pairs(sessions: SessionFactory, user_slug: str, *, limit: int = 12) -> dict:
-    with _read_library(sessions, user_slug) as (library, slug):
-        coverage = _coverage(library)
-        rows = library.credit_rows()
-
-    pairs = suggest_pairs(rows, limit)
-    return {
-        "user_slug": slug,
-        "coverage": coverage,
-        "results": pairs,
-        "insufficient_data_reason": _insufficient_data_reason(coverage, pairs),
-    }
 
 
 def connection_graph(
