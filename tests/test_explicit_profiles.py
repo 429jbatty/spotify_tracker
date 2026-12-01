@@ -38,7 +38,8 @@ class ExplicitProfileTests(unittest.TestCase):
 
     def test_metadata_refresh_requires_an_existing_profile(self):
         with job_session() as session:
-            UserRepository(session).create_user(slug="listener", display_name="Listener")
+            UserRepository(session).stage_user(slug="listener", display_name="Listener")
+            session.commit()
 
         with patch.object(metadata_refresh_service, "fetch_refreshed_metadata") as remote:
             with self.assertRaises(KeyError):
@@ -86,8 +87,8 @@ class ExplicitProfileTests(unittest.TestCase):
 
         with job_session() as session:
             users = UserRepository(session)
-            selected = users.create_user(slug="selected", display_name="Selected")
-            other = users.create_user(slug="other", display_name="Other")
+            selected = users.stage_user(slug="selected", display_name="Selected")
+            other = users.stage_user(slug="other", display_name="Other")
             AlbumLibrary(session, selected).add_album({
                 "artist": "Artist", "name": "Selected", "source": "manual",
                 "release_group_mbid": "selected-group",

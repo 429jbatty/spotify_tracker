@@ -11,8 +11,8 @@ from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
 )
 from backend.app.schemas import SpotifyConnectResponse, SpotifyStatus
+from backend.app.services.auth import entrypoints as auth
 from backend.app.services import (
-    auth_service,
     spotify_access_service,
     spotify_oauth_service,
 )
@@ -27,7 +27,7 @@ logger = structlog.get_logger(__name__)
 def connect_spotify(session: AppSession, profile: OwnedProfile) -> SpotifyConnectResponse:
     """Start Spotify authorization for an eligible profile owned by the caller."""
     try:
-        user = auth_service.begin_profile_write(session, profile)
+        user = auth.begin_profile_write(session, profile)
         spotify_access_service.require_spotify_sync_access(user)
         return SpotifyConnectResponse(
             authorize_url=spotify_oauth_service.authorize_url(
@@ -43,7 +43,7 @@ def connect_spotify(session: AppSession, profile: OwnedProfile) -> SpotifyConnec
 @router.get("/users/{user_slug}/spotify/status", response_model=SpotifyStatus)
 def spotify_status(session: AppSession, profile: OwnedProfile) -> SpotifyStatus:
     """Return the owner's connection and latest sync status for a profile."""
-    user = auth_service.require_current_profile(session, profile)
+    user = auth.require_current_profile(session, profile)
     credentials = SpotifyCredentialsRepository(session).get_for_user(user.id)
     eligible = spotify_access_service.is_spotify_sync_eligible(user)
     if credentials is None:

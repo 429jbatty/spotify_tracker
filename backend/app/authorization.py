@@ -3,6 +3,13 @@
 from dataclasses import dataclass
 
 
+def normalize_account_email(email: str) -> str:
+    normalized = email.strip().casefold()
+    if not normalized or "@" not in normalized:
+        raise ValueError("Google did not return a valid email address.")
+    return normalized
+
+
 @dataclass(frozen=True, slots=True)
 class AuthorizedProfile:
     profile_id: int

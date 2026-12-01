@@ -9,7 +9,7 @@ from backend.app.authorization import AuthorizedProfile
 from backend.app.database.engine import SessionFactory
 from backend.app.database.repositories.album_library import AlbumChange, AlbumLibrary
 from backend.app.database.repositories.album_operation_targets import AlbumTarget, member_targets
-from backend.app.services.auth_service import begin_profile_write, read_profile_snapshot
+from backend.app.services.auth.entrypoints import begin_profile_write, read_profile_snapshot
 from backend.app.services.user_activity_logging import AlbumActivity, emit_activity
 from backend.app.schemas import ManualAlbumCreate
 

@@ -12,13 +12,13 @@ from structlog.contextvars import get_contextvars
 
 from backend.app.authorization import AuthorizedProfile
 from tests.database_helpers import create_schema, ensure_test_profile
-from tests.google_account_fixture import create_google_account
+from tests.google_account_fixture import create_google_account, stage_google_session
 from backend.app.main import create_app
 from backend.app.database.models import Album, AlbumListen, UserAlbum
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_write
-from backend.app.services import auth_service, manual_album_service
+from backend.app.services import manual_album_service
 from backend.app.schemas import ManualAlbumCreate
 
 
@@ -34,7 +34,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
             account = create_google_account(session, email="owner@example.com")
             repository.user.owner_account_id = account.id
             self.user_id = repository.user.id
-            token = auth_service.create_session(session, account=account)
+            token = stage_google_session(session, account=account)
             session.commit()
         environment = patch.dict("os.environ", {"DATABASE_URL": self.database_url, "MEDIA_DIR": self.directory.name})
         environment.start()
@@ -111,7 +111,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
 
     def test_shared_album_and_implicit_membership_are_user_scoped(self):
         with self.sessions() as session:
-            other = UserRepository(session).create_user(slug="other", display_name="Other")
+            other = UserRepository(session).stage_user(slug="other", display_name="Other")
             other_id = other.id
             repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("other"))
             album_id = repo.add_album({"artist": "Shared", "name": "Album", "source": "spotify_sync"}).record["id"]

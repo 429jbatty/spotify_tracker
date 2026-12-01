@@ -9,6 +9,7 @@ maintenance.
 - `backend/app/main.py`: app factory, schema creation, router registration, and
   static artwork mount.
 - `backend/app/config.py`: environment-backed settings.
+- `backend/app/routers/auth.py`: Google sign-in and application sessions.
 - `backend/app/routers/users.py`: user list/create and user-scoped album state
   and album mutations.
 - `backend/app/routers/spotify.py`: Spotify connect, callback, status, and sync.
@@ -41,6 +42,9 @@ error translation.
 See [Profile authorization](authorization.md) for the shared account and owner
 dependencies, session patterns, route inventory, and explicit manual and
 scheduled tracking entry points.
+Authentication and profile access use `backend/app/services/auth/entrypoints.py`.
+The Google client runs after state consumption has committed and before a new
+transaction issues the application session.
 
 ## Spotify live tracking
 

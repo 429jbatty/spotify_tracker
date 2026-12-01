@@ -1,7 +1,7 @@
 # Services structure review
 
-**Status: service destination map proposed. Tracking, Connections and artwork
-have been implemented.**
+**Status: service destination map proposed. Tracking, Connections, artwork and
+authentication have been implemented.**
 The original review covered all 38 application
 modules under `backend/app/services/` (41 Python files including package markers).
 This is a destination map for future workflow work, not authorization for an
@@ -63,6 +63,7 @@ Names below are recommendations, not requirements to create every module now.
 ```text
 backend/app/
   clients/
+    google_auth.py
     spotify_user.py
     spotify_catalog.py
     musicbrainz.py
@@ -93,9 +94,11 @@ backend/app/
       manual.py
       activity.py
     auth/
+      entrypoints.py
       google_sign_in.py
       sessions.py
       profiles.py
+      models.py
     connections/
       entrypoints.py
       contributors.py
@@ -117,7 +120,7 @@ backend/app/
 | Artwork | `ArtworkStaticFiles` is FastAPI HTTP infrastructure. The cache handles files for one album. Artwork maintenance owns catalog iteration and the guarded checkpoint shared with backfill. |
 | Spotify | User-token tracking, OAuth connection lifecycle, and application-credential catalog lookup serve different use cases. Do not combine them solely because they use Spotify. |
 | Imports | The existing package is useful. `matching.py` can trigger remote metadata resolution and cache staging through `AlbumLookup`; it is not entirely pure calculation. ZIP parsing is local import behavior, not a remote client. |
-| Authentication | Google sign-in, bearer sessions, profile ownership/creation, and operator binding can form a small feature package. Preserve current HTTP outcomes and transaction behavior during moves. |
+| Authentication | The `auth/` feature package owns sign-in, bearer sessions, profile ownership and operator binding. Google transport lives in `clients/google_auth.py`. See the [authorization workflow](authorization.md#authentication-and-profile-access-redesign). |
 | Manual library operations | The earlier illustrative feature list omitted these. Manual creation and activity logging have a natural library owner. |
 | Small services | Public activity (234 lines), administrative deletion (12), and credit maintenance (56) are cohesive enough to remain standalone. A package for each adds little. |
 
@@ -142,7 +145,7 @@ to the same folder unless they start with `backend/app/`.
 | `imports/lastfm.py`, `imports/lastfm_candidates.py`, `imports/matching.py`, `imports/metadata.py` | Keep in imports; distinguish provider/cache resolution from calculation |
 | `imports/progress.py`, `imports/review.py`, `imports/spotify.py`, `imports/spotify_candidates.py` | Keep in imports; preserve progress, resolution, and recovery checkpoints |
 | `imports/spotify_completion.py`, `imports/spotify_diagnostics.py`, `imports/spotify_source.py`, `imports/track_matching.py` | Keep in imports; do not merge ZIP completion rules with live tracking |
-| `auth_service.py` | Eventually `auth/google_sign_in.py`, `auth/sessions.py`, and `auth/profiles.py` |
+| Former `auth_service.py` | Replaced by `auth/` and `clients/google_auth.py`. |
 | `manual_album_service.py`, `user_activity_logging.py` | `library/manual.py`, `library/activity.py` |
 | `metadata_refresh_logging.py` | `metadata/refresh.py`; it owns a guarded refresh workflow, not only logging |
 | Former `artwork_cache_service.py`, `artwork_backfill_service.py` | Moved to `artwork/cache.py` and `artwork/backfill.py`, with public operations in `artwork/entrypoints.py`. `artwork/maintenance.py` coordinates catalog caching and guarded updates. |
@@ -179,11 +182,11 @@ The mapping accounts for all 38 non-marker modules.
 - The [tracking plan](spotify-tracking-structure-proposal.md) covers the
   implemented per-run fact deduplication and completed-state retirement.
 - Shared metadata and MusicBrainz relocation remain later work.
-- Independently review Connections, artwork, imports, and auth as their workflows
+- Independently review remaining imports and metadata as their workflows
   are touched. This broad review does not add those redesigns to group 3.
 - Keep mechanical moves separately reviewable from behavior-sensitive extractions.
   Preserve the explicit requirements of each workflow plan; update callers and
   mock targets, and intentionally revise tests when supported behavior changes.
 
-This map records the completed tracking, Connections, and artwork work and the
-proposed destinations for the remaining workflows.
+This map records the completed tracking, Connections, artwork and authentication
+work and the proposed destinations for the remaining workflows.

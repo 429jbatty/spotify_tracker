@@ -18,7 +18,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.engine import get_engine
 from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
-from tests.google_account_fixture import create_google_account
+from tests.google_account_fixture import create_google_account, stage_google_session
 from backend.app.database.models import (
     Album,
     AlbumCreditFact,
@@ -33,7 +33,7 @@ from backend.app.database.models import (
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.job_database import job_session
-from backend.app.services import auth_service, import_service, spotify_catalog_service
+from backend.app.services import import_service, spotify_catalog_service
 from backend.app.services.imports.events import SPOTIFY_IMPORT_SOURCE, parse_timestamp, utc_now
 from backend.app.services.imports.metadata import album_metadata_cache_key, write_album_metadata_cache
 from backend.app.services.imports.progress import empty_summary
@@ -118,7 +118,7 @@ class ApiImportTests(unittest.TestCase):
             seed_album_state(session, user, state or sample_album_state())
             account = create_google_account(session, email="owner@example.com")
             user.owner_account_id = account.id
-            token = auth_service.create_session(session, account=account)
+            token = stage_google_session(session, account=account)
             session.commit()
 
         env = {
@@ -148,7 +148,7 @@ class ApiImportTests(unittest.TestCase):
                     owner_account_id=account.id,
                 )
             )
-            token = auth_service.create_session(session, account=account)
+            token = stage_google_session(session, account=account)
             session.commit()
         return token
 

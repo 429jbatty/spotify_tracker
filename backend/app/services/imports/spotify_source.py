@@ -17,7 +17,7 @@ from backend.app.database.repositories import (
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.schemas import ImportCommitResponse, ImportPreviewSummary
 from backend.app.services import spotify_catalog_service
-from backend.app.services.auth_service import begin_profile_write
+from backend.app.services.auth.entrypoints import begin_profile_write
 from backend.app.services.import_parsers import clean_text
 from backend.app.services.spotify_import_parser import (
     SpotifyZipHistoryEntry,

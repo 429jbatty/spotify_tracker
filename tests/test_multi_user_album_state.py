@@ -8,9 +8,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
 from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
-from tests.google_account_fixture import create_google_account
+from tests.google_account_fixture import create_google_account, stage_google_session
 from backend.app.main import create_app
-from backend.app.services import auth_service
 
 
 def sample_album_state():
@@ -34,7 +33,7 @@ class MultiUserAlbumStateTests(unittest.TestCase):
         from backend.app.database.engine import get_engine
         with sessionmaker(bind=get_engine(os.environ["DATABASE_URL"]))() as session:
             account = create_google_account(session, email=f"{slug}@example.com")
-            token = auth_service.create_session(session, account=account)
+            token = stage_google_session(session, account=account)
             session.commit()
         response = client.post(
             "/api/users",

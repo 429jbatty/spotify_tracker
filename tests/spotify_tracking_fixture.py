@@ -45,7 +45,7 @@ class SpotifyTrackingFixture(unittest.TestCase):
         self.spotify.fetch_recent_tracks.return_value = []
 
     def create_connected_user(self, session, slug, owner_account_id=None):
-        user = UserRepository(session).create_user(
+        user = UserRepository(session).stage_user(
             slug=slug, display_name=slug, owner_account_id=owner_account_id,
         )
         user_id = user.id

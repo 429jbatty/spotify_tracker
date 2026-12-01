@@ -7,7 +7,7 @@ from backend.app.database.engine import SessionFactory
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_operation_targets import AlbumTarget
 from backend.app.database.repositories.album_records import catalog_record
-from backend.app.services.auth_service import begin_profile_write, read_profile_snapshot
+from backend.app.services.auth.entrypoints import begin_profile_write, read_profile_snapshot
 
 logger = structlog.get_logger(__name__)
 

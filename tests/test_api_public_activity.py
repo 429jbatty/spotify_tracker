@@ -20,11 +20,11 @@ class PublicActivityApiTests(unittest.TestCase):
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
         with session_factory() as session:
-            UserRepository(session).create_user(
+            UserRepository(session).stage_user(
                 slug="friend",
                 display_name="Friend",
             )
-            UserRepository(session).create_user(
+            UserRepository(session).stage_user(
                 slug="smoke-test",
                 display_name="smoke test",
             )
@@ -299,7 +299,7 @@ class PublicActivityApiTests(unittest.TestCase):
                 autocommit=False,
             )
             with session_factory() as session:
-                UserRepository(session).create_user(
+                UserRepository(session).stage_user(
                     slug="listener",
                     display_name="Listener",
                 )

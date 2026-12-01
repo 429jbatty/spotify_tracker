@@ -168,7 +168,7 @@ class DedupeAlbumsScriptTests(unittest.TestCase):
             factory = self._session_factory(temp_dir)
             with factory() as session:
                 repository = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
-                other = UserRepository(session).create_user(slug="other", display_name="Other")
+                other = UserRepository(session).stage_user(slug="other", display_name="Other")
                 # Older rows can have distinct keys for the same normalized identity.
                 copies = []
                 for title, owner in [("Pressing", repository.user), ("PRESSING", repository.user), ("pressing", other)]:

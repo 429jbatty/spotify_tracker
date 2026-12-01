@@ -51,7 +51,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
     def test_shared_lookup_keeps_exact_and_normalized_slug_contracts(self):
         with self.sessions() as session:
             users = UserRepository(session)
-            user = users.create_user(slug=" Listening Friend ", display_name="Listening Friend")
+            user = users.stage_user(slug=" Listening Friend ", display_name="Listening Friend")
             self.assertIs(users.find_by_slug("listening-friend"), user)
             self.assertIsNone(users.find_by_slug(" Listening Friend "))
             self.assertIs(users.get_user_by_slug(" Listening Friend "), user)
@@ -83,7 +83,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
     def test_key_refresh_can_update_an_album_outside_the_maintenance_profile(self):
         with self.sessions() as session:
             users = UserRepository(session)
-            owner = users.create_user(slug="owner", display_name="Owner")
+            owner = users.stage_user(slug="owner", display_name="Owner")
             timestamp = "2026-01-01T00:00:00Z"
             created = AlbumLibrary(session, owner).add_album(
                 {"artist": "Artist", "name": "Original"}, listen_date=timestamp,
@@ -112,7 +112,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
         with self.sessions() as session:
             users = UserRepository(session)
             library = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
-            other_library = AlbumLibrary(session, users.create_user(slug="other", display_name="Other"))
+            other_library = AlbumLibrary(session, users.stage_user(slug="other", display_name="Other"))
             source = library.add_album({"artist": "Artist", "name": "Source"}).record
             target = other_library.add_album({
                 "artist": "Artist", "name": "Target", "release_group_mbid": "target-group",
@@ -207,7 +207,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
     def test_import_cleanup_keeps_album_with_a_global_listen_or_membership(self):
         with self.sessions() as session:
             importer = ensure_test_profile(session, slug="sample-profile")
-            other = UserRepository(session).create_user(slug="other", display_name="Other")
+            other = UserRepository(session).stage_user(slug="other", display_name="Other")
             library = AlbumLibrary(session, importer)
             timestamp = "2026-02-01T00:00:00Z"
             album_ids = [
@@ -289,7 +289,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
         with self.sessions() as session:
             users = UserRepository(session)
             user_id = ensure_test_profile(session, slug="sample-profile").id
-            other_id = users.create_user(slug="other", display_name="Other").id
+            other_id = users.stage_user(slug="other", display_name="Other").id
             first, second, foreign = (
                 import_session_repository.stage_session(
                     session, user_id=owner, source=source, status="completed", started_at=timestamp,
@@ -362,7 +362,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
     def test_bulk_reads_keep_profile_data_order_and_constant_statement_counts(self):
         with self.sessions() as session:
             user = ensure_test_profile(session, slug="sample-profile")
-            other = UserRepository(session).create_user(slug="other", display_name="Other")
+            other = UserRepository(session).stage_user(slug="other", display_name="Other")
             library = AlbumLibrary(session, user)
             first = library.add_album({
                 "artist": "Artist", "name": "Same Name", "release_group_mbid": "first-group",

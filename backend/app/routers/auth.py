@@ -2,13 +2,13 @@ from urllib.parse import urlencode
 
 import structlog
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, Query, Response, status
 from fastapi.responses import RedirectResponse
 
 from backend.app.config import get_settings
-from backend.app.dependencies import AppSession, AuthenticatedAccount as AppAccount, BearerAuthorization
+from backend.app.dependencies import AppSession, AppSessions, AuthenticatedAccount as AppAccount, BearerAuthorization
 from backend.app.schemas import AuthenticatedAccount, GoogleAuthorizeResponse
-from backend.app.services import auth_service
+from backend.app.services.auth import entrypoints as auth_operations
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 logger = structlog.get_logger(__name__)
@@ -16,45 +16,44 @@ logger = structlog.get_logger(__name__)
 
 @router.get("/google/start", response_model=GoogleAuthorizeResponse)
 def start_google_sign_in(session: AppSession) -> GoogleAuthorizeResponse:
-    url = auth_service.begin_google_sign_in(session, settings=get_settings())
+    url = auth_operations.begin_google_sign_in(session, settings=get_settings())
     return GoogleAuthorizeResponse(authorize_url=url)
 
 
 @router.get("/me", response_model=AuthenticatedAccount)
 def current_account(session: AppSession, account: AppAccount) -> AuthenticatedAccount:
-    return AuthenticatedAccount(**auth_service.account_payload(session, account))
+    return AuthenticatedAccount(**auth_operations.account_payload(session, account))
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(session: AppSession, authorization: BearerAuthorization = None) -> Response:
-    auth_service.revoke_session(session, authorization=authorization)
+    auth_operations.revoke_session(session, authorization=authorization)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/google/callback")
 def google_callback(
-    session: AppSession,
+    sessions: AppSessions,
     code: str | None = Query(default=None),
     state: str | None = Query(default=None),
     error: str | None = Query(default=None),
 ):
     settings = get_settings()
     if error:
-        auth_service.cancel_google_sign_in(session, state=state)
+        auth_operations.cancel_google_sign_in(sessions, state=state)
         logger.info("sign_in_failed", provider="google", reason="cancelled")
         return _frontend_auth_error_redirect(settings.frontend_origin, "cancelled")
     if not code or not state:
         logger.warning("sign_in_failed", provider="google", reason="invalid_request")
         return _frontend_auth_error_redirect(settings.frontend_origin, "invalid_request")
-    result = auth_service.complete_google_sign_in_callback(
-        session, code=code, state=state, settings=settings,
-    )
-    if isinstance(result, HTTPException):
-        reason = _auth_error_code(result)
-        logger.warning("sign_in_failed", provider="google", reason=reason)
-        return _frontend_auth_error_redirect(settings.frontend_origin, reason)
-    account, session_token = result
-    logger.info("sign_in_succeeded", provider="google", account_id=account.id)
+    try:
+        account_id, session_token = auth_operations.complete_google_sign_in(
+            sessions, code=code, state=state, settings=settings,
+        )
+    except auth_operations.AuthRejected as exc:
+        logger.warning("sign_in_failed", provider="google", reason=exc.reason)
+        return _frontend_auth_error_redirect(settings.frontend_origin, exc.reason)
+    logger.info("sign_in_succeeded", provider="google", account_id=account_id)
     fragment = urlencode({"session_token": session_token})
     return RedirectResponse(url=f"{settings.frontend_origin.rstrip('/')}/auth/callback#{fragment}", status_code=status.HTTP_303_SEE_OTHER)
 
@@ -65,11 +64,3 @@ def _frontend_auth_error_redirect(frontend_origin: str, error_code: str) -> Redi
         url=f"{frontend_origin.rstrip('/')}/auth/callback?{query}",
         status_code=status.HTTP_303_SEE_OTHER,
     )
-
-
-def _auth_error_code(error: HTTPException) -> str:
-    if error.status_code == status.HTTP_409_CONFLICT:
-        return "identity_conflict"
-    if error.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
-        return "unavailable"
-    return "invalid_or_expired"

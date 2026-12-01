@@ -1,22 +1,24 @@
 import tempfile
 import unittest
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.engine import get_engine
 from tests.database_helpers import connect_spotify_fixture, create_schema
-from tests.google_account_fixture import create_google_account
+from tests.google_account_fixture import create_google_account, stage_google_session
 from backend.app.main import create_app
-from backend.app.database.models import AccountSession, Album, AlbumCreditFact, SpotifyOAuthState
+from backend.app.database.models import AccountSession, Album, AlbumCreditFact, SpotifyOAuthState, User
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import UserRepository
-from backend.app.services import auth_service, spotify_oauth_service
+from backend.app.services import spotify_oauth_service
+from backend.app.services.auth import entrypoints as auth, profiles
 
 
 class ProfileAuthorizationApiTests(unittest.TestCase):
@@ -35,7 +37,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
         session_factory = sessionmaker(bind=get_engine(os.environ["DATABASE_URL"]))
         with session_factory() as session:
             account = create_google_account(session, email=email)
-            token = auth_service.create_session(session, account=account)
+            token = stage_google_session(session, account=account)
             session.commit()
         response = client.post(
             "/api/users",
@@ -197,24 +199,34 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             client = self._client(temp_dir)
             with sessionmaker(bind=get_engine(os.environ["DATABASE_URL"]))() as session:
                 account = create_google_account(session, email="new@example.com")
-                token = auth_service.create_session(session, account=account)
+                account_id = account.id
+                token = stage_google_session(session, account=account)
                 session.commit()
 
-            with patch(
-                "backend.app.routers.users.UserRepository.create_user",
-                side_effect=IntegrityError("INSERT", {}, Exception("unique ownership")),
-            ):
-                response = client.post(
+            writers_ready = Barrier(2, timeout=5)
+            begin_write = auth.begin_write
+
+            def start_write(session):
+                writers_ready.wait()
+                begin_write(session)
+
+            def create(slug):
+                return client.post(
                     "/api/users",
-                    json={"slug": "new-profile", "display_name": "New Profile"},
+                    json={"slug": slug, "display_name": slug},
                     headers={"Authorization": f"Bearer {token}"},
                 )
 
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(
-            response.json()["detail"],
-            "This Google account already owns a profile.",
-        )
+            with patch.object(auth, "begin_write", side_effect=start_write), ThreadPoolExecutor(2) as workers:
+                responses = list(workers.map(create, ("new-profile", "another-profile")))
+            with client.app.state.session_factory() as session:
+                owned = session.scalars(select(User.slug).where(User.owner_account_id == account_id)).all()
+
+        self.assertEqual(sorted(response.status_code for response in responses), [201, 409])
+        conflict = next(response for response in responses if response.status_code == 409)
+        self.assertEqual(conflict.json()["detail"], "This Google account already owns a profile.")
+        created = next(response for response in responses if response.status_code == 201)
+        self.assertEqual(owned, [created.json()["slug"]])
 
     def test_import_and_spotify_owner_operations_reject_public_requests(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -329,21 +341,20 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                 connect_spotify_fixture(session, user_id=user_id, refresh_token="fixture")
 
             endpoint = "/api/users/owner/spotify"
-            with patch.object(auth_service, "begin_write") as begin_write:
+            with patch.object(profiles, "begin_write") as begin_write:
                 self.assertEqual(client.delete(endpoint).status_code, 401)
                 self.assertEqual(client.delete(endpoint, headers=outsider).status_code, 403)
                 self.assertEqual(client.delete("/api/users/missing/spotify", headers=headers).status_code, 404)
                 begin_write.assert_not_called()
 
-            begin_write = auth_service.begin_write
+            begin_write = profiles.begin_write
 
             def revoke_before_lock(write_session):
-                with sessions() as session:
-                    auth_service.unbind_profile_owner(session, user_slug="owner")
-                    session.commit()
+                with sessions() as session, patch.object(profiles, "begin_write", begin_write):
+                    auth.unbind_profile_owner(session, user_slug="owner")
                 begin_write(write_session)
 
-            with patch.object(auth_service, "begin_write", autospec=True, side_effect=revoke_before_lock):
+            with patch.object(profiles, "begin_write", autospec=True, side_effect=revoke_before_lock):
                 response = client.delete(endpoint, headers=headers)
                 self.assertEqual(response.status_code, 409)
                 self.assertEqual(response.json()["detail"], "The profile or its owner changed. Please try again.")

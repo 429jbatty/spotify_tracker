@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from backend.app.database.models import Account, AccountSession, GoogleOAuthState, ProfileOwnershipAssignment, User
@@ -8,11 +8,11 @@ class AccountRepository:
     def __init__(self, session: Session):
         self.session = session
 
-    def begin_google_sign_in(self, state_hash: str, created_at: str) -> None:
+    def stage_google_state(self, state_hash: str, created_at: str) -> None:
         self.session.add(GoogleOAuthState(state_hash=state_hash, created_at=created_at))
-        self.session.commit()
 
     def take_google_state(self, state_hash: str) -> str | None:
+        """Stage consumption of a state. The caller must hold the write lock."""
         state = self.session.scalars(
             select(GoogleOAuthState).where(GoogleOAuthState.state_hash == state_hash)
         ).first()
@@ -47,20 +47,16 @@ class AccountRepository:
         self.session.add(AccountSession(account_id=account_id, token_hash=token_hash, created_at=created_at))
         self.session.flush()
 
-    def account_for_token(self, token_hash: str) -> Account | None:
-        account_session = self._session_for_token(token_hash)
-        return account_session.account if account_session is not None else None
+    def account_for_token(self, token_hash: str) -> tuple[int, str] | None:
+        row = self.session.execute(
+            select(Account.id, Account.email)
+            .join(AccountSession, AccountSession.account_id == Account.id)
+            .where(AccountSession.token_hash == token_hash)
+        ).one_or_none()
+        return (row.id, row.email) if row is not None else None
 
     def revoke_session(self, token_hash: str) -> None:
-        account_session = self._session_for_token(token_hash)
-        if account_session is not None:
-            self.session.delete(account_session)
-            self.session.commit()
-
-    def _session_for_token(self, token_hash: str) -> AccountSession | None:
-        return self.session.scalars(
-            select(AccountSession).where(AccountSession.token_hash == token_hash)
-        ).first()
+        self.session.execute(delete(AccountSession).where(AccountSession.token_hash == token_hash))
 
     def owned_profile(self, account_id: int) -> User | None:
         return self.session.scalars(select(User).where(User.owner_account_id == account_id)).first()
@@ -80,8 +76,6 @@ class AccountRepository:
         self.session.add(ProfileOwnershipAssignment(
             user_id=user.id, account_id=account.id, assigned_at=assigned_at, assigned_by=assigned_by,
         ))
-        self.session.commit()
 
     def remove_profile_owner(self, user: User) -> None:
         user.owner_account_id = None
-        self.session.commit()

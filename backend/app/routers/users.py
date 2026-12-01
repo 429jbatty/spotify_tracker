@@ -25,7 +25,7 @@ from backend.app.schemas import (
     UserCreate,
     UserAlbumTagsUpdate,
 )
-from backend.app.services import auth_service
+from backend.app.services.auth import entrypoints as auth
 
 router = APIRouter(prefix="/users", tags=["users"])
 DUPLICATE_KEY_PREFIX = "Album key already exists: "
@@ -47,13 +47,10 @@ def list_users(session: AppSession) -> list:
 
 @router.post("", response_model=User, status_code=status.HTTP_201_CREATED)
 def create_user(session: AppSession, account: AuthenticatedAccount, request: UserCreate) -> User:
-    try:
-        user = auth_service.create_owned_profile(
-            session, account=account, slug=request.slug, display_name=request.display_name,
-        )
-        return User(**_user_payload(user))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    user = auth.create_owned_profile(
+        session, account=account, slug=request.slug, display_name=request.display_name,
+    )
+    return User(**user)
 
 
 @router.get("/{user_slug}/album-state", response_model=AlbumState)
@@ -71,7 +68,7 @@ def export_user_album_state(
     profile: OwnedProfile,
 ) -> AlbumState:
     """Return an owner-only portable snapshot of a profile's album history."""
-    user = auth_service.require_current_profile(session, profile)
+    user = auth.require_current_profile(session, profile)
     return AlbumState.model_validate(AlbumStateRepository(session, user).load())
 
 

@@ -8,13 +8,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
 from tests.database_helpers import connect_spotify_fixture, create_schema, ensure_test_profile, seed_album_state
-from tests.google_account_fixture import create_google_account
+from tests.google_account_fixture import create_google_account, stage_google_session
 from backend.app.main import create_app
 from backend.app.database.models import Album
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
-from backend.app.services import auth_service
 
 
 def sample_album_state():
@@ -46,7 +45,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             album = next(iter(repository.load()["completed_albums"].values()))
             account = create_google_account(session, email="owner@example.com")
             repository.user.owner_account_id = account.id
-            token = auth_service.create_session(session, account=account)
+            token = stage_google_session(session, account=account)
             session.commit()
 
         env = {
@@ -66,7 +65,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             sessions = client.app.state.session_factory
             with sessions() as session:
                 account = create_google_account(session, email="other@example.test")
-                other_token = auth_service.create_session(session, account=account)
+                other_token = stage_google_session(session, account=account)
                 session.commit()
 
             path = f"/api/users/sample-profile/albums/{album_id}/listens"

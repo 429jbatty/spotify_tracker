@@ -6,7 +6,7 @@ import sys
 from dotenv import load_dotenv
 
 from backend.app.job_database import job_session
-from backend.app.services.auth_service import unbind_profile_owner
+from backend.app.services.auth.entrypoints import unbind_profile_owner
 
 
 def main() -> int:

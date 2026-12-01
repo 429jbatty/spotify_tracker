@@ -23,7 +23,8 @@ from backend.app.schemas import (
     ImportSessionLogEntry,
     ImportSessionSummary,
 )
-from backend.app.services import auth_service, import_service
+from backend.app.services import import_service
+from backend.app.services.auth import entrypoints as auth
 
 
 router = APIRouter(prefix="/users/{user_slug}/imports", tags=["imports"])
@@ -164,7 +165,7 @@ def get_spotify_import_diagnostics(
     album: str,
 ) -> SpotifyImportDiagnosticsResponse:
     try:
-        repository = AlbumLibrary(session, auth_service.require_current_profile(session, profile))
+        repository = AlbumLibrary(session, auth.require_current_profile(session, profile))
         return import_service.spotify_import_diagnostics(
             session,
             repository,
@@ -249,7 +250,7 @@ def delete_user_import(
     import_session_id: int,
 ) -> ImportDeleteResponse:
     try:
-        auth_service.begin_profile_write(session, profile)
+        auth.begin_profile_write(session, profile)
         return import_service.delete_import_session(
             session,
             profile.profile_id,

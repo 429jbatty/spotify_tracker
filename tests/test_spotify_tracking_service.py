@@ -51,7 +51,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
             sessions = sessionmaker(bind=engine)
             with sessions() as session:
                 for slug in ("first", "second"):
-                    user = UserRepository(session).create_user(slug=slug, display_name=slug)
+                    user = UserRepository(session).stage_user(slug=slug, display_name=slug)
                     user.spotify_sync_enabled = True
                     connect_spotify_fixture(session, user_id=user.id, refresh_token=slug)
 
@@ -83,7 +83,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
             database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
             session_factory = sessionmaker(bind=create_schema(database_url), autoflush=False)
             with session_factory() as session:
-                user = UserRepository(session).create_user(slug="friend", display_name="Friend")
+                user = UserRepository(session).stage_user(slug="friend", display_name="Friend")
                 user.spotify_sync_enabled = True
                 connect_spotify_fixture(
                     session, user_id=user.id, refresh_token="refresh-token"
@@ -104,7 +104,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
             database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
             session_factory = sessionmaker(bind=create_schema(database_url), autoflush=False)
             with session_factory() as session:
-                user = UserRepository(session).create_user(slug="friend", display_name="Friend")
+                user = UserRepository(session).stage_user(slug="friend", display_name="Friend")
                 user.spotify_sync_enabled = True
                 connect_spotify_fixture(
                     session, user_id=user.id, refresh_token="refresh-token"
@@ -134,7 +134,7 @@ class SpotifyTrackingServiceTests(unittest.TestCase):
                 autocommit=False,
             )
             with session_factory() as session:
-                user = UserRepository(session).create_user(
+                user = UserRepository(session).stage_user(
                     slug="friend",
                     display_name="Friend",
                 )

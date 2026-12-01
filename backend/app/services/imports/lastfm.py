@@ -17,7 +17,7 @@ from backend.app.schemas import (
     ImportPreviewResponse,
     ImportPreviewRow,
 )
-from backend.app.services.auth_service import begin_profile_write, read_profile_snapshot
+from backend.app.services.auth.entrypoints import begin_profile_write, read_profile_snapshot
 from backend.app.services.lastfm_import_client import LastfmFetchResult, fetch_lastfm_recent_tracks
 
 from .candidate_workflow import (
