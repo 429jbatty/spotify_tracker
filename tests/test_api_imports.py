@@ -210,17 +210,10 @@ class ApiImportTests(unittest.TestCase):
                 )
                 session.commit()
 
-                class FailingArtworkBackfillService:
-                    def __init__(self, media_dir):
-                        self.media_dir = media_dir
-
-                    def backfill_missing_artwork(self, *args, **kwargs):
-                        raise RuntimeError("cover art service down")
-
                 with patch.object(
                     import_service,
-                    "ArtworkBackfillService",
-                    FailingArtworkBackfillService,
+                    "backfill_missing_artwork",
+                    side_effect=RuntimeError("cover art service down"),
                 ):
                     import_service._run_post_import_artwork_backfill(session, import_session)
 

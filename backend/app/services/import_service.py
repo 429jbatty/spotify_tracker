@@ -14,11 +14,10 @@ from backend.app.database.repositories.import_event_repository import (
     latest_timestamp as latest_imported_timestamp,
     linked_album_selection,
 )
-from backend.app.database.repositories.album_catalog import AlbumCatalog
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.transactions import begin_read
 from backend.app.schemas import ImportSessionSummary
-from backend.app.services.artwork.backfill import ArtworkBackfillService
+from backend.app.services.artwork.entrypoints import backfill_missing_artwork
 from backend.app.services.imports.events import SPOTIFY_IMPORT_SOURCE, utc_now
 from backend.app.services.imports.history import delete_import_session, import_history, import_session_logs
 from backend.app.services.imports.lastfm import commit_import, preview_import, run_lastfm_import_session
@@ -178,9 +177,9 @@ def _run_post_import_artwork_backfill(
         )
         session.commit()
 
-        service = ArtworkBackfillService(media_dir=get_settings().media_dir)
-        summary, _ = service.backfill_missing_artwork(
-            AlbumCatalog(session),
+        summary, _ = backfill_missing_artwork(
+            session,
+            media_dir=get_settings().media_dir,
             apply=True,
             album_ids=album_ids,
         )

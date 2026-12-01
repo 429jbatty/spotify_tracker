@@ -85,6 +85,7 @@ backend/app/
       resolver.py
       refresh.py
     artwork/
+      entrypoints.py
       cache.py
       backfill.py
       maintenance.py
@@ -144,7 +145,7 @@ to the same folder unless they start with `backend/app/`.
 | `auth_service.py` | Eventually `auth/google_sign_in.py`, `auth/sessions.py`, and `auth/profiles.py` |
 | `manual_album_service.py`, `user_activity_logging.py` | `library/manual.py`, `library/activity.py` |
 | `metadata_refresh_logging.py` | `metadata/refresh.py`; it owns a guarded refresh workflow, not only logging |
-| Former `artwork_cache_service.py`, `artwork_backfill_service.py` | Moved to `artwork/cache.py` and `artwork/backfill.py`. `artwork/maintenance.py` coordinates catalog caching and guarded updates. |
+| Former `artwork_cache_service.py`, `artwork_backfill_service.py` | Moved to `artwork/cache.py` and `artwork/backfill.py`, with public operations in `artwork/entrypoints.py`. `artwork/maintenance.py` coordinates catalog caching and guarded updates. |
 | Former `artwork_static_files.py` | Moved to `backend/app/artwork_static_files.py`, outside services. |
 | Former `credit_intelligence_service.py` | Replaced by the `connections/` feature modules shown above |
 | `credit_fact_service.py` | Keep as small maintenance service; colocate later only if useful |

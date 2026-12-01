@@ -37,11 +37,12 @@ separate concepts across every layer.
 transport belongs in clients, persistence in repositories, and HTTP handling at
 the application boundary. Small cohesive operations may remain single modules.
 
-- Make caller-facing operations easy to find. Use `entrypoints.py` when a
-  feature has a common boundary for several operations or calling contexts;
-  otherwise a descriptively named operation module can be the entry point.
-  Package docstrings identify those modules. Do not add forwarding facades solely
-  to create a uniform filename.
+- Default to `entrypoints.py` for multi-file feature packages whose operations
+  are called from outside the package. Put supported operations and dependency
+  setup there so callers can provide configuration and session dependencies
+  without assembling internal helpers. Small single-module services can expose
+  their operations directly. Use an entry point for actual coordination or
+  dependency setup.
 - Name internal modules for their responsibilities. Use `workflow.py` for a
   coordinated workflow when it warrants a separate module, and `models.py` for
   types shared across the feature. Neither file is mandatory.
@@ -52,9 +53,10 @@ the application boundary. Small cohesive operations may remain single modules.
   Repositories and provider clients do not call back into workflows. Keep
   HTTP-specific validation and error translation at the HTTP boundary.
 
-Connections exposes its reads in `connections/entrypoints.py`; its other
-modules own aggregation, path search, and response shaping. Artwork exposes
-backfill in `artwork/backfill.py` and catalog caching in `artwork/maintenance.py`.
+Connections exposes its reads in `connections/entrypoints.py`. Its other
+modules own aggregation, path search, and response shaping.
+`artwork/entrypoints.py` exposes backfill and catalog caching and assembles
+their dependencies from the supplied session and media directory.
 The [artwork workflow](musicbrainz.md#artwork-workflow-design) uses a single
 guarded checkpoint per album. A discovered remote URL can still be saved when
 local caching fails.

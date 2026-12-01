@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -10,6 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from backend.app.database.models import Album, ImportSession, ImportSessionLog, ImportedListeningEvent
 from backend.app.database.repositories.album_catalog import AlbumCatalog
 from backend.app.services import import_service
+from backend.app.services.artwork.entrypoints import backfill_missing_artwork
 from tests.database_helpers import create_schema, ensure_test_profile
 
 
@@ -81,7 +83,7 @@ class PostImportArtworkTests(unittest.TestCase):
         import_id = self._seed(0)
         with (
             self.sessions() as session,
-            patch.object(import_service, "ArtworkBackfillService") as backfill,
+            patch.object(import_service, "backfill_missing_artwork") as backfill,
         ):
             import_service._run_post_import_artwork_backfill(session, session.get(ImportSession, import_id))
             self.assertFalse(session.in_transaction())
@@ -100,14 +102,10 @@ class PostImportArtworkTests(unittest.TestCase):
                 if isinstance(record, ImportSessionLog) and record.level == "warning":
                     record.message = None
 
-        class RemoteOnlyBackfill(import_service.ArtworkBackfillService):
-            def backfill_missing_artwork(self, *args, **kwargs):
-                return super().backfill_missing_artwork(*args, **kwargs, cache_local=False)
-
         with (
             self.sessions() as session,
             patch.object(import_service, "run_lastfm_import_session"),
-            patch.object(import_service, "ArtworkBackfillService", RemoteOnlyBackfill),
+            patch.object(import_service, "backfill_missing_artwork", partial(backfill_missing_artwork, cache_local=False)),
             patch.object(AlbumCatalog, "stage_artwork", fail_checkpoint),
             patch("musicbrainz_client.get_cover_art_url", return_value="https://example.test/cover.jpg"),
         ):

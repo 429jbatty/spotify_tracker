@@ -19,6 +19,8 @@ This document describes current metadata lookup and the implemented
   enriched-release selection helper.
 - `metadata_refresh_service.py`: refresh orchestration that updates stored
   metadata while preserving listen history and user data.
+- `backend/app/services/artwork/entrypoints.py`: public operations for backfill
+  and catalog caching.
 - `backend/app/services/artwork/cache.py`: downloads remote artwork
   and writes originals and WebP variants to local media storage.
 - `backend/app/services/artwork/backfill.py` resolves missing remote covers.
@@ -274,14 +276,14 @@ refresh workflows continue to supply cover URLs where applicable.
 
 ### Selection and ownership
 
-Keep two caller-facing operations. Backfill coordinates cover discovery for the
-CLI and the import worker. Cache maintenance iterates the catalog for the cache
-CLI and invokes the same single-album file cache used by backfill. Put these
-operations in `artwork/backfill.py` and `artwork/maintenance.py`, with the
-single-album file code in `artwork/cache.py`. Both operations use the same
-guarded catalog update.
+`artwork/entrypoints.py` exposes two operations and builds their catalog and
+cache dependencies from the caller's session and media directory.
+`backfill_missing_artwork` coordinates cover discovery for the CLI and the import
+worker. `cache_catalog_artwork` iterates the catalog for the cache CLI.
+`artwork/backfill.py` and `artwork/maintenance.py` implement those workflows and
+share the single-album cache in `artwork/cache.py` and the guarded catalog update.
 The CLI owns its job session and output. The worker owns import progress and
-warnings. FastAPI continues serving the files.
+warnings. FastAPI serves the files.
 
 Use the existing `AlbumCatalog` scalar projection (ID/key, release and
 release-group MBIDs, both URL fields, local path). Global backfill selects
