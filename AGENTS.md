@@ -27,8 +27,8 @@ and app state are user-scoped.
 
 - API routes: add or modify endpoints in `backend/app/routers/`, keeping route
   handlers thin.
-- Backend business logic: use `backend/app/services/` or the existing root
-  service modules when the behavior already lives there.
+- Backend business logic: use `backend/app/services/` and the feature's public
+  entry points. See `docs/backend.md#services` for service responsibilities.
 - Persistence: change models, schema initialization, and repositories under
   `backend/app/database/` as needed. Do not bypass repository behavior for
   normal app writes.
@@ -40,7 +40,7 @@ and app state are user-scoped.
   for provider calls, retries, and rate limiting.
 - Profile library actions: use `backend/app/services/library/entrypoints.py`
   for manual album creation, listens, tags, feedback, and removal.
-- Artwork caching: use `backend/app/services/artwork/cache.py` and the
+- Artwork caching: use `backend/app/services/artwork/entrypoints.py` and the
   `MEDIA_DIR`/`DATA_DIR` settings.
 - Imports: use `backend/app/routers/imports.py` for HTTP boundaries and
   `backend/app/services/imports/entrypoints.py` for public entry points and worker
@@ -59,6 +59,15 @@ and app state are user-scoped.
 ## Logging
 
 - Read `docs/logging.md` before adding or changing application logs. It describes the logging infrastructure and application conventions.
+
+## Architecture documentation
+
+- Keep `docs/backend.md#services` current when adding, removing, moving, or
+  changing the responsibilities or public entry points of a service. Update
+  linked feature guides when their workflows change.
+- Keep `docs/architecture-boundaries.md` current when changing layer boundaries,
+  session or transaction ownership, or the feature-package convention. Describe
+  meaningful exceptions without duplicating the service inventory.
 
 ## Backend Standards
 

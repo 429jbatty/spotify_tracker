@@ -1,9 +1,10 @@
 # Application boundaries
 
-**Status: proposed direction.** This is a guide for reviewing and simplifying
-Albumary, not a claim that every existing module already follows it. Preserve
-current behavior while moving toward it; make deliberate changes to transaction
-or product behavior separately.
+This guide defines the intended application boundaries. Some existing workflows
+still cross them in the ways noted below; it is not a claim that every module
+already conforms. Preserve current behavior while improving a boundary, and make
+deliberate transaction or product changes explicit. For the current service
+inventory and entry points, see [Backend services](backend.md#services).
 
 ## Intended flow
 
@@ -61,6 +62,11 @@ The [artwork workflow](musicbrainz.md#artwork-workflow-design) uses a single
 guarded checkpoint per album. A discovered remote URL can still be saved when
 local caching fails.
 
+Small standalone services can remain at the top level: Spotify OAuth and sync
+eligibility, public activity, and credit-fact maintenance each have distinct
+responsibilities. Spotify catalog and MusicBrainz transport live in `clients/`;
+import-specific parsing and the Last.fm adapter live in `services/imports/`.
+
 ## Transactions and sessions
 
 - The API app or standalone job owns the engine; each request, worker or job
@@ -101,6 +107,11 @@ and calculates facts without writing.
 - Database records or sessions currently cross some service boundaries. Evaluate
   each case by whether a simpler contract improves clarity and testability; do
   not claim SQLite independence or force a wholesale conversion.
+- Connections currently uses scalar SQLAlchemy rows as input to feature
+  calculations. Import routes still coordinate background worker startup, and
+  Spotify OAuth includes provider-specific calls. Treat these as current
+  boundaries to review when those workflows change, not patterns that every
+  feature must copy.
 - Audit by workflow: trace entry point → service → repository, identify direct
   SQL, ownership of sessions/commits, reverse dependencies and provider calls;
   classify an intentional exception or a concrete simplification. Preserve

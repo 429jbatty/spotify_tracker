@@ -22,6 +22,33 @@ maintenance.
   cache, imports, profile library actions, public activity, and user administration.
 - `backend/app/jobs/`: scheduled or manual tracking entrypoints.
 
+## Services
+
+`backend/app/services/` contains application workflows and their feature-owned
+logic. Routers, jobs, and commands call the operations listed below. Shared
+database access belongs in repositories; provider transport belongs in clients.
+See [Application boundaries](architecture-boundaries.md) for the rules and
+transaction conventions behind this layout.
+
+| Service | Entry point | Responsibility |
+| --- | --- | --- |
+| `auth/` | `auth/entrypoints.py` | Google sign-in, bearer sessions, profile ownership and operator binding. See [Profile authorization](authorization.md). |
+| `artwork/` | `artwork/entrypoints.py` | Discover missing cover URLs and cache or optimize local artwork, with guarded catalog updates. See [Artwork workflow](musicbrainz.md#artwork-workflow-design). |
+| `connections/` | `connections/entrypoints.py` | Read a profile's credit evidence, discover contributors, build graphs and find album-to-album paths. See [Connections](credit-intelligence-implementation-plan.md). |
+| `imports/` | `imports/entrypoints.py` | Dispatch Last.fm and Spotify ZIP imports and expose their history, review and recovery operations. Source workflows own their checkpoints. See [Imports](imports.md#backend-module-map). |
+| `library/` | `library/entrypoints.py` | Coordinate manual album creation and owner-driven listen, tag, feedback and removal actions; emit activity after committed changes. See [Profile library actions](#profile-library-actions). |
+| `metadata/` | `metadata/entrypoints.py` | Look up shared album metadata and coordinate guarded refresh; callers decide how to use lookup results. See [MusicBrainz metadata](musicbrainz.md). |
+| `spotify_tracking/` | `spotify_tracking/entrypoints.py` | Run manual and scheduled Spotify sync, preparing provider data outside the atomic tracking checkpoint. See [Spotify live tracking](#spotify-live-tracking). |
+| `spotify_oauth_service.py` | Module functions | Connect and disconnect a profile's Spotify account, including state validation and guarded credential updates. |
+| `spotify_access_service.py` | Module functions | Share the Spotify sync eligibility policy between the router, OAuth and tracking. |
+| `public_activity_service.py` | Module functions | Build public recent-listen and splash-page data. |
+| `credit_fact_service.py` | Module functions | Preview or rebuild projected album-credit facts for maintenance. |
+
+`backend/app/clients/` contains provider adapters, including MusicBrainz,
+Google and the Spotify user and application-credential catalog clients. The
+import-owned Last.fm adapter remains in `imports/lastfm_client.py` because it
+also normalizes import events and reports import progress.
+
 ## Request Flow
 
 Routers should validate request models, resolve the target user/repository,
