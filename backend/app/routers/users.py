@@ -1,12 +1,12 @@
 from fastapi import APIRouter, HTTPException, status
 
-from backend.app.services import metadata_refresh_logging
 from backend.app.dependencies import (
     AppSession, AppSessions, AuthenticatedAccount, DetachedOwnedProfile, OwnedAlbumLibrary, OwnedProfile,
 )
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.services.metadata.entrypoints import refresh_owned_album
 from backend.app.services.manual_album_service import (
     add_manual_album_listen, create_manual_album, delete_manual_album, delete_manual_album_listen,
     update_manual_album_feedback, update_manual_album_tags,
@@ -153,7 +153,7 @@ def refresh_user_album_metadata(
     request: AlbumRefreshRequest | None = None,
 ) -> dict:
     try:
-        return metadata_refresh_logging.refresh_album(
+        return refresh_owned_album(
             profile, sessions, album_id, spotify_url=request.spotify_url if request else None,
         )
     except KeyError as exc:

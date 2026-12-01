@@ -8,12 +8,13 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-import metadata_refresh_service
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.user_repository import UserRepository
-from backend.app.job_database import job_session
+from backend.app.job_database import job_session, job_session_factory
 from backend.app.main import create_app
+from backend.app.services.metadata import entrypoints as metadata_refresh
 from backend.app.services.spotify_tracking import entrypoints
+from one_time_scripts import _refresh_metadata
 
 
 class ExplicitProfileTests(unittest.TestCase):
@@ -41,9 +42,9 @@ class ExplicitProfileTests(unittest.TestCase):
             UserRepository(session).stage_user(slug="listener", display_name="Listener")
             session.commit()
 
-        with patch.object(metadata_refresh_service, "fetch_refreshed_metadata") as remote:
+        with patch("album_metadata_service.get_album_metadata") as remote:
             with self.assertRaises(KeyError):
-                metadata_refresh_service.refresh_all_albums_and_save(user_slug="missing")
+                _refresh_metadata.refresh_configured_albums("missing")
             remote.assert_not_called()
 
         with job_session() as session:
@@ -100,24 +101,21 @@ class ExplicitProfileTests(unittest.TestCase):
             foreign = AlbumLibrary(session, other).add_album({
                 "artist": "Artist", "name": "Other", "source": "manual",
             }, listen_date="2026-01-02")
-            with patch.object(metadata_refresh_service, "refresh_album_record") as remote:
-                actions = _dedupe_albums.refresh_candidates(AlbumLibrary(session, selected), [foreign.record["id"]])
+            foreign_selection = metadata_refresh.RefreshSelection.from_album(
+                AlbumLibrary(session, other).require_member(foreign.record["id"]),
+            )
+            profile = metadata_refresh.pin_operator_profile(session, "selected")
+            with self.assertRaises(KeyError):
+                metadata_refresh.select_operator_album(session, profile, key="Artist - Other")
+            selection = metadata_refresh.select_operator_album(session, profile, artist="artist", title="selected")
+
+        with job_session_factory(initialize=False) as sessions:
+            with patch("album_metadata_service.get_album_metadata") as remote:
+                actions = _dedupe_albums.refresh_candidates(sessions, profile, [foreign_selection])
                 self.assertIn("skipped", actions[0])
                 remote.assert_not_called()
 
-        with patch.object(metadata_refresh_service, "fetch_refreshed_metadata") as remote:
-            with self.assertRaises(KeyError):
-                metadata_refresh_service.refresh_album_and_save(user_slug="selected", key="Artist - Other")
-            remote.assert_not_called()
-
-        with patch.object(metadata_refresh_service, "fetch_refreshed_metadata", return_value={"release_year": 2020}) as remote:
-            result = metadata_refresh_service.refresh_album_and_save(
-                user_slug="selected", artist="artist", album="selected",
-            )
-            self.assertEqual(result.key, "Artist - Selected")
-            remote.assert_called_once_with("Artist", "Selected", spotify_url=None)
-
-        with patch.object(metadata_refresh_service, "_refresh_catalog_album") as refresh:
-            metadata_refresh_service.refresh_all_albums_and_save(user_slug="selected")
-        self.assertEqual(refresh.call_count, 1)
-        self.assertEqual(refresh.call_args.kwargs["key"], "Artist - Selected")
+            with patch("album_metadata_service.get_album_metadata", return_value={"release_year": 2020}) as remote:
+                result = metadata_refresh.refresh_operator_album(sessions, profile, selection)
+                self.assertEqual(result.record["album_key"], "Artist - Selected")
+                remote.assert_called_once_with("Artist", "Selected", spotify_url=None)

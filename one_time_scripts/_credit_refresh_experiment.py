@@ -11,11 +11,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import metadata_refresh_service
 from backend.app.config import get_settings
-from backend.app.job_database import job_session
-from backend.app.database.repositories.album_library import AlbumLibrary
-from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.job_database import job_session_factory
+from backend.app.logging_config import configure_logging
+from backend.app.services.metadata import entrypoints as refresh
 from one_time_scripts import _audit_credit_intelligence as credit_audit
 
 
@@ -223,33 +222,28 @@ def dry_run_results(candidates: list[RefreshCandidate]) -> list[RefreshResult]:
     ]
 
 
-def apply_refresh_experiment(repository: AlbumLibrary, candidates: list[RefreshCandidate]) -> list[RefreshResult]:
+def apply_refresh_experiment(
+    sessions,
+    profile: refresh.OperatorProfile,
+    candidates: list[RefreshCandidate],
+    selections: dict[int, refresh.RefreshSelection],
+) -> list[RefreshResult]:
     results = []
     for candidate in candidates:
         try:
-            record = repository.record_for(repository.catalog.require_by_id(candidate.album_id))
-            refreshed = metadata_refresh_service.refresh_album_record(record)
-            updated = repository.replace_metadata(
-                candidate.album_id,
-                refreshed,
-            )
-            results.append(
-                RefreshResult(
-                    candidate=candidate,
-                    status="refreshed",
-                    before=candidate.before,
-                    after=analyze_credit_quality(updated),
-                )
-            )
+            selection = selections.get(candidate.album_id)
+            if selection is None:
+                raise KeyError("Album is not available in this profile.")
+            updated = refresh.refresh_operator_album(sessions, profile, selection)
+            after = analyze_credit_quality(updated.record)
         except Exception as exc:
-            results.append(
-                RefreshResult(
-                    candidate=candidate,
-                    status=metadata_refresh_service.classify_refresh_error(exc),
-                    before=candidate.before,
-                    error=str(exc),
-                )
-            )
+            status, detail = refresh.refresh_failure(exc)
+            results.append(RefreshResult(candidate=candidate, status=status, before=candidate.before, error=detail))
+        else:
+            results.append(RefreshResult(
+                candidate=candidate, status="refreshed", before=candidate.before,
+                after=after,
+            ))
     return results
 
 
@@ -384,29 +378,33 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true", help="Refresh selected albums and write results.")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable results.")
     args = parser.parse_args()
+    configure_logging()
 
     if args.limit <= 0:
         raise SystemExit("--limit must be positive")
 
     database_url = args.database_url or get_settings().database_url
-    read_engine = credit_audit._query_only_engine(database_url)
+    read_engine = credit_audit._query_only_engine(database_url, raw_text=False)
     read_session_factory = sessionmaker(bind=read_engine, autoflush=False, autocommit=False)
 
     try:
         with read_session_factory() as session:
+            profile = refresh.pin_operator_profile(session, args.user_slug)
             if args.album_id:
-                candidates = select_refresh_candidates_by_id(session, args.user_slug, args.album_id)
+                candidates = select_refresh_candidates_by_id(session, profile.slug, args.album_id)
             else:
-                candidates = select_refresh_candidates(session, args.user_slug, limit=args.limit)
+                candidates = select_refresh_candidates(session, profile.slug, limit=args.limit)
+            if args.apply:
+                selections = {
+                    selection.target.album_id: selection
+                    for selection in refresh.select_operator_library(session, profile)
+                }
     finally:
         read_engine.dispose()
 
     if args.apply:
-        with job_session(database_url) as session:
-            users = UserRepository(session)
-            user = users.require_user_by_slug(args.user_slug)
-            repository = AlbumLibrary(session, user)
-            results = apply_refresh_experiment(repository, candidates)
+        with job_session_factory(database_url) as sessions:
+            results = apply_refresh_experiment(sessions, profile, candidates, selections)
     else:
         results = dry_run_results(candidates)
 

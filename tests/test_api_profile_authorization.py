@@ -457,7 +457,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             )
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata"
+                "album_metadata_service.get_album_metadata"
             ) as refresh:
                 refresh_response = client.post(
                     f"/api/users/alice/albums/{bob_album_id}/refresh-metadata",

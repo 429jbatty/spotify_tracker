@@ -19,7 +19,8 @@ import album_metadata_service
 
 from backend.app.authorization import AuthorizedProfile
 from backend.app.schemas import ManualAlbumCreate
-from backend.app.services import lastfm_import_client, manual_album_service, metadata_refresh_logging
+from backend.app.services import lastfm_import_client, manual_album_service
+from backend.app.services.metadata import entrypoints as metadata_entrypoints, refresh as metadata_refresh
 from backend.app.services.auth import entrypoints as auth_operations, profiles
 from backend.app.routers import auth, spotify
 from backend.app.services.artwork.cache import ArtworkCacheService
@@ -67,21 +68,22 @@ class DiagnosticLoggingTests(unittest.TestCase):
         repository.require_member.return_value = album
         repository.replace_metadata.return_value = {"id": 4}
         with (
-            patch.object(metadata_refresh_logging, "AlbumLibrary", return_value=repository),
-            patch.object(metadata_refresh_logging, "read_profile_snapshot"),
-            patch.object(metadata_refresh_logging, "begin_profile_write"),
-            patch.object(metadata_refresh_logging, "catalog_record", return_value={"artist": "A", "name": "B", "label": "Existing"}),
-            patch.object(metadata_refresh_logging.metadata_refresh_service.metadata_service, "get_album_metadata") as refresh,
+            patch.object(metadata_entrypoints, "AlbumLibrary", return_value=repository),
+            patch.object(metadata_refresh, "AlbumLibrary", return_value=repository),
+            patch.object(metadata_entrypoints, "read_profile_snapshot"),
+            patch.object(metadata_refresh, "begin_profile_write"),
+            patch.object(metadata_refresh, "catalog_record", return_value={"artist": "A", "name": "B", "label": "Existing"}),
+            patch("album_metadata_service.get_album_metadata") as refresh,
         ):
             refresh.return_value = {"label": None}
             with capture_logs() as events:
-                self.assertEqual(metadata_refresh_logging.refresh_album(profile, nullcontext, 4), {"id": 4})
+                self.assertEqual(metadata_entrypoints.refresh_owned_album(profile, nullcontext, 4), {"id": 4})
             self.assertEqual([(e["event"], e["warning_count"]) for e in events], [("album_metadata_refreshed", 1)])
             repository.replace_metadata.side_effect = RuntimeError("secret URL")
             refresh.return_value = {"artist": "A", "name": "B"}
             with capture_logs() as events:
                 with self.assertRaises(RuntimeError):
-                    metadata_refresh_logging.refresh_album(profile, nullcontext, 4)
+                    metadata_entrypoints.refresh_owned_album(profile, nullcontext, 4)
         self.assertEqual(events[0]["event"], "album_metadata_refresh_failed")
         self.assertNotIn("secret", repr(events))
 

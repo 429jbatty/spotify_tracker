@@ -12,13 +12,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import metadata_refresh_service
 from backend.app.album_identity import normalized_artist_title_identity, release_group_identity
 from backend.app.config import get_settings
-from backend.app.job_database import job_session
+from backend.app.job_database import job_session_factory
+from backend.app.logging_config import configure_logging
 from backend.app.database.models import Album, AlbumListen, UserAlbum
 from backend.app.database.repositories.album_library import AlbumLibrary
-from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.services.metadata import entrypoints as refresh
 from musicbrainz_resolver import normalize
 
 
@@ -236,23 +236,21 @@ def apply_duplicate_groups(repository: AlbumLibrary, groups: list[DuplicateGroup
     return actions
 
 
-def refresh_candidates(repository: AlbumLibrary, album_ids: list[int]) -> list[str]:
+def refresh_candidates(
+    sessions, profile: refresh.OperatorProfile, candidates: list[refresh.RefreshSelection],
+) -> list[str]:
     actions = []
-    for album_id in album_ids:
+    for selection in candidates:
+        album_id = selection.target.album_id
         try:
-            album = repository.require_member(album_id)
-            record = repository.record_for(album)
-            refreshed = metadata_refresh_service.refresh_album_record(record)
-            repository.replace_metadata(
-                album_id,
-                refreshed,
-            )
-            actions.append(f"refreshed {album_id}")
+            refresh.refresh_operator_album(sessions, profile, selection)
         except KeyError:
             actions.append(f"skipped {album_id}: already merged or missing")
         except Exception as exc:
-            status = metadata_refresh_service.classify_refresh_error(exc)
-            actions.append(f"skipped {album_id}: {status}: {exc}")
+            status, detail = refresh.refresh_failure(exc)
+            actions.append(f"skipped {album_id}: {status}: {detail}")
+        else:
+            actions.append(f"refreshed {album_id}")
     return actions
 
 
@@ -295,22 +293,30 @@ def main() -> int:
         help="Override the configured database URL.",
     )
     args = parser.parse_args()
+    configure_logging()
 
     database_url = args.database_url or get_settings().database_url
 
     actions: list[str] = []
-    with job_session(database_url) as session:
-        repository = AlbumLibrary(session, UserRepository(session).require_user_by_slug(args.user_slug))
-        groups = find_duplicate_groups(session)
+    with job_session_factory(database_url) as sessions:
+        with sessions() as session:
+            profile = refresh.pin_operator_profile(session, args.user_slug)
+            groups = find_duplicate_groups(session)
         if args.refresh_candidates:
-            candidate_ids = sorted({album.id for group in groups for album in group.albums})
-            actions.extend(refresh_candidates(repository, candidate_ids))
-            groups = find_duplicate_groups(session)
-        if args.apply:
-            actions.extend(apply_duplicate_groups(repository, groups))
-            groups = find_duplicate_groups(session)
+            candidates = {
+                album.id: refresh.RefreshSelection.from_album(album)
+                for group in groups for album in group.albums
+            }
+            actions.extend(refresh_candidates(sessions, profile, [candidates[key] for key in sorted(candidates)]))
+        if args.refresh_candidates or args.apply:
+            with sessions() as session:
+                groups = find_duplicate_groups(session)
+                if args.apply:
+                    repository = AlbumLibrary(session, refresh.require_operator_profile(session, profile))
+                    actions.extend(apply_duplicate_groups(repository, groups))
+                    groups = find_duplicate_groups(session)
 
-        print_report(groups, actions)
+    print_report(groups, actions)
 
     return 0
 

@@ -184,7 +184,7 @@ def _load_user_album_rows(session, user_slug: str | None):
             albums.album_key,
             albums.artist,
             albums.name,
-            albums.metadata_json,
+            CAST(albums.metadata_json AS BLOB),
             COALESCE(listen_counts.listen_count, 0) AS listen_count
         FROM users
         JOIN user_albums ON user_albums.user_id = users.id
@@ -508,7 +508,7 @@ def _percent(part: int, total: int) -> str:
     return f"{(part / total) * 100:.1f}%"
 
 
-def _query_only_engine(database_url: str):
+def _query_only_engine(database_url: str, *, raw_text: bool = True):
     engine = create_engine(
         database_url,
         connect_args={"check_same_thread": False} if database_url.startswith("sqlite") else {},
@@ -520,7 +520,8 @@ def _query_only_engine(database_url: str):
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA query_only=ON")
             cursor.close()
-            dbapi_connection.text_factory = bytes
+            if raw_text:
+                dbapi_connection.text_factory = bytes
 
     return engine
 

@@ -105,7 +105,7 @@ The rebuild reads both tuple credits and enriched credit objects.
 - Do not bypass import review behavior when a source session is plausible but
   below confidence thresholds.
 - Keep schema initialization idempotent because app startup calls it.
-- Treat `album_metadata_service.py` and
-  `metadata_refresh_service.py` as active backend modules, not archival files.
+- Use `services/metadata/entrypoints.py` for persisted metadata refresh. The
+  root `album_metadata_service.py` still supplies shared lookup.
 - Add tests for route behavior, service behavior, repository persistence, and
   schema changes when changing those surfaces.

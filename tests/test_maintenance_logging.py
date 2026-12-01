@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, OperationalError
 from structlog.testing import capture_logs
 
-import metadata_refresh_service
+from backend.app.services.metadata import refresh
 
 from tests.database_helpers import create_schema
 from backend.app.persistence_logging import database_error_fields
@@ -68,9 +68,9 @@ class MaintenanceLoggingTests(unittest.TestCase):
     def test_batch_refresh_database_failure_excludes_statement_and_parameters(self):
         exc = IntegrityError('INSERT INTO secrets VALUES (?)', ('private-token',), sqlite3.IntegrityError('constraint failed'))
         with capture_logs() as events:
-            metadata_refresh_service._log_refresh_error('Fixture - Album', exc)
+            refresh.log_refresh_failure('Fixture - Album', exc)
         self.assertEqual(events[0]['database_operation'], 'write')
-        self.assertFalse(events[0]['exc_info'])
+        self.assertNotIn('exc_info', events[0])
         self.assertNotIn('private-token', repr(events))
         self.assertNotIn('INSERT INTO', repr(events))
 

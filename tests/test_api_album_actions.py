@@ -93,7 +93,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
+                "album_metadata_service.get_album_metadata",
                 return_value={
                     "artist": "Artist",
                     "name": "Canonical Title",
@@ -130,7 +130,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 }
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
+                "album_metadata_service.get_album_metadata",
                 side_effect=update_identity_during_lookup,
             ):
                 response = client.post(f"/api/users/sample-profile/albums/{album_id}/refresh-metadata")
@@ -148,7 +148,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, album_id, _ = self._client(temp_dir)
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
+                "album_metadata_service.get_album_metadata",
                 side_effect=LookupError("No metadata returned."),
             ):
                 response = client.post(f"/api/users/sample-profile/albums/{album_id}/refresh-metadata")
@@ -392,7 +392,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 created = client.post("/api/users/sample-profile/albums", json=payload)
 
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
+                "album_metadata_service.get_album_metadata",
                 return_value=canonical_metadata,
             ):
                 refreshed = client.post(
@@ -509,11 +509,10 @@ class ApiAlbumActionTests(unittest.TestCase):
             self.assertEqual(edited.json()["album_key"], edition_key)
             self.assertEqual(edited.json()["label"], "Edited Label")
 
-            with sessions() as session:
-                library = AlbumLibrary(session, UserRepository(session).require_user_by_slug("sample-profile"))
-                self.assertEqual(library.replace_catalog_metadata_for_refresh(
-                    edition_key, {**metadata, "label": "Refreshed Label"},
-                ), edition_key)
+            with patch("album_metadata_service.get_album_metadata", return_value={**metadata, "label": "Refreshed Label"}):
+                refreshed = client.post(f"/api/users/sample-profile/albums/{edition_id}/refresh-metadata")
+            self.assertEqual(refreshed.status_code, 200, refreshed.text)
+            self.assertEqual(refreshed.json()["album_key"], edition_key)
             records = client.get("/api/users/sample-profile/album-state").json()["completed_albums"]
             self.assertEqual(records["Artist - Old Title"]["listen_history"], ["2026-04-01T10:00:00.000Z"])
             edition = records[edition_key]
@@ -700,7 +699,7 @@ class ApiAlbumActionTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 404)
 
-    def test_refresh_duplicate_album_merges_listens_and_deletes_source(self):
+    def test_refresh_duplicate_album_merges_only_the_selected_profile(self):
         state = sample_album_state()
         state["completed_albums"] = {
             "The Jimi Hendrix Experience - Electric Ladyland": {
@@ -708,12 +707,16 @@ class ApiAlbumActionTests(unittest.TestCase):
                 "name": "Electric Ladyland",
                 "release_group_mbid": "canonical-release-group",
                 "source": "musicbrainz",
+                "label": "Target label",
+                "local_image_path": "artwork/target.jpg",
                 "listen_history": ["2026-03-01T10:00:00.000Z"],
             },
             "Jimi Hendrix - Electric Ladyland": {
                 "artist": "Jimi Hendrix",
                 "name": "Electric Ladyland",
                 "source": "unknown",
+                "label": "Source label",
+                "local_image_path": "artwork/source.jpg",
                 "listen_history": ["2026-04-18T23:36:49.796Z"],
             },
         }
@@ -728,8 +731,14 @@ class ApiAlbumActionTests(unittest.TestCase):
                 "The Jimi Hendrix Experience - Electric Ladyland"
             ]["id"]
 
+            with client.app.state.session_factory() as session:
+                other = UserRepository(session).stage_user(slug="other", display_name="Other")
+                library = AlbumLibrary(session, other)
+                library.add_listen(duplicate_id, "2026-04-20T00:00:00.000Z")
+                library.add_listen(canonical_id, "2026-04-21T00:00:00.000Z")
+
             with patch(
-                "backend.app.services.metadata_refresh_logging.metadata_refresh_service.metadata_service.get_album_metadata",
+                "album_metadata_service.get_album_metadata",
                 return_value={
                     "artist": "The Jimi Hendrix Experience",
                     "name": "Electric Ladyland",
@@ -741,6 +750,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                 response = client.post(f"/api/users/sample-profile/albums/{duplicate_id}/refresh-metadata")
 
             refreshed_state = client.get("/api/users/sample-profile/album-state").json()
+            other_state = client.get("/api/users/other/album-state").json()["completed_albums"]
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -748,6 +758,8 @@ class ApiAlbumActionTests(unittest.TestCase):
         self.assertEqual(payload["artist"], "The Jimi Hendrix Experience")
         self.assertEqual(payload["name"], "Electric Ladyland")
         self.assertEqual(payload["release_year"], 1968)
+        self.assertEqual(payload["label"], "Source label")
+        self.assertEqual(payload["image_url"], "/media/artwork/source.jpg")
         self.assertEqual(
             payload["listen_history"],
             ["2026-03-01T10:00:00.000Z", "2026-04-18T23:36:49.796Z"],
@@ -760,6 +772,12 @@ class ApiAlbumActionTests(unittest.TestCase):
             "Jimi Hendrix - Electric Ladyland",
             refreshed_state["completed_albums"],
         )
+
+        source = other_state["Jimi Hendrix - Electric Ladyland"]
+        target = other_state["The Jimi Hendrix Experience - Electric Ladyland"]
+        self.assertEqual(source["listen_history"], ["2026-04-20T00:00:00.000Z"])
+        self.assertEqual(target["listen_history"], ["2026-04-21T00:00:00.000Z"])
+        self.assertEqual(target["label"], "Source label")
 
     def test_delete_album_removes_album_and_listens(self):
         with tempfile.TemporaryDirectory() as temp_dir:

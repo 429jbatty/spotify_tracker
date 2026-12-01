@@ -1,15 +1,20 @@
 import unittest
 import os
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
 from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 
-import metadata_refresh_service as refresh
+from one_time_scripts import _refresh_metadata as refresh
 from backend.app.album_identity import normalized_artist_title_identity
-from backend.app.database.models import Album
-from backend.app.job_database import job_session
+from backend.app.database.models import Album, AlbumCreditFact
+from backend.app.database.repositories.album_library import AlbumLibrary
+from backend.app.database.repositories.credit_repository import CreditRepository
+from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.job_database import job_session, job_session_factory
 from tests.database_helpers import load_profile_album_state, seed_profile_album_state
 
 
@@ -39,12 +44,21 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def _refresh_one(self, *, user_slug, key=None, artist=None, album=None):
+        with (
+            patch.object(refresh, "REFRESH_ALL", False),
+            patch.object(refresh, "CONTINUE_ON_ERROR", False),
+            patch.object(refresh, "ALBUM_KEYS", [key] if key else []),
+            patch.object(refresh, "ALBUMS", [] if key else [{"artist": artist, "album": album}]),
+        ):
+            return refresh.refresh_configured_albums(user_slug)[0]
+
     def test_refresh_album_preserves_listen_history_and_replaces_metadata(self):
         state = state_with_album()
 
         seed_profile_album_state(state, user_slug="sample-profile")
         with patch(
-            "metadata_refresh_service.metadata_service.get_album_metadata",
+            "album_metadata_service.get_album_metadata",
             return_value={
                 "artist": "Artist",
                 "name": "Old Title",
@@ -53,7 +67,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
                 "source": "musicbrainz",
             },
         ) as get_album_metadata:
-            result = refresh.refresh_album_and_save(
+            result = self._refresh_one(
                 user_slug="sample-profile",
                 artist="Artist",
                 album="Old Title",
@@ -83,7 +97,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
 
         seed_profile_album_state(state, user_slug="sample-profile")
         with patch(
-            "metadata_refresh_service.metadata_service.get_album_metadata",
+            "album_metadata_service.get_album_metadata",
             return_value={
                 "artist": "Artist",
                 "name": "Old Title",
@@ -93,7 +107,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
                 "source": "musicbrainz",
             },
         ):
-            result = refresh.refresh_album_and_save(
+            result = self._refresh_one(
                 user_slug="sample-profile",
                 artist="Artist",
                 album="Old Title",
@@ -119,7 +133,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
 
         seed_profile_album_state(state, user_slug="sample-profile")
         with patch(
-            "metadata_refresh_service.metadata_service.get_album_metadata",
+            "album_metadata_service.get_album_metadata",
             return_value={
                 "artist": "Artist",
                 "name": "Old Title",
@@ -127,7 +141,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
                 "source": "musicbrainz",
             },
         ):
-            refresh.refresh_album_and_save(
+            self._refresh_one(
                 user_slug="sample-profile",
                 artist="Artist",
                 album="Old Title",
@@ -144,14 +158,14 @@ class MetadataRefreshServiceTests(unittest.TestCase):
 
         seed_profile_album_state(state, user_slug="sample-profile")
         with patch(
-            "metadata_refresh_service.metadata_service.get_album_metadata",
+            "album_metadata_service.get_album_metadata",
             return_value={
                 "artist": "Artist",
                 "name": "Canonical Title",
                 "source": "musicbrainz",
             },
         ):
-            result = refresh.refresh_album_and_save(
+            result = self._refresh_one(
                 user_slug="sample-profile",
                 key="Artist - Old Title",
             )
@@ -192,10 +206,10 @@ class MetadataRefreshServiceTests(unittest.TestCase):
 
         seed_profile_album_state(state, user_slug="sample-profile")
         with patch(
-            "metadata_refresh_service.metadata_service.get_album_metadata",
+            "album_metadata_service.get_album_metadata",
             side_effect=fake_metadata,
         ):
-            results = refresh.refresh_all_albums_and_save(user_slug="sample-profile")
+            results = refresh.refresh_configured_albums("sample-profile")
 
         self.assertEqual(len(results), 2)
         self.assertEqual([result.refreshed for result in results], [True, False])
@@ -207,7 +221,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
 
         seed_profile_album_state(state, user_slug="sample-profile")
         with patch(
-            "metadata_refresh_service.metadata_service.get_album_metadata",
+            "album_metadata_service.get_album_metadata",
             return_value={
                 "artist": "Wrong Artist",
                 "name": "Wrong Album",
@@ -216,7 +230,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
                 "_musicbrainz_match": {"confidence": 60},
             },
         ):
-            results = refresh.refresh_all_albums_and_save(user_slug="sample-profile")
+            results = refresh.refresh_configured_albums("sample-profile")
 
         album = load_profile_album_state("sample-profile")["completed_albums"]["Artist - Old Title"]
 
@@ -231,7 +245,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         seed_profile_album_state(state_with_album(), user_slug="sample-profile")
 
         with patch(
-            "metadata_refresh_service.metadata_service.get_album_metadata",
+            "album_metadata_service.get_album_metadata",
             return_value={
                 "artist": "Artist",
                 "name": "Canonical Title",
@@ -242,7 +256,7 @@ class MetadataRefreshServiceTests(unittest.TestCase):
             "backend.app.database.repositories.album_state.AlbumStateRepository.load",
             side_effect=AssertionError("load_state should not be called"),
         ):
-            result = refresh.refresh_album_and_save(user_slug="sample-profile", key="Artist - Old Title")
+            result = self._refresh_one(user_slug="sample-profile", key="Artist - Old Title")
 
         loaded = load_profile_album_state("sample-profile")
 
@@ -282,11 +296,11 @@ class MetadataRefreshServiceTests(unittest.TestCase):
             }
 
         with patch(
-            "metadata_refresh_service.metadata_service.get_album_metadata",
+            "album_metadata_service.get_album_metadata",
             side_effect=rename_during_lookup,
         ):
-            with self.assertRaisesRegex(KeyError, "Album key not found: Artist - Old Title"):
-                refresh.refresh_album_and_save(user_slug="sample-profile", artist="artist", album="old title")
+            with self.assertRaisesRegex(ValueError, "album changed during metadata lookup"):
+                self._refresh_one(user_slug="sample-profile", artist="artist", album="old title")
 
         completed = load_profile_album_state("sample-profile")["completed_albums"]
         self.assertEqual(list(completed), ["Artist - Concurrent Title"])
@@ -314,10 +328,10 @@ class MetadataRefreshServiceTests(unittest.TestCase):
             }
 
         with patch(
-            "metadata_refresh_service.metadata_service.get_album_metadata",
+            "album_metadata_service.get_album_metadata",
             side_effect=update_identity_during_lookup,
         ):
-            result = refresh.refresh_album_and_save(user_slug="sample-profile", key=key)
+            result = self._refresh_one(user_slug="sample-profile", key=key)
 
         self.assertTrue(result.refreshed)
         with job_session(initialize=False) as session:
@@ -345,13 +359,13 @@ class MetadataRefreshServiceTests(unittest.TestCase):
         seed_profile_album_state(state, user_slug="sample-profile")
 
         with patch(
-            "metadata_refresh_service.metadata_service.get_album_metadata",
+            "album_metadata_service.get_album_metadata",
             side_effect=fake_metadata,
         ), patch(
             "backend.app.database.repositories.album_state.AlbumStateRepository.load",
             side_effect=AssertionError("load_state should not be called"),
         ):
-            results = refresh.refresh_all_albums_and_save(user_slug="sample-profile")
+            results = refresh.refresh_configured_albums("sample-profile")
 
         loaded = load_profile_album_state("sample-profile")
 
@@ -364,6 +378,78 @@ class MetadataRefreshServiceTests(unittest.TestCase):
             ],
             ["2026-04-01T10:00:00.000Z"],
         )
+
+
+    def test_configured_batch_rejects_changed_candidate_before_its_lookup(self):
+        state = state_with_album()
+        state["completed_albums"]["Second Artist - Album"] = {
+            "artist": "Second Artist", "name": "Album", "release_year": 1998,
+        }
+        seed_profile_album_state(state, user_slug="sample-profile")
+
+        with job_session_factory(initialize=False) as sessions:
+            pool = sessions.kw["bind"].pool
+
+            def refresh_first(*_args, **_kwargs):
+                self.assertEqual(pool.checkedout(), 0)
+                with sessions() as other:
+                    library = AlbumLibrary(other, UserRepository(other).require_user_by_slug("sample-profile"))
+                    target = library.find_for_refresh(key="Second Artist - Album")
+                    library.patch_metadata(target.id, {"name": "Different Title"})
+                return {"release_year": 2001}
+
+            with (
+                patch.object(refresh, "job_session_factory", return_value=nullcontext(sessions)),
+                patch.object(refresh, "REFRESH_ALL", False),
+                patch.object(refresh, "ALBUM_KEYS", ["Artist - Old Title", "Second Artist - Album"]),
+                patch.object(refresh, "ALBUMS", []),
+                patch("album_metadata_service.get_album_metadata", side_effect=refresh_first) as remote,
+            ):
+                results = refresh.refresh_configured_albums("sample-profile")
+
+        remote.assert_called_once_with("Artist", "Old Title", spotify_url=None)
+        self.assertEqual([result.refreshed for result in results], [True, False])
+        self.assertEqual((results[1].key, results[1].album), ("Second Artist - Album", "Album"))
+        self.assertIn("album changed", results[1].error)
+        records = load_profile_album_state("sample-profile")["completed_albums"]
+        self.assertEqual(records["Second Artist - Different Title"]["release_year"], 1998)
+
+    def test_batch_rolls_back_metadata_and_credit_facts_then_continues(self):
+        state = state_with_album()
+        state["completed_albums"]["Artist - Old Title"]["tracklist"] = [
+            {"title": "Original", "credits": [["Original Producer", "producer"]]},
+        ]
+        state["completed_albums"]["Second Artist - Album"] = {
+            "artist": "Second Artist", "name": "Album", "release_year": 1998,
+        }
+        seed_profile_album_state(state, user_slug="sample-profile")
+        with job_session(initialize=False) as session:
+            failed_id = session.scalar(select(Album.id).where(Album.album_key == "Artist - Old Title"))
+
+        stage = CreditRepository.stage_changed_album_credits
+
+        def fail_after_projection(repository, ids):
+            stage(repository, ids)
+            if ids == [failed_id]:
+                raise IntegrityError("UPDATE private_record", ("private-token",), RuntimeError("private-body"))
+
+        with (
+            patch.object(CreditRepository, "stage_changed_album_credits", fail_after_projection),
+            patch("album_metadata_service.get_album_metadata", return_value={
+                "release_year": 2001,
+                "tracklist": [{"title": "Updated", "credits": [["New Producer", "producer"]]}],
+            }),
+        ):
+            results = refresh.refresh_configured_albums("sample-profile")
+
+        self.assertEqual([result.refreshed for result in results], [False, True])
+        self.assertEqual(results[0].error, "Metadata refresh failed (IntegrityError).")
+        with job_session(initialize=False) as session:
+            self.assertEqual(session.get(Album, failed_id).release_year, 1999)
+            producer = session.scalar(select(AlbumCreditFact.person_name).where(AlbumCreditFact.album_id == failed_id))
+            self.assertEqual(producer, "Original Producer")
+            second = session.scalar(select(Album).where(Album.album_key == "Second Artist - Album"))
+            self.assertEqual(second.release_year, 2001)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.routers import imports
-from backend.app.services import metadata_refresh_logging
+import album_metadata_service
 from backend.app.services.auth import entrypoints as auth
 from backend.app.services.imports import lastfm, review, spotify_source
 from backend.app.services.lastfm_import_client import LastfmFetchResult
@@ -108,7 +108,7 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
                             self.unbind_listener()
                     return {"artist": artist, "name": title, "label": "Old metadata result"}
 
-                with patch.object(metadata_refresh_logging.metadata_refresh_service.metadata_service, "get_album_metadata", side_effect=refresh):
+                with patch.object(album_metadata_service, "get_album_metadata", side_effect=refresh):
                     response = self.client.post(
                         f"/api/users/listener/albums/{album_id}/refresh-metadata", headers=self.listener_headers,
                     )

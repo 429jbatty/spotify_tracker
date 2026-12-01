@@ -1,12 +1,13 @@
 import argparse
 import json
-import logging
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-import metadata_refresh_service as refresh_service
 from backend.app.config import get_settings
+from backend.app.job_database import job_session_factory
+from backend.app.logging_config import configure_logging
+from backend.app.services.metadata import entrypoints as refresh
 
 # Edit these values, then run:
 # ./.venv/bin/python -m one_time_scripts._refresh_metadata
@@ -71,60 +72,70 @@ def _status_counts(results):
     return counts
 
 
+@dataclass
+class RefreshResult:
+    key: str
+    artist: str
+    album: str
+    refreshed: bool
+    error: str | None = None
+    status: str = ""
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class SelectionFailure:
+    result: RefreshResult
+    error: Exception
+
+
+def _failure(key: str, artist: str, title: str, error: Exception) -> RefreshResult:
+    status, detail = refresh.refresh_failure(error)
+    return RefreshResult(key, artist, title, False, error=detail, status=status)
+
+
+def _configured_selections(session, profile):
+    selectors = [(key, None, None, None) for key in ALBUM_KEYS]
+    selectors.extend((None, row["artist"], row["album"], row.get("spotify_url")) for row in ALBUMS)
+    for key, artist, title, spotify_url in selectors:
+        try:
+            selection = refresh.select_operator_album(session, profile, key=key, artist=artist, title=title)
+        except (KeyError, ValueError) as exc:
+            result = _failure(key or f"{artist} - {title}", artist or "", title or "", exc)
+            yield SelectionFailure(result, exc), None
+        else:
+            yield selection, spotify_url
+
+
 def refresh_configured_albums(user_slug: str):
     results = []
+    with job_session_factory() as sessions:
+        with sessions() as session:
+            profile = refresh.pin_operator_profile(session, user_slug)
+            if REFRESH_ALL:
+                planned = [(selection, None) for selection in refresh.select_operator_library(session, profile)]
+            else:
+                planned = list(_configured_selections(session, profile))
 
-    if REFRESH_ALL:
-        results = refresh_service.refresh_all_albums_and_save(
-            user_slug=user_slug, continue_on_error=CONTINUE_ON_ERROR,
-        )
-    else:
-        for key in ALBUM_KEYS:
+        for selection, spotify_url in planned:
+            if isinstance(selection, SelectionFailure):
+                if not CONTINUE_ON_ERROR:
+                    raise selection.error
+                results.append(selection.result)
+                continue
             try:
-                result = refresh_service.refresh_album_and_save(user_slug=user_slug, key=key)
+                result = refresh.refresh_operator_album(sessions, profile, selection, spotify_url=spotify_url)
             except Exception as exc:
                 if not CONTINUE_ON_ERROR:
                     raise
-                results.append(
-                    refresh_service.RefreshResult(
-                        key=key,
-                        artist="",
-                        album="",
-                        refreshed=False,
-                        error=str(exc),
-                        status=refresh_service.classify_refresh_error(exc),
-                    )
-                )
+                results.append(_failure(selection.target.album_key, selection.artist, selection.title, exc))
             else:
-                results.append(result)
-
-        for album_request in ALBUMS:
-            artist = album_request["artist"]
-            album = album_request["album"]
-            spotify_url = album_request.get("spotify_url")
-            key = f"{artist} - {album}"
-
-            try:
-                result = refresh_service.refresh_album_and_save(
-                    user_slug=user_slug, artist=artist,
-                    album=album,
-                    spotify_url=spotify_url,
-                )
-            except Exception as exc:
-                if not CONTINUE_ON_ERROR:
-                    raise
-                results.append(
-                    refresh_service.RefreshResult(
-                        key=key,
-                        artist=artist,
-                        album=album,
-                        refreshed=False,
-                        error=str(exc),
-                        status=refresh_service.classify_refresh_error(exc),
-                    )
-                )
-            else:
-                results.append(result)
+                record = result.record
+                results.append(RefreshResult(
+                    record["album_key"], record["artist"], record["name"], True,
+                    status="refreshed_with_warnings" if result.warnings else "refreshed",
+                    warnings=result.warnings,
+                ))
 
     return results
 
@@ -133,11 +144,7 @@ def main():
     parser = argparse.ArgumentParser(description="Refresh metadata for a profile library.")
     parser.add_argument("--user-slug", required=True)
     args = parser.parse_args()
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s | %(levelname)s | %(message)s",
-    )
-    logging.getLogger("musicbrainzngs").setLevel(logging.WARNING)
+    configure_logging()
 
     if not REFRESH_ALL and not ALBUM_KEYS and not ALBUMS:
         raise SystemExit("Set REFRESH_ALL=True or add entries to ALBUM_KEYS/ALBUMS.")

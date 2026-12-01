@@ -91,6 +91,12 @@ The post-import artwork start log reports `album_count` for all linked albums
 and `selected_album_count` for the bounded backfill scope. Checkpoint or warning
 write failures include sanitized database diagnostics.
 
+Persisted metadata refresh emits `album_metadata_refreshed` after commit with the
+selected album ID and warning count. A failed lookup or update emits
+`album_metadata_refresh_failed` with the selection key, status, error type, and
+sanitized database diagnostics when available. Maintenance commands log to
+stderr and write reports to stdout or their documented output files.
+
 ## Bind context to a unit of work
 
 Structlog's `merge_contextvars` processor and a context manager attach identifiers to compatible log events

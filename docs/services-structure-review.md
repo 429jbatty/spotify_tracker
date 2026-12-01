@@ -1,7 +1,7 @@
 # Services structure review
 
-**Status: service destination map proposed. Tracking, Connections, artwork and
-authentication have been implemented.**
+**Status: service destination map proposed. Tracking, Connections, artwork,
+authentication, and persisted metadata refresh have been implemented.**
 The original review covered all 38 application
 modules under `backend/app/services/` (41 Python files including package markers).
 This is a destination map for future workflow work, not authorization for an
@@ -82,6 +82,7 @@ backend/app/
       normalization.py
       spotify_archive.py
     metadata/
+      entrypoints.py
       lookup.py
       resolver.py
       refresh.py
@@ -147,7 +148,7 @@ to the same folder unless they start with `backend/app/`.
 | `imports/spotify_completion.py`, `imports/spotify_diagnostics.py`, `imports/spotify_source.py`, `imports/track_matching.py` | Keep in imports; do not merge ZIP completion rules with live tracking |
 | Former `auth_service.py` | Replaced by `auth/` and `clients/google_auth.py`. |
 | `manual_album_service.py`, `user_activity_logging.py` | `library/manual.py`, `library/activity.py` |
-| `metadata_refresh_logging.py` | `metadata/refresh.py`; it owns a guarded refresh workflow, not only logging |
+| Former `metadata_refresh_logging.py` and root `metadata_refresh_service.py` | [One persisted refresh workflow](musicbrainz.md#persisted-metadata-refresh-design) under `metadata/`, for the editor and maintenance commands. |
 | Former `artwork_cache_service.py`, `artwork_backfill_service.py` | Moved to `artwork/cache.py` and `artwork/backfill.py`, with public operations in `artwork/entrypoints.py`. `artwork/maintenance.py` coordinates catalog caching and guarded updates. |
 | Former `artwork_static_files.py` | Moved to `backend/app/artwork_static_files.py`, outside services. |
 | Former `credit_intelligence_service.py` | Replaced by the `connections/` feature modules shown above |
@@ -159,10 +160,10 @@ The mapping accounts for all 38 non-marker modules.
 
 ## Shared dependencies and exceptions
 
-- Root `album_metadata_service.py`, `musicbrainz_resolver.py`, and
-  `metadata_refresh_service.py` are inputs to shared metadata relocation.
-  Root `musicbrainz_client.py` belongs with provider clients. None belongs
-  beneath live tracking; manual creation, imports, and artwork also use them.
+- Root `album_metadata_service.py` and `musicbrainz_resolver.py` are inputs
+  to shared lookup relocation. Root `musicbrainz_client.py` belongs with
+  provider clients. Manual creation, imports, and artwork also use these
+  shared boundaries.
 - `backend/app/credit_projection.py` remains below services because repositories
   use its pure calculations too.
 - Transaction mechanics remain in database infrastructure; profile-authority
@@ -181,12 +182,15 @@ The mapping accounts for all 38 non-marker modules.
 - No architectural blocker was found in the tracking-first proposal.
 - The [tracking plan](spotify-tracking-structure-proposal.md) covers the
   implemented per-run fact deduplication and completed-state retirement.
-- Shared metadata and MusicBrainz relocation remain later work.
+- [Persisted metadata refresh](musicbrainz.md#persisted-metadata-refresh-design)
+  is implemented. Shared lookup and MusicBrainz client relocation follow
+  separately.
 - Independently review remaining imports and metadata as their workflows
   are touched. This broad review does not add those redesigns to group 3.
 - Keep mechanical moves separately reviewable from behavior-sensitive extractions.
   Preserve the explicit requirements of each workflow plan; update callers and
   mock targets, and intentionally revise tests when supported behavior changes.
 
-This map records the completed tracking, Connections, artwork and authentication
-work and the proposed destinations for the remaining workflows.
+This map records the completed tracking, Connections, artwork, authentication
+and persisted metadata refresh work and the proposed destinations for the
+remaining workflows.

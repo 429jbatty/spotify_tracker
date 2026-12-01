@@ -3,8 +3,9 @@
 Album metadata and artwork are retrieved from MusicBrainz and the Cover Art
 Archive. The frontend should not call MusicBrainz directly.
 
-This document describes current metadata lookup and the implemented
-[artwork workflow design](#artwork-workflow-design).
+This document describes current metadata lookup,
+[persisted refresh](#persisted-metadata-refresh-design), and
+[artwork workflows](#artwork-workflow-design).
 
 ## Main Modules
 
@@ -17,8 +18,9 @@ This document describes current metadata lookup and the implemented
 - `album_metadata_service.py`: public metadata entry points, tracklist/credit
   extraction, and album-record shaping. The fixture benchmark also uses its
   enriched-release selection helper.
-- `metadata_refresh_service.py`: refresh orchestration that updates stored
-  metadata while preserving listen history and user data.
+- `backend/app/services/metadata/entrypoints.py`: owner and operator
+  operations for persisted refresh. `services/metadata/refresh.py` applies
+  the lookup result at a guarded library checkpoint.
 - `backend/app/services/artwork/entrypoints.py`: public operations for backfill
   and catalog caching.
 - `backend/app/services/artwork/cache.py`: downloads remote artwork
@@ -112,8 +114,128 @@ but skips cover art lookup. The importer mainly needs `primary_type`, confidence
 diagnostics, and `tracklist` to decide whether a candidate Last.fm session is a
 completed album listen.
 
-Because this path writes into `album_metadata_cache`, a bad or empty result can
-become a persistent negative cache hit for later imports.
+The import workflow can persist this result in `album_metadata_cache`. Its
+matching and cache policy determine when later imports reuse the result.
+
+## Persisted Metadata Refresh Design
+
+**Status: implemented.** Refresh an album already in a profile's library by
+applying a confident provider result to the latest shared catalog row. Adopt
+canonical metadata and rebuild credit facts together. Preserve the profile's
+listens and feedback, including when refresh resolves to a duplicate.
+
+| Capability | Current caller | Workflow |
+| --- | --- | --- |
+| Refresh from the album editor | `AlbumMetadataActions` → `POST /api/users/{user_slug}/albums/{album_id}/refresh-metadata` | Checks profile ownership and returns a `CompletedAlbum`. |
+| Refresh a selection or a library | `make refresh-metadata` → `_refresh_metadata.py` | Selects by key, artist/title, or whole library. Reports each result and can continue after errors. |
+| Refresh selected duplicate or credit samples | `_dedupe_albums.py --refresh-candidates` and `_credit_refresh_experiment.py --apply` | Use the same guarded operation by album ID. Each script owns selection, dry runs, analysis, and reporting. |
+| Look up metadata for a new album | Manual album creation and Spotify tracking preparation | These callers own fallbacks and decide when to attach metadata. |
+| Find a candidate tracklist or missing cover | Last.fm matching/cache and artwork backfill | Matching uses a no-cover lookup, and artwork uses existing MBIDs to find covers. Each retains its own persistence and retry behavior. |
+
+The four refresh callers share a guarded write operation. They close the
+selection session before the provider request, then merge into the current
+catalog row. The previous dedupe and credit paths could overwrite edits
+with a pre-request record. Benchmark and audit commands that only analyze
+lookup or credit data keep their inputs and outputs.
+
+### Boundaries
+
+- `services/metadata/entrypoints.py` exposes owner refresh and trusted operator
+  refresh. The owner receives the existing `AuthorizedProfile` and app session
+  factory. Commands pin a selected profile and use a job session factory for
+  refresh. The operations support album ID, key and artist/title selection,
+  returning the committed record and any warnings. Commands own bulk iteration
+  and report formatting.
+- `services/metadata/refresh.py` owns the read, lookup and write sequence. It
+  keeps the confidence gate, merge rules and error classification in one place.
+  It uses the shared MusicBrainz lookup and replaces the separate root refresh
+  module and route logging adapter.
+- `AlbumLibrary` owns membership, replacement or same-profile merge, and its
+  committed record. `AlbumCatalog` still checks keys and resolves shared
+  identities. `CreditRepository` still stages derived credit facts in that
+  transaction. The by-ID `replace_metadata` checkpoint requires source
+  membership and checks canonical target membership before staging enrichment.
+
+### Read, lookup and checkpoint
+
+1. Start a read snapshot and resolve the profile and source album. The HTTP
+   path checks current owner authority. The command path pins the selected
+   profile ID and UUID for the operation, without treating it as web owner
+   authorization. Keep the existing selector precedence of explicit key, exact
+   artist/title key, then case-insensitive supplied fields with an ambiguity
+   error. Copy the existing `AlbumTarget` identity and lookup artist/title into
+   scalar values, then close the read session. A missing or foreign album makes
+   no provider call. For whole-library work, pin the profile once and snapshot
+   the member targets in album-key order. Check each planned identity before
+   lookup so a renamed or merged key cannot select an unrelated replacement.
+   Use one engine for the command and short sessions per album, and hold no
+   selection session across provider work.
+   Apply the same profile ID/UUID and `AlbumTarget` pinning to preselected
+   dedupe and credit-experiment candidates, including across engine lifetimes.
+   Recheck before each lookup; skip foreign or changed targets without calling
+   the provider. Close the dedupe report's outer session before provider work.
+2. Resolve full metadata, with the current optional Spotify URL hint, outside
+   any database session. Use `CANONICAL_AUTO_APPLY_CONFIDENCE` and preserve the
+   distinction between no match, low confidence and network failure. Cover art
+   failure remains nonfatal when metadata resolves. No result or a rejected
+   result gets no write session. Reuse the current provider retry and request
+   budgets and keep the batch sequential. Manual fallback, tracking, import
+   confidence and cache policy continue to belong to those callers.
+3. Open a fresh write session, acquire the SQLite write lock and reload the
+   profile and member album. Use the existing owner guard for the API. Check
+   the same profile lifetime for commands and the same `AlbumTarget` fields for
+   all callers. Reject changed identities or lost membership before preparing
+   the update. Merge against `catalog_record(current)`, giving an explicit
+   non-null provider value precedence under the existing rules. Preserve fields
+   the provider omits or returns as null, and keep the current local artwork
+   path and manual input identity. A newly supplied image URL updates the
+   remote URL when the provider does not supply it separately. Keep warnings in
+   the operation or report result. They are diagnostics and do not belong in
+   the stored album JSON.
+4. Call one `AlbumLibrary.replace_metadata` checkpoint. Keep its current key
+   preservation for unchanged artist/title and identity conflict checks. If
+   the canonical result resolves to a different album, require both memberships
+   before changing the target or its facts. Keep the established library merge
+   behavior for deduplicating listens, combining tags, choosing feedback and
+   relinking the selected profile's imported events. Existing catalog
+   enrichment rules govern copying source metadata to a canonical target. This
+   can apply nonempty source fields, including local artwork and manual input
+   identity, to that target even when the provider omits them; preserve that
+   existing merge policy in this slice rather than claiming destination fields
+   are protected by the ordinary replacement omission rule.
+   Other profiles retain their memberships and history. Save the shared metadata
+   and its credit facts atomically. Close or roll back a failed write session
+   before reporting or moving on to another album. Log success only after commit.
+
+Preserve the owner's existing 404 for a missing source at selection or an
+unavailable merge target, 502 for no usable result, and 409 for changed target
+or owner authority and album key conflicts. Use the existing route handling for
+other persistence or provider failures. Preserve the command report's status
+categories for low confidence, no match, duplicate key, network failure and
+general failure. A batch failure describes the originally selected album using
+its captured display values. Keep the success and failure event names, report
+sanitized database diagnostics, and omit raw provider inputs and payloads
+under the [logging guide](logging.md#sensitive-data).
+
+### Validation and follow-on
+
+Tests exercise the editor route and maintenance adapters with mocked MusicBrainz
+responses and disposable SQLite. They cover preserved null and omitted fields,
+concurrent edits, stale targets, owner and profile replacement, scoped album
+merges, and Spotify edition keys. They verify that provider calls run without a
+checked-out SQLite connection and that failed credit projection rolls back both
+album metadata and credit changes before the batch continues.
+
+The full backend suite ran 462 tests with one opt-in live test skipped. The
+resolver fixture benchmark returned seven correct selections and seven
+correct automatic-apply decisions across seven cases.
+
+Review the shared lookup slice separately. It should give canonical and
+import-matching lookup a stable metadata entry point and put provider transport
+under clients, following the [services map](services-structure-review.md).
+Use the call inventory above to migrate manual creation, tracking and Last.fm
+without merging their acceptance policies. Review unused provider wrappers,
+the process-wide socket timeout and candidate request costs in that slice.
 
 ## Full Lookup Flow: `get_album_metadata`
 
