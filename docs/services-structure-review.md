@@ -139,7 +139,7 @@ to the same folder unless they start with `backend/app/`.
 | Former `spotify_tracking/derive.py` | Replaced by `spotify_tracking/preparation.py` and provider-free rules in `completion.py`. |
 | `spotify_access_service.py` | Keep the small shared live-sync eligibility policy |
 | `spotify_oauth_service.py` | Keep the distinct connection workflow for now |
-| `spotify_catalog_service.py` | Eventually `backend/app/clients/spotify_catalog.py`; retain application credentials |
+| Former `spotify_catalog_service.py` | Moved to `backend/app/clients/spotify_catalog.py`; retains application credentials |
 | Former `lastfm_import_client.py` | Moved to `imports/lastfm_client.py`; retain its import-owned normalized-event contract |
 | Former `import_service.py` | Moved to `imports/entrypoints.py`, retaining runner and outcome responsibilities |
 | Former `import_parsers.py` | Moved to `imports/normalization.py`; owns import records and normalization |

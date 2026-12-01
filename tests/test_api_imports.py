@@ -33,7 +33,7 @@ from backend.app.database.models import (
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.job_database import job_session
-from backend.app.services import spotify_catalog_service
+from backend.app.clients import spotify_catalog
 from backend.app.services.imports import entrypoints as import_service
 from backend.app.services.imports.events import SPOTIFY_IMPORT_SOURCE, parse_timestamp, utc_now
 from backend.app.services.imports.metadata import album_metadata_cache_key, write_album_metadata_cache
@@ -445,7 +445,7 @@ class ApiImportTests(unittest.TestCase):
         resolved = {}
         for index, row in enumerate(rows, start=1):
             uri = row["spotify_track_uri"]
-            resolved[uri] = spotify_catalog_service.SpotifyCatalogTrack(
+            resolved[uri] = spotify_catalog.SpotifyCatalogTrack(
                 track_uri=uri,
                 track_id=uri.removeprefix("spotify:track:"),
                 track_name=row["master_metadata_track_name"],
@@ -814,8 +814,8 @@ class ApiImportTests(unittest.TestCase):
             client, database_url = self._client(temp_dir, state=seeded_state)
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
-                side_effect=spotify_catalog_service.SpotifyCatalogUnavailable("mocked"),
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
+                side_effect=spotify_catalog.SpotifyCatalogUnavailable("mocked"),
             ) as catalog_lookup, patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
                 return_value=None,
@@ -1283,7 +1283,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 return_value=catalog,
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -1330,7 +1330,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 return_value=catalog,
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -1469,7 +1469,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 return_value=self._spotify_catalog_tracks(
                     rows,
                     album_id="spotify-dookie",
@@ -1609,7 +1609,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 return_value=self._spotify_catalog_tracks(
                     rows,
                     album_id="spotify-dookie",
@@ -1713,7 +1713,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 return_value={**first_catalog, **second_catalog},
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -1765,7 +1765,7 @@ class ApiImportTests(unittest.TestCase):
                 return catalog
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 side_effect=resolve,
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -1802,7 +1802,7 @@ class ApiImportTests(unittest.TestCase):
                 }
                 rows.append(row)
                 uri = row["spotify_track_uri"]
-                catalog[uri] = spotify_catalog_service.SpotifyCatalogTrack(
+                catalog[uri] = spotify_catalog.SpotifyCatalogTrack(
                     track_uri=uri,
                     track_id=f"partial-track-{index}",
                     track_name="Only Track",
@@ -1820,7 +1820,7 @@ class ApiImportTests(unittest.TestCase):
             zip_file = self._spotify_zip({"Streaming_History_Audio_0.json": rows})
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.spotify_catalog_service.resolve_tracks_by_uri",
+                "backend.app.clients.spotify_catalog.resolve_tracks_by_uri",
                 return_value=catalog,
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",

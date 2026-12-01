@@ -16,7 +16,7 @@ from backend.app.database.repositories import (
 )
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.schemas import ImportCommitResponse, ImportPreviewSummary
-from backend.app.services import spotify_catalog_service
+from backend.app.clients import spotify_catalog
 from backend.app.services.auth.entrypoints import begin_profile_write
 from backend.app.services.imports.normalization import clean_text
 from backend.app.services.imports.spotify_archive import (
@@ -152,7 +152,7 @@ def store_streaming_events(
                 **vars(row), "user_id": repository.user.id, "import_session_id": import_session.id,
                 "event_fingerprint": fingerprint,
                 "source_file": sourced_row.source_file, "source_index": sourced_row.source_index,
-                "spotify_track_id": spotify_catalog_service.spotify_track_id_from_uri(row.spotify_track_uri),
+                "spotify_track_id": spotify_catalog.spotify_track_id_from_uri(row.spotify_track_uri),
             })
             if not row.album_name:
                 summary.missing_album_rows += 1
@@ -191,8 +191,8 @@ def resolve_spotify_catalog_for_import(
         return
 
     try:
-        resolved = spotify_catalog_service.resolve_tracks_by_uri(track_uris)
-    except spotify_catalog_service.SpotifyCatalogUnavailable as exc:
+        resolved = spotify_catalog.resolve_tracks_by_uri(track_uris)
+    except spotify_catalog.SpotifyCatalogUnavailable as exc:
         summary.spotify_catalog_fallback_rows = import_spotify.fallback_count(
             session, repository.user.id, import_session.id,
         )
@@ -215,8 +215,8 @@ def resolve_spotify_catalog_for_import(
         return
 
     for row in rows:
-        uri = spotify_catalog_service.spotify_track_uri(
-            spotify_catalog_service.spotify_track_id_from_uri(row.spotify_track_uri)
+        uri = spotify_catalog.spotify_track_uri(
+            spotify_catalog.spotify_track_id_from_uri(row.spotify_track_uri)
         )
         catalog_track = resolved.get(uri or "")
         raw_payload = dict(row.raw_payload or {})

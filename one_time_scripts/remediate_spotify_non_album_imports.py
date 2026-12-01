@@ -23,7 +23,7 @@ from backend.app.database.models import (
     User,
     UserAlbum,
 )
-from backend.app.services import spotify_catalog_service
+from backend.app.clients import spotify_catalog
 
 
 SAFE_SPOTIFY_IMPORT_STATUSES = {"processed_album_listen", "resolved"}
@@ -50,14 +50,14 @@ class SpotifyNonAlbumFinding:
 
 ResolveTracks = Callable[
     [Iterable[str | None]],
-    dict[str, spotify_catalog_service.SpotifyCatalogTrack],
+    dict[str, spotify_catalog.SpotifyCatalogTrack],
 ]
 
 
 def audit_spotify_non_album_imports(
     session: Session,
     *,
-    resolve_tracks_by_uri: ResolveTracks = spotify_catalog_service.resolve_tracks_by_uri,
+    resolve_tracks_by_uri: ResolveTracks = spotify_catalog.resolve_tracks_by_uri,
 ) -> list[SpotifyNonAlbumFinding]:
     imported_rows = session.scalars(
         select(ImportedListeningEvent)
@@ -122,8 +122,8 @@ def audit_spotify_non_album_imports(
         source_events = [raw_events_by_id[raw_id] for raw_id in source_ids if raw_id in raw_events_by_id]
         uris = [event.spotify_track_uri for event in source_events if event.spotify_track_uri]
         resolved_tracks = [
-            resolved.get(spotify_catalog_service.spotify_track_uri(
-                spotify_catalog_service.spotify_track_id_from_uri(uri)
+            resolved.get(spotify_catalog.spotify_track_uri(
+                spotify_catalog.spotify_track_id_from_uri(uri)
             ) or "")
             for uri in uris
         ]

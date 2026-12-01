@@ -8,7 +8,7 @@ from backend.app.clients.spotify_user import SpotifyUserClient
 from backend.app.services.imports.candidate_results import log_candidate_outcomes
 from backend.app.services.imports.progress import empty_summary
 from backend.app.services.imports.spotify_source import resolve_spotify_catalog_for_import
-from backend.app.services.spotify_catalog_service import SpotifyCatalogUnavailable
+from backend.app.clients.spotify_catalog import SpotifyCatalogUnavailable
 
 
 class OperationalEventsTests(unittest.TestCase):
@@ -55,7 +55,7 @@ class OperationalEventsTests(unittest.TestCase):
         summary = empty_summary()
         with patch("backend.app.services.imports.spotify_source.import_spotify", autospec=True) as spotify_rows, \
              patch("backend.app.services.imports.spotify_source.append_import_log"), \
-             patch("backend.app.services.spotify_catalog_service.resolve_tracks_by_uri", side_effect=SpotifyCatalogUnavailable("offline")), \
+             patch("backend.app.clients.spotify_catalog.resolve_tracks_by_uri", side_effect=SpotifyCatalogUnavailable("offline")), \
              capture_logs() as events:
             spotify_rows.unresolved_catalog_rows.return_value = rows
             spotify_rows.fallback_count.return_value = 2
