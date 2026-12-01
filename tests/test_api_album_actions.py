@@ -1,7 +1,7 @@
 import tempfile
-import time
 import unittest
 from pathlib import Path
+from threading import BoundedSemaphore, Event
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -14,6 +14,7 @@ from backend.app.database.models import Album
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.services.library import manual
 
 
 def sample_album_state():
@@ -267,32 +268,36 @@ class ApiAlbumActionTests(unittest.TestCase):
         self.assertEqual(payload["entry_source"], "manual")
 
     def test_manual_album_creation_persists_when_metadata_lookup_times_out(self):
+        slots = BoundedSemaphore(1)
+        finish_lookup = Event()
+
+        def slow_metadata_lookup(*_args, **_kwargs):
+            if not finish_lookup.wait(timeout=5):
+                raise RuntimeError("Test did not release the lookup")
+            return {
+                "artist": "Canonical Artist", "name": "Canonical Album", "source": "musicbrainz",
+                "_musicbrainz_match": {"confidence": 100},
+            }
+
         with tempfile.TemporaryDirectory() as temp_dir:
             client, _, _ = self._client(temp_dir)
-
-            def slow_metadata_lookup(*_args, **_kwargs):
-                time.sleep(0.05)
-                return {
-                    "artist": "Canonical Artist",
-                    "name": "Canonical Album",
-                    "source": "musicbrainz",
-                    "_musicbrainz_match": {"confidence": 100},
-                }
-
             with (
-                patch(
-                    "backend.app.services.manual_album_service.MANUAL_METADATA_TIMEOUT_SECONDS",
-                    0.01,
-                ),
+                patch.object(manual, "_metadata_slots", slots),
+                patch.object(manual, "MANUAL_METADATA_TIMEOUT_SECONDS", 0.01),
                 patch(
                     "backend.app.services.metadata.entrypoints.get_album_metadata",
                     side_effect=slow_metadata_lookup,
                 ),
             ):
-                response = client.post(
-                    "/api/users/sample-profile/albums",
-                    json={"artist": "New Artist", "name": "New Album"},
-                )
+                try:
+                    response = client.post(
+                        "/api/users/sample-profile/albums",
+                        json={"artist": "New Artist", "name": "New Album"},
+                    )
+                    self.assertFalse(slots.acquire(blocking=False))
+                finally:
+                    finish_lookup.set()
+                    self.assertTrue(slots.acquire(timeout=5))
 
         self.assertEqual(response.status_code, 201)
         payload = response.json()
@@ -419,7 +424,7 @@ class ApiAlbumActionTests(unittest.TestCase):
             client, _, _ = self._client(temp_dir)
             with (
                 patch(
-                    "backend.app.services.manual_album_service._metadata_slots.acquire",
+                    "backend.app.services.library.manual._metadata_slots.acquire",
                     return_value=False,
                 ),
                 patch(
@@ -434,6 +439,29 @@ class ApiAlbumActionTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["source"], "manual")
         get_metadata.assert_not_called()
+
+    def test_manual_creation_saves_the_listen_when_metadata_submission_is_rejected(self):
+        slots = BoundedSemaphore(2)
+        listened_at = "2026-04-02T10:00:00.000Z"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            client, _, _ = self._client(temp_dir)
+            with (
+                patch.object(manual, "_metadata_slots", slots),
+                patch.object(manual._metadata_executor, "submit", side_effect=RuntimeError("shutdown")),
+                patch("backend.app.services.metadata.entrypoints.get_album_metadata") as lookup,
+            ):
+                response = client.post("/api/users/sample-profile/albums", json={
+                    "artist": "New Artist", "name": "New Album", "listen_date": listened_at,
+                    "source": "user-input", "entry_source": "user-input",
+                })
+
+        self.assertEqual(response.status_code, 201, response.text)
+        payload = response.json()
+        self.assertEqual((payload["source"], payload["entry_source"]), ("manual", "manual"))
+        self.assertEqual(payload["listen_history"], [listened_at])
+        lookup.assert_not_called()
+        self.assertTrue(slots.acquire(blocking=False))
+        self.assertTrue(slots.acquire(blocking=False))
 
     def test_manual_creation_reuses_existing_canonical_album(self):
         with tempfile.TemporaryDirectory() as temp_dir:

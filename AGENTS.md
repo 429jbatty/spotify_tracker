@@ -38,6 +38,8 @@ and app state are user-scoped.
 - MusicBrainz metadata: use `backend/app/services/metadata/entrypoints.py`
   for lookup and persisted refresh. Use `backend/app/clients/musicbrainz.py`
   for provider calls, retries, and rate limiting.
+- Profile library actions: use `backend/app/services/library/entrypoints.py`
+  for manual album creation, listens, tags, feedback, and removal.
 - Artwork caching: use `backend/app/services/artwork/cache.py` and the
   `MEDIA_DIR`/`DATA_DIR` settings.
 - Imports: use `backend/app/routers/imports.py` for HTTP boundaries and

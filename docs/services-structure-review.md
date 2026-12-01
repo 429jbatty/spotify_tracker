@@ -1,7 +1,7 @@
 # Services structure review
 
 **Status: service destination map proposed. Tracking, Connections, artwork,
-authentication, and metadata have been implemented.**
+authentication, metadata, and profile library actions have been implemented.**
 The original review covered all 38 application
 modules under `backend/app/services/` (41 Python files including package markers).
 This is a destination map for future workflow work, not authorization for an
@@ -93,6 +93,7 @@ backend/app/
       backfill.py
       maintenance.py
     library/
+      entrypoints.py
       manual.py
       activity.py
     auth/
@@ -123,7 +124,7 @@ backend/app/
 | Spotify | User-token tracking, OAuth connection lifecycle, and application-credential catalog lookup serve different use cases. Do not combine them solely because they use Spotify. |
 | Imports | The existing package is useful. `matching.py` can trigger remote metadata resolution and cache staging through `AlbumLookup`; it is not entirely pure calculation. ZIP parsing is local import behavior, not a remote client. |
 | Authentication | The `auth/` feature package owns sign-in, bearer sessions, profile ownership and operator binding. Google transport lives in `clients/google_auth.py`. See the [authorization workflow](authorization.md#authentication-and-profile-access-redesign). |
-| Manual library operations | The earlier illustrative feature list omitted these. Manual creation and activity logging have a natural library owner. |
+| Profile library actions | The [library package](backend.md#profile-library-actions) coordinates owner actions, bounded manual metadata enrichment and post-commit activity. |
 | Small services | Public activity (234 lines), administrative deletion (12), and credit maintenance (56) are cohesive enough to remain standalone. A package for each adds little. |
 
 ## Complete module mapping
@@ -148,7 +149,7 @@ to the same folder unless they start with `backend/app/`.
 | `imports/progress.py`, `imports/review.py`, `imports/spotify.py`, `imports/spotify_candidates.py` | Keep in imports; preserve progress, resolution, and recovery checkpoints |
 | `imports/spotify_completion.py`, `imports/spotify_diagnostics.py`, `imports/spotify_source.py`, `imports/track_matching.py` | Keep in imports; do not merge ZIP completion rules with live tracking |
 | Former `auth_service.py` | Replaced by `auth/` and `clients/google_auth.py`. |
-| `manual_album_service.py`, `user_activity_logging.py` | `library/manual.py`, `library/activity.py` |
+| Former `manual_album_service.py` and `user_activity_logging.py` | Replaced by `library/entrypoints.py`, `library/manual.py`, and `library/activity.py`. |
 | Former `metadata_refresh_logging.py` and root `metadata_refresh_service.py` | [One persisted refresh workflow](musicbrainz.md#persisted-metadata-refresh-design) under `metadata/`, for the editor and maintenance commands. |
 | Former `artwork_cache_service.py`, `artwork_backfill_service.py` | Moved to `artwork/cache.py` and `artwork/backfill.py`, with public operations in `artwork/entrypoints.py`. `artwork/maintenance.py` coordinates catalog caching and guarded updates. |
 | Former `artwork_static_files.py` | Moved to `backend/app/artwork_static_files.py`, outside services. |
@@ -184,12 +185,12 @@ The mapping accounts for all 38 non-marker modules.
   implemented per-run fact deduplication and completed-state retirement.
 - [Persisted metadata refresh](musicbrainz.md#persisted-metadata-refresh-design)
   and [shared lookup](musicbrainz.md#shared-lookup-and-client-design) are implemented.
-- Independently review remaining imports and library operations as their workflows
-  are touched. This broad review does not add those redesigns to group 3.
+- Independently review the remaining import workflows as they are touched.
+  This broad review does not add those redesigns to group 3.
 - Keep mechanical moves separately reviewable from behavior-sensitive extractions.
   Preserve the explicit requirements of each workflow plan; update callers and
   mock targets, and intentionally revise tests when supported behavior changes.
 
-This map records the completed tracking, Connections, artwork, authentication
-and metadata work and the proposed destinations for the
-remaining workflows.
+This map records the completed tracking, Connections, artwork, authentication,
+metadata, and profile library work and the proposed destinations for remaining
+workflows.

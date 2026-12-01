@@ -17,8 +17,8 @@ from structlog.contextvars import bound_contextvars, get_contextvars
 
 from backend.app.authorization import AuthorizedProfile
 from backend.app.clients import musicbrainz as musicbrainz_client
-from backend.app.schemas import ManualAlbumCreate
-from backend.app.services import lastfm_import_client, manual_album_service
+from backend.app.services import lastfm_import_client
+from backend.app.services.library import manual
 from backend.app.services.metadata import entrypoints as metadata_entrypoints, refresh as metadata_refresh
 from backend.app.services.metadata import lookup as metadata_lookup
 from backend.app.services.auth import entrypoints as auth_operations, profiles
@@ -40,7 +40,7 @@ class DiagnosticLoggingTests(unittest.TestCase):
             return None
         def lookup(request_id, artist):
             with bound_contextvars(request_id=request_id):
-                manual_album_service._metadata_record(ManualAlbumCreate(artist=artist, name='Fixture Album'))
+                manual._lookup_metadata(artist, 'Fixture Album')
         with patch.object(metadata_lookup, 'resolve_musicbrainz_candidate', side_effect=no_candidate), \
              patch.object(metadata_lookup, 'metadata_logger', Capture()):
             with ThreadPoolExecutor(max_workers=2) as pool:
@@ -51,11 +51,11 @@ class DiagnosticLoggingTests(unittest.TestCase):
         self.assertTrue(all(fields['album_title'] == 'Fixture Album' for _, fields, _ in observed))
 
     def test_manual_metadata_reports_no_match_without_user_input(self):
-        with patch.object(manual_album_service, '_metadata_slots') as slots, \
+        with patch.object(manual, '_metadata_slots') as slots, \
              patch.object(metadata_entrypoints, 'get_album_metadata', return_value={}), \
              capture_logs() as events:
             slots.acquire.return_value = True
-            self.assertIsNone(manual_album_service._metadata_record(ManualAlbumCreate(artist='Private Artist', name='Private Album')))
+            self.assertIsNone(manual._lookup_metadata('Private Artist', 'Private Album'))
         event = next(e for e in events if e['event'] == 'manual_metadata_fallback')
         self.assertEqual(event['reason'], 'no_match')
         self.assertNotIn('Private', repr(event))

@@ -6,11 +6,6 @@ from backend.app.dependencies import (
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
-from backend.app.services.metadata.entrypoints import refresh_owned_album
-from backend.app.services.manual_album_service import (
-    add_manual_album_listen, create_manual_album, delete_manual_album, delete_manual_album_listen,
-    update_manual_album_feedback, update_manual_album_tags,
-)
 from backend.app.schemas import (
     AlbumListenCreate,
     AlbumListenDelete,
@@ -26,6 +21,8 @@ from backend.app.schemas import (
     UserAlbumTagsUpdate,
 )
 from backend.app.services.auth import entrypoints as auth
+from backend.app.services.library import entrypoints as library_actions
+from backend.app.services.metadata.entrypoints import refresh_owned_album
 
 router = APIRouter(prefix="/users", tags=["users"])
 DUPLICATE_KEY_PREFIX = "Album key already exists: "
@@ -83,7 +80,12 @@ def create_user_album(
     request: ManualAlbumCreate,
 ) -> dict:
     try:
-        return create_manual_album(profile, sessions, request)
+        return library_actions.create_manual_album(
+            profile,
+            sessions,
+            request.model_dump(exclude={"listen_date"}, exclude_none=True),
+            listen_date=request.listen_date,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except ValueError as exc:
@@ -97,7 +99,7 @@ def add_user_album_listen(
     request: AlbumListenCreate,
 ) -> dict:
     try:
-        return add_manual_album_listen(repository, album_id, request.listened_at)
+        return library_actions.add_listen(repository, album_id, request.listened_at)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
@@ -109,7 +111,7 @@ def delete_user_album_listen(
     request: AlbumListenDelete,
 ) -> dict:
     try:
-        return delete_manual_album_listen(repository, album_id, request.listened_at)
+        return library_actions.remove_listen(repository, album_id, request.listened_at)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
@@ -121,7 +123,7 @@ def update_user_album_tags(
     request: UserAlbumTagsUpdate,
 ) -> dict:
     try:
-        return update_manual_album_tags(repository, album_id, request.your_tags)
+        return library_actions.update_tags(repository, album_id, request.your_tags)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except ValueError as exc:
@@ -135,7 +137,7 @@ def update_user_album_feedback(
     request: UserAlbumFeedbackUpdate,
 ) -> dict:
     try:
-        return update_manual_album_feedback(
+        return library_actions.update_feedback(
             repository,
             album_id,
             rating=request.rating,
@@ -219,6 +221,6 @@ def delete_user_album(
     album_id: int,
 ) -> None:
     try:
-        delete_manual_album(repository, album_id)
+        library_actions.remove_album(repository, album_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))

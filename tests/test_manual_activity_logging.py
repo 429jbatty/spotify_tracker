@@ -18,8 +18,7 @@ from backend.app.database.models import Album, AlbumListen, UserAlbum
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_write
-from backend.app.services import manual_album_service
-from backend.app.schemas import ManualAlbumCreate
+from backend.app.services.library import activity, entrypoints as library_actions
 
 
 class ManualActivityLoggingTests(unittest.TestCase):
@@ -47,7 +46,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
             def info(inner, event, **fields):
                 self.events.append({"event": event, **fields, **get_contextvars()})
 
-        logger_patch = patch("backend.app.services.user_activity_logging.structlog.get_logger", return_value=Logger())
+        logger_patch = patch.object(activity.structlog, "get_logger", return_value=Logger())
         logger_patch.start()
         self.addCleanup(logger_patch.stop)
 
@@ -118,14 +117,14 @@ class ManualActivityLoggingTests(unittest.TestCase):
         with self.sessions() as session:
             begin_write(session)
             repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("sample-profile"))
-            manual_album_service.add_manual_album_listen(repo, album_id, "2026-01-01T00:00:00Z")
+            library_actions.add_listen(repo, album_id, "2026-01-01T00:00:00Z")
         self.assertEqual([e["event"] for e in self.events], ["album_manually_added", "album_listen_added"])
         self.assertTrue(all(e["user_id"] == self.user_id and e["action_source"] == "manual" for e in self.events))
         self.events.clear()
         with self.sessions() as session:
             begin_write(session)
             repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("sample-profile"))
-            manual_album_service.delete_manual_album(repo, album_id)
+            library_actions.remove_album(repo, album_id)
         with self.sessions() as session:
             self.assertIsNotNone(session.get(Album, album_id))
             self.assertIsNotNone(session.scalar(select(UserAlbum).where(UserAlbum.user_id == other_id, UserAlbum.album_id == album_id)))
@@ -135,13 +134,13 @@ class ManualActivityLoggingTests(unittest.TestCase):
         with self.sessions() as session:
             user = UserRepository(session).require_user_by_slug("sample-profile")
             profile = AuthorizedProfile(user.id, user.profile_uuid, user.slug, user.owner_account_id)
-        with patch("backend.app.services.manual_album_service._metadata_record", return_value=None), patch.object(
+        with patch("backend.app.services.metadata.entrypoints.get_album_metadata", return_value={}), patch.object(
             Session, "commit", side_effect=RuntimeError("commit failed"),
         ):
             with self.assertRaises(RuntimeError):
-                manual_album_service.create_manual_album(profile, self.sessions, ManualAlbumCreate(artist="X", name="Y"))
+                library_actions.create_manual_album(profile, self.sessions, {"artist": "X", "name": "Y"})
         self.assertEqual(self.events, [])
-        with patch("backend.app.services.user_activity_logging.structlog.get_logger", side_effect=RuntimeError("logging failed")):
+        with patch.object(activity.structlog, "get_logger", side_effect=RuntimeError("logging failed")):
             response = self.create_album()
         self.assertEqual(response.status_code, 201)
         with self.sessions() as session:
@@ -187,8 +186,8 @@ class ManualActivityLoggingTests(unittest.TestCase):
         album_id = self.create_album().json()["id"]
         self.events.clear()
         for update in (
-            lambda repo: manual_album_service.update_manual_album_feedback(repo, album_id, rating=8, notes="secret"),
-            lambda repo: manual_album_service.update_manual_album_tags(repo, album_id, ["lush"]),
+            lambda repo: library_actions.update_feedback(repo, album_id, rating=8, notes="secret"),
+            lambda repo: library_actions.update_tags(repo, album_id, ["lush"]),
         ):
             with self.sessions() as session:
                 begin_write(session)
@@ -208,8 +207,8 @@ class ManualActivityLoggingTests(unittest.TestCase):
         album_id = self.create_album().json()["id"]
         self.events.clear()
         for update in (
-            lambda repo: manual_album_service.update_manual_album_feedback(repo, album_id, rating=8, notes=None),
-            lambda repo: manual_album_service.update_manual_album_tags(repo, album_id, ["lush"]),
+            lambda repo: library_actions.update_feedback(repo, album_id, rating=8, notes=None),
+            lambda repo: library_actions.update_tags(repo, album_id, ["lush"]),
         ):
             ready = threading.Barrier(2)
             def run():
@@ -263,7 +262,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
                 ready.wait(timeout=5)
                 begin_write(session)
                 repo = AlbumLibrary(session, UserRepository(session).require_user_by_slug("sample-profile"))
-                manual_album_service.add_manual_album_listen(repo, album_id, "2026-01-01T00:00:00Z")
+                library_actions.add_listen(repo, album_id, "2026-01-01T00:00:00Z")
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(add_listen) for _ in range(2)]
             for future in futures:

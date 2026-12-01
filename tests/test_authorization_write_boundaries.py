@@ -9,7 +9,7 @@ from uuid import UUID
 import httpx
 from sqlalchemy import func, select
 
-from backend.app.database.models import Account, Album, ImportedListeningEvent, ImportSession, User, UserAlbum
+from backend.app.database.models import Account, Album, AlbumListen, ImportedListeningEvent, ImportSession, User, UserAlbum
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import UserRepository
@@ -87,6 +87,42 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
         with self.sessions() as session:
             memberships = session.scalars(select(UserAlbum.user_id).where(UserAlbum.album_id == album_id)).all()
             self.assertEqual(memberships, [self.outside_id])
+
+    def test_manual_create_cannot_restore_a_membership_identified_only_by_enrichment(self):
+        album_id = self._create_album(name="Canonical Record")
+        entered = {"artist": "Alias Artist", "name": "Entered Title", "listen_date": "2026-01-02"}
+        prepared = {
+            "artist": "Artist", "name": "Canonical Record", "source": "musicbrainz",
+            "_musicbrainz_match": {"confidence": 100},
+        }
+        with self.sessions() as session:
+            AlbumLibrary(session, session.get(User, self.outside_id)).add_listen(album_id, "2026-01-01")
+            library = AlbumLibrary(session, session.get(User, self.listener_id))
+            self.assertIsNone(library.find_album_to_add(entered))
+            self.assertEqual(library.find_album_to_add(prepared).id, album_id)
+
+        def lookup(artist, title, **kwargs):
+            self.assertEqual((artist, title), (entered["artist"], entered["name"]))
+            self.assertEqual(self.open_request_sessions, 0)
+            with self.sessions() as session:
+                AlbumLibrary(session, session.get(User, self.listener_id)).remove_album(album_id)
+            return prepared
+
+        with patch.object(metadata_entrypoints, "get_album_metadata", side_effect=lookup):
+            response = self.client.post("/api/users/listener/albums", headers=self.listener_headers, json=entered)
+
+        self.assertEqual(response.status_code, 409, response.text)
+        with self.sessions() as session:
+            self.assertEqual(session.scalars(select(UserAlbum.user_id).where(UserAlbum.album_id == album_id)).all(), [
+                self.outside_id,
+            ])
+            self.assertEqual(
+                session.execute(select(AlbumListen.user_id, AlbumListen.listened_at).where(
+                    AlbumListen.album_id == album_id,
+                )).all(),
+                [(self.outside_id, "2026-01-01")],
+            )
+            self.assertIsNone(AlbumLibrary(session, session.get(User, self.listener_id)).find_album_to_add(entered))
 
     def test_refresh_discards_old_result_if_owner_or_album_identity_changes(self):
         for operation in ("rename", "remove membership", "change owner"):
