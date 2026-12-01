@@ -13,7 +13,7 @@ from backend.app.database.repositories import (
     spotify_import_repository as import_spotify,
 )
 from backend.app.database.repositories.album_library import AlbumLibrary
-from backend.app.services.import_parsers import NormalizedImportEvent
+from backend.app.services.imports.normalization import NormalizedImportEvent
 
 from .events import SPOTIFY_IMPORT_SOURCE, fingerprint, split_listening_sessions
 from .matching import AlbumCandidate, match_album_session

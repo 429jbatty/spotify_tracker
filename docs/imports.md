@@ -29,6 +29,8 @@ The implementation lives in `backend/app/services/imports/`.
 
 | Task | Start here |
 | --- | --- |
+| Normalize source records and validate or parse Spotify ZIP archives | `normalization.py`, `spotify_archive.py` |
+| Fetch and normalize Last.fm pages | `lastfm_client.py` |
 | Preview, queue or resume Last.fm and store scrobbles | `lastfm.py` |
 | Queue a Spotify upload, stream raw play batches or resolve catalog IDs | `spotify_source.py` |
 | Run, resume or repair a Spotify ZIP import | `spotify.py` |

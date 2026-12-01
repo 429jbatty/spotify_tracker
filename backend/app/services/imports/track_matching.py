@@ -2,7 +2,7 @@
 
 import re
 
-from backend.app.services.import_parsers import clean_text
+from backend.app.services.imports.normalization import clean_text
 
 
 def normalize_track_name(value):

@@ -39,7 +39,7 @@ from backend.app.services.imports.events import SPOTIFY_IMPORT_SOURCE, parse_tim
 from backend.app.services.imports.metadata import album_metadata_cache_key, write_album_metadata_cache
 from backend.app.services.imports.progress import empty_summary
 from backend.app.services.imports.spotify_candidates import build_spotify_candidates_from_plays
-from backend.app.services.lastfm_import_client import _fetch_lastfm_page
+from backend.app.services.imports.lastfm_client import _fetch_lastfm_page
 
 
 SPOTIFY_IMPORT_REGRESSION_ZIP_ENV = "SPOTIFY_IMPORT_REGRESSION_ZIP"
@@ -2537,7 +2537,7 @@ class ApiImportTests(unittest.TestCase):
             mock_client = self._mock_lastfm_paged_client(pages, total=3000)
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -2603,7 +2603,7 @@ class ApiImportTests(unittest.TestCase):
             mock_client = self._mock_lastfm_client(lastfm_payload)
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -2611,7 +2611,7 @@ class ApiImportTests(unittest.TestCase):
             ):
                 first_response = client.post("/api/users/sample-profile/imports/commit", json=request_body)
                 self._run_import_session(database_url, first_response.json()["import_session_id"])
-            with patch("backend.app.services.lastfm_import_client.httpx.Client", return_value=mock_client):
+            with patch("backend.app.services.imports.lastfm_client.httpx.Client", return_value=mock_client):
                 second_preview = client.post("/api/users/sample-profile/imports/preview", json=request_body)
             history_response = client.get("/api/users/sample-profile/imports")
             state_response = client.get("/api/users/sample-profile/album-state")
@@ -2668,7 +2668,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -2731,7 +2731,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -2794,7 +2794,7 @@ class ApiImportTests(unittest.TestCase):
             mock_client = self._mock_lastfm_client(lastfm_payload)
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -2943,7 +2943,7 @@ class ApiImportTests(unittest.TestCase):
                 return None
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -2976,7 +2976,7 @@ class ApiImportTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             session_id = response.json()["import_session_id"]
             with patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -2990,7 +2990,7 @@ class ApiImportTests(unittest.TestCase):
             self.assertEqual(self._imported_event_count(database_url, "pending_metadata"), 3)
             self.assertEqual(client.get("/api/users/sample-profile/imports").json()[0]["status"], "fetching_metadata")
 
-            with patch("backend.app.services.lastfm_import_client.httpx.Client") as lastfm, patch(
+            with patch("backend.app.services.imports.lastfm_client.httpx.Client") as lastfm, patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching", return_value=None,
             ) as resumed_lookup:
                 self._run_import_session(database_url, session_id)
@@ -3026,7 +3026,7 @@ class ApiImportTests(unittest.TestCase):
             mock_client.__exit__ = Mock(return_value=False)
             mock_client.get.return_value = mock_response
 
-            with patch("backend.app.services.lastfm_import_client.httpx.Client", return_value=mock_client):
+            with patch("backend.app.services.imports.lastfm_client.httpx.Client", return_value=mock_client):
                 response = client.post(
                     "/api/users/sample-profile/imports/preview",
                     json={"source": "lastfm", "lastfm_username": "jacobfm"},
@@ -3065,7 +3065,7 @@ class ApiImportTests(unittest.TestCase):
             mock_client.__exit__ = Mock(return_value=False)
             mock_client.get.return_value = mock_response
 
-            with patch("backend.app.services.lastfm_import_client.httpx.Client", return_value=mock_client), patch(
+            with patch("backend.app.services.imports.lastfm_client.httpx.Client", return_value=mock_client), patch(
                 "backend.app.services.imports.metadata.AlbumLookup.resolve",
                 side_effect=AssertionError("Preview should not call metadata matching."),
             ), patch.object(
@@ -3102,10 +3102,10 @@ class ApiImportTests(unittest.TestCase):
             mock_client.get.return_value = mock_response
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
-                "backend.app.services.lastfm_import_client.time.sleep",
+                "backend.app.services.imports.lastfm_client.time.sleep",
                 return_value=None,
             ):
                 response = client.post(
@@ -3141,7 +3141,7 @@ class ApiImportTests(unittest.TestCase):
         mock_client.get.return_value = mock_response
 
         with patch(
-            "backend.app.services.lastfm_import_client.time.sleep",
+            "backend.app.services.imports.lastfm_client.time.sleep",
             return_value=None,
         ):
             try:
@@ -3169,7 +3169,7 @@ class ApiImportTests(unittest.TestCase):
             lastfm_payload = {"error": 6, "message": "User not found"}
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ):
                 response = client.post(
@@ -3240,7 +3240,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3308,7 +3308,7 @@ class ApiImportTests(unittest.TestCase):
             mock_client.get.return_value = mock_response
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3369,7 +3369,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3437,7 +3437,7 @@ class ApiImportTests(unittest.TestCase):
             mock_client.get.return_value = mock_response
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=mock_client,
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3466,7 +3466,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3499,7 +3499,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3542,7 +3542,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3583,7 +3583,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3635,7 +3635,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(first_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3649,7 +3649,7 @@ class ApiImportTests(unittest.TestCase):
             cache_count_after_failure = self._metadata_cache_count(database_url)
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(second_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3688,7 +3688,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3737,7 +3737,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3772,7 +3772,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3822,7 +3822,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3863,7 +3863,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3929,7 +3929,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -3968,7 +3968,7 @@ class ApiImportTests(unittest.TestCase):
             )
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",
@@ -4028,7 +4028,7 @@ class ApiImportTests(unittest.TestCase):
             }
 
             with patch("backend.app.routers.imports._start_import_background_worker"), patch(
-                "backend.app.services.lastfm_import_client.httpx.Client",
+                "backend.app.services.imports.lastfm_client.httpx.Client",
                 return_value=self._mock_lastfm_client(lastfm_payload),
             ), patch(
                 "backend.app.services.metadata.entrypoints.get_album_metadata_for_import_matching",

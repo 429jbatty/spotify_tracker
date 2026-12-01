@@ -17,7 +17,7 @@ from structlog.contextvars import bound_contextvars, get_contextvars
 
 from backend.app.authorization import AuthorizedProfile
 from backend.app.clients import musicbrainz as musicbrainz_client
-from backend.app.services import lastfm_import_client
+from backend.app.services.imports import lastfm_client as lastfm_import_client
 from backend.app.services.library import manual
 from backend.app.services.metadata import entrypoints as metadata_entrypoints, refresh as metadata_refresh
 from backend.app.services.metadata import lookup as metadata_lookup

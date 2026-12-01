@@ -17,7 +17,7 @@ from backend.app.schemas import (
     SpotifyImportDiagnosticSession,
     SpotifyImportDiagnosticsResponse,
 )
-from backend.app.services.import_parsers import clean_text
+from backend.app.services.imports.normalization import clean_text
 
 from .events import SPOTIFY_IMPORT_SOURCE, split_listening_sessions
 from .metadata import read_album_metadata_cache

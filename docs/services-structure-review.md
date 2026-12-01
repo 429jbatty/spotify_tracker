@@ -67,7 +67,6 @@ backend/app/
     spotify_user.py
     spotify_catalog.py
     musicbrainz.py
-    lastfm.py
   artwork_static_files.py
   services/
     spotify_tracking/
@@ -81,6 +80,7 @@ backend/app/
       entrypoints.py
       normalization.py
       spotify_archive.py
+      lastfm_client.py
     metadata/
       entrypoints.py
       lookup.py
@@ -140,10 +140,10 @@ to the same folder unless they start with `backend/app/`.
 | `spotify_access_service.py` | Keep the small shared live-sync eligibility policy |
 | `spotify_oauth_service.py` | Keep the distinct connection workflow for now |
 | `spotify_catalog_service.py` | Eventually `backend/app/clients/spotify_catalog.py`; retain application credentials |
-| `lastfm_import_client.py` | Eventually `backend/app/clients/lastfm.py`, or retain as an import-owned adapter; preserve its explicit normalized-event contract |
+| Former `lastfm_import_client.py` | Moved to `imports/lastfm_client.py`; retain its import-owned normalized-event contract |
 | Former `import_service.py` | Moved to `imports/entrypoints.py`, retaining runner and outcome responsibilities |
-| `import_parsers.py` | `imports/normalization.py`; owns import records and normalization |
-| `spotify_import_parser.py` | `imports/spotify_archive.py`; preserve ZIP validation and parsing |
+| Former `import_parsers.py` | Moved to `imports/normalization.py`; owns import records and normalization |
+| Former `spotify_import_parser.py` | Moved to `imports/spotify_archive.py`; owns ZIP validation and parsing |
 | `imports/candidate_results.py`, `imports/candidate_workflow.py`, `imports/events.py`, `imports/history.py` | Keep in imports; revisit calculation/effect separation with that workflow |
 | `imports/lastfm.py`, `imports/lastfm_candidates.py`, `imports/matching.py`, `imports/metadata.py` | Keep in imports; distinguish provider/cache resolution from calculation |
 | `imports/progress.py`, `imports/review.py`, `imports/spotify.py`, `imports/spotify_candidates.py` | Keep in imports; preserve progress, resolution, and recovery checkpoints |
@@ -169,9 +169,9 @@ The mapping accounts for all 38 non-marker modules.
   use its pure calculations too.
 - Transaction mechanics remain in database infrastructure; profile-authority
   values can remain in `authorization.py`.
-- Last.fm currently imports pure records and normalizers from `import_parsers.py`.
+- Last.fm imports pure records and normalizers from `imports/normalization.py`.
   That is an explicit output contract, not a dependency on database/workflow code.
-  A client may use feature-owned pure records, or remain an import-specific adapter.
+  Its adapter remains import-owned.
   Do not duplicate DTOs or build a global shared hierarchy merely to remove
   `services` from an import path.
 - Feature workflows coordinate clients and repositories. Pure calculations

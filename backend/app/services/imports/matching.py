@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from backend.app.album_completion import ALBUM_COMPLETION_THRESHOLD
-from backend.app.services.import_parsers import NormalizedImportEvent
+from backend.app.services.imports.normalization import NormalizedImportEvent
 from backend.app.services.metadata import entrypoints as metadata_lookup
 
 from .events import SPOTIFY_IMPORT_SOURCE, fingerprint

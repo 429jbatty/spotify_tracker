@@ -16,7 +16,7 @@ from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.routers import imports
 from backend.app.services.auth import entrypoints as auth
 from backend.app.services.imports import lastfm, review, spotify_source
-from backend.app.services.lastfm_import_client import LastfmFetchResult
+from backend.app.services.imports.lastfm_client import LastfmFetchResult
 from backend.app.services.metadata import entrypoints as metadata_entrypoints
 from backend.app.services.metadata import lookup as metadata_lookup
 from tests.database_helpers import connect_spotify_fixture

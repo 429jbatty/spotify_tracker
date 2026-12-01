@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from backend.app.album_completion import ALBUM_COMPLETION_THRESHOLD
-from backend.app.services.import_parsers import NormalizedImportEvent, clean_text
+from backend.app.services.imports.normalization import NormalizedImportEvent, clean_text
 
 from .events import SPOTIFY_IMPORT_SOURCE
 from .track_matching import track_identity
