@@ -33,7 +33,8 @@ from backend.app.database.models import (
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.job_database import job_session
-from backend.app.services import import_service, spotify_catalog_service
+from backend.app.services import spotify_catalog_service
+from backend.app.services.imports import entrypoints as import_service
 from backend.app.services.imports.events import SPOTIFY_IMPORT_SOURCE, parse_timestamp, utc_now
 from backend.app.services.imports.metadata import album_metadata_cache_key, write_album_metadata_cache
 from backend.app.services.imports.progress import empty_summary

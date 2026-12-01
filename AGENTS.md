@@ -43,7 +43,7 @@ and app state are user-scoped.
 - Artwork caching: use `backend/app/services/artwork/cache.py` and the
   `MEDIA_DIR`/`DATA_DIR` settings.
 - Imports: use `backend/app/routers/imports.py` for HTTP boundaries and
-  `backend/app/services/import_service.py` for public entry points and worker
+  `backend/app/services/imports/entrypoints.py` for public entry points and worker
   dispatch. Source workflows, matching, review and diagnostics live in
   `backend/app/services/imports/`. See `docs/imports.md` for the module map.
 - Public activity and splash data: use `backend/app/routers/public.py` and

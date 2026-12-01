@@ -9,7 +9,7 @@ listens.
 1. The React UI submits preview or commit requests through
    `frontend/src/services/albumApi.js`.
 2. `backend/app/routers/imports.py` validates the user and delegates to
-   `backend/app/services/import_service.py`.
+   `backend/app/services/imports/entrypoints.py`.
 3. Preview calls Last.fm with a bounded page/row limit and does not call
    MusicBrainz.
 4. Commit creates an `import_sessions` row with `queued` status and starts a

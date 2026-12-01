@@ -23,7 +23,7 @@ album actions and metadata refresh scripts.
 ## Backend module map
 
 The router opens a session for the request and passes the application session
-factory to the background worker. `backend/app/services/import_service.py`
+factory to the background worker. `backend/app/services/imports/entrypoints.py`
 dispatches the worker by source and handles failures and post-import artwork.
 The implementation lives in `backend/app/services/imports/`.
 

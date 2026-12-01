@@ -23,7 +23,7 @@ from backend.app.schemas import (
     ImportSessionLogEntry,
     ImportSessionSummary,
 )
-from backend.app.services import import_service
+from backend.app.services.imports import entrypoints as import_service
 from backend.app.services.auth import entrypoints as auth
 
 

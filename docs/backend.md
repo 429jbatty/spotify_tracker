@@ -32,7 +32,7 @@ silent fallbacks.
 Pydantic API contracts live in `backend/app/schemas.py`. Keep frontend API
 usage in `frontend/src/services/albumApi.js` aligned with these contracts.
 
-Import routes use `backend/app/services/import_service.py` for public entry
+Import routes use `backend/app/services/imports/entrypoints.py` for public entry
 points and worker dispatch. The Last.fm and Spotify workflows in
 `backend/app/services/imports/` own their transaction checkpoints. See
 [Imports](imports.md#backend-module-map) for matching, review and recovery.

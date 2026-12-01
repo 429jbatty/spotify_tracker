@@ -13,7 +13,7 @@ from backend.app.services.metadata import refresh
 from tests.database_helpers import create_schema
 from backend.app.persistence_logging import database_error_fields
 from backend.app.request_logging import RequestLoggingMiddleware
-from backend.app.services import import_service
+from backend.app.services.imports import entrypoints as import_service
 from backend.app.services.artwork.backfill import ArtworkBackfillResult, ArtworkBackfillService
 from backend.app.credit_projection import AlbumCreditSource
 from backend.app.database.repositories.credit_repository import CreditRepository

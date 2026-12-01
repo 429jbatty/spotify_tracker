@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.models import Album, ImportSession, ImportSessionLog, ImportedListeningEvent
 from backend.app.database.repositories.album_catalog import AlbumCatalog
-from backend.app.services import import_service
+from backend.app.services.imports import entrypoints as import_service
 from backend.app.services.artwork.entrypoints import backfill_missing_artwork
 from tests.database_helpers import create_schema, ensure_test_profile
 

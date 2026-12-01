@@ -141,7 +141,7 @@ to the same folder unless they start with `backend/app/`.
 | `spotify_oauth_service.py` | Keep the distinct connection workflow for now |
 | `spotify_catalog_service.py` | Eventually `backend/app/clients/spotify_catalog.py`; retain application credentials |
 | `lastfm_import_client.py` | Eventually `backend/app/clients/lastfm.py`, or retain as an import-owned adapter; preserve its explicit normalized-event contract |
-| `import_service.py` | `imports/entrypoints.py`; retain its actual runner and outcome responsibilities |
+| Former `import_service.py` | Moved to `imports/entrypoints.py`, retaining runner and outcome responsibilities |
 | `import_parsers.py` | `imports/normalization.py`; owns import records and normalization |
 | `spotify_import_parser.py` | `imports/spotify_archive.py`; preserve ZIP validation and parsing |
 | `imports/candidate_results.py`, `imports/candidate_workflow.py`, `imports/events.py`, `imports/history.py` | Keep in imports; revisit calculation/effect separation with that workflow |
