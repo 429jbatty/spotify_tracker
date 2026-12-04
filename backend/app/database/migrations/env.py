@@ -7,6 +7,15 @@ from backend.app.database.migration_runtime import migration_connection
 from backend.app.database.models import Base
 
 
+def target_metadata():
+    opted_in = context.config.attributes.get("allow_listening_schema", False)
+    opted_in = opted_in or context.get_x_argument(as_dictionary=True).get("listening_schema") == "1"
+    if opted_in:
+        from backend.app.database.models.listening import ListeningBase
+        return ListeningBase.metadata
+    return Base.metadata
+
+
 def run_migrations(connection: Connection) -> None:
     # A SQLite batch rebuild drops the original table. Suspend FK enforcement
     # on this migration connection, then validate all references before commit.
@@ -26,7 +35,7 @@ def _run_transactional_migrations(connection: Connection) -> None:
         connection.exec_driver_sql("BEGIN")
         context.configure(
             connection=connection,
-            target_metadata=Base.metadata,
+            target_metadata=target_metadata(),
             render_as_batch=True,
             transactional_ddl=True,
         )

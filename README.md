@@ -110,6 +110,10 @@ the review queue instead of being silently dropped.
 
 ## Documentation
 
+- [Listening data model design](docs/listening-data-model-design.md): the single
+  working reference for agreed behavior, schema, relationships and examples.
+- [Listening data model implementation plan](docs/listening-data-model-implementation-plan.md):
+  six build phases, migration gates, code layout and validation.
 - [Architecture](docs/architecture.md): application flow and source layout.
 - [Data Layer](docs/data-layer.md): SQLite tables, repositories, schema initialization,
   and media storage.

@@ -54,12 +54,78 @@ deployment, set `DATA_DIR` outside the repo and back it up.
   staging sync status on the credential row.
 - User lookup and creation belong in `backend/app/database/repositories/user_repository.py`.
 
+## Listening-model repository map
+
+These repositories implement the new listening model. Integration into imports,
+tracking and API workflows happens in later phases. Use this map to find the owner
+of an operation; method docstrings document parameters, results and errors.
+
+| Repository | Owns | Main entry points | Important rules |
+| --- | --- | --- | --- |
+| [IngestionSourceRepository](../backend/app/database/repositories/ingestion_source_repository.py) | Import receipts, connections and acquisition checkpoints | `create`, `require`, `require_acquiring`, `checkpoint`, `public_origin` | Sources belong to a profile; acquisition eligibility is checked by the source repository. Checkpoint updates verify incarnation, generation and the expected checkpoint; public origins expose only approved fields. |
+| [SongEventRepository](../backend/app/database/repositories/song_event_repository.py) | Shared submitted identities, individual plays and their resolution state | `submitted`, `stage`, `resolve`, `due` | Events are profile-scoped. Duplicates retain the first report/origin. Pending work stays discoverable after acquisition finishes or a connection disconnects. |
+| [ListeningCatalogRepository](../backend/app/database/repositories/listening_catalog_repository.py) | Album identities, current MusicBrainz references and typed lookup caches | `get`, `create`, `set_reference`, `cache`, `cached` | Identified albums are shared; unresolved albums are private. Access checks protect private rows, which cannot enter shared caches. Reference changes do not rewrite pinned attempts. |
+| [RecordingMappingRepository](../backend/app/database/repositories/recording_mapping_repository.py) | Automatic recording matches, personal corrections and recording selection | `record_auto`, `record_manual`, `recording_for` | Selection prefers supplied IDs, personal corrections, automatic matches, then community agreement. Genuine misses back off; transport failures are not negative matches. |
+| [AlbumAttemptRepository](../backend/app/database/repositories/album_attempt_repository.py) | Pinned album attempts, credited plays and derived progress | `create`, `replace_matches`, `progress`, `delete_working` | Bound to one profile. Progress comes from events, not counters; published evidence is immutable. |
+| [ListeningLibraryRepository](../backend/app/database/repositories/listening_library_repository.py) | Library membership, completed history and the ID-keyed library projection | `ensure`, `publish_automatic`, `manual_listen`, `remove_listen`, `remove_membership`, `records` | Bound to one profile. Publication checks coverage, repeat boundaries and legacy overlap and is idempotent. Initial membership origin is immutable. Removing an automatic listen excludes its credited events so ordinary processing cannot recreate it. |
+
+**Transaction rule:** reads use the caller's session. All mutations require a fresh
+session inside [listening_write](../backend/app/database/repositories/listening/transaction.py),
+which takes the SQLite write lock and owns commit/rollback. Keep related event and
+checkpoint writes in the same transaction; finish network calls beforehand.
+Repositories flush changes but do not independently commit them.
+
+The supporting [progress query](../backend/app/database/repositories/listening/progress.py)
+derives coverage and expiration with an explicit `as_of_us`;
+[legacy overlap checks](../backend/app/database/repositories/listening/legacy_guard.py)
+compare retained historical evidence before automatic publication. Neither performs
+remote metadata lookup or decides how source reports match a MusicBrainz album.
+
 ## Schema migrations
 
-The API and standalone jobs check the SQLite revision against Alembic head
-on startup. A database already at head skips the migration transaction and
+During the listening-model implementation, API/jobs target their supported revision
+`0004`, not the repository's opt-in `0005` head. A database already at the supported
+revision skips the migration transaction and
 the database-wide foreign-key check. When an upgrade is needed, Alembic
 validates foreign keys before committing. A migration failure stops startup.
+The legacy application rejects a `0005` database before starting workers.
+
+### Listening-model persistence (isolated Phase 2)
+
+The [design](listening-data-model-design.md) and
+[implementation plan](listening-data-model-implementation-plan.md) describe the target.
+`0005` implements its 11 core tables and preserves unrelated infrastructure; log
+foreign keys now reference `ingestion_sources`. Frozen DDL, data conversion and
+invariants live in `migrations/listening_v1/`, without imports from future services
+or ORM models. The separate target registry is `models/listening/`; its initial
+metadata is a copy of the frozen contract plus preserved infrastructure. Existing
+routes/models currently use `0004`. This is a temporary development checkpoint,
+not a requirement to support both schemas: integration may replace old paths and
+remove the startup/opt-in guards directly, even if the app temporarily stops working.
+Do not edit the frozen contract
+after release; evolve runtime models and add new revisions together.
+
+Target mutations require `repositories/listening/transaction.listening_write(session)`:
+a fresh unit of work takes `BEGIN IMMEDIATE`, then commits or rolls back all staged
+operations. No network calls belong inside it. Source checkpoints, first-origin
+events, catalog/mappings, library actions and automatic publication have focused
+repositories. `listening/progress.py` derives coverage with an explicit `as_of_us`.
+Published-reference updates are guarded by SQL triggers; repository operations
+reject replacing/deleting published match sets. Profile erasure remains an explicit
+child-first operation for later integration, not an ordinary match mutation.
+
+Only an offline copy may opt into the staged schema:
+
+```sh
+DATABASE_URL=sqlite:////path/to/disposable.sqlite python -m alembic -x listening_schema=1 upgrade head
+```
+
+The default deploy command deliberately refuses this revision. `0005` cannot be
+downgraded without losing facts; restore matching backup/code instead. For the
+reviewed unversioned snapshot, use `_rehearse_listening_migration.py` to reconstruct
+the baseline and run the complete chain; do not stamp a mismatched source.
+
+### Existing migration conventions
 
 A file-backed database uses a shared `<database>.migration.lock` during the
 revision check and any upgrade. It waits up to 60 seconds for another
@@ -72,8 +138,10 @@ Alembic revision must follow the
 [adoption procedure](deployment.md#adopt-an-existing-sqlite-database).
 A fresh database needs no adoption step.
 
-For a schema change, start with a development database already at head, then
-edit the SQLAlchemy models and generate a draft revision from the repo root.
+For a schema change, start with a development database at the intended revision,
+then edit the SQLAlchemy models and generate a draft revision from the repo root.
+For the staged listening schema, add `-x listening_schema=1` before `revision`
+to select the target registry; the ordinary command uses legacy models.
 
 ```bash
 ./.venv/bin/python -m alembic current

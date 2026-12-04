@@ -115,7 +115,7 @@ class DatabaseMigrationTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"DATABASE_URL": self.url}):
             command.stamp(alembic_config(), "0001")
-            command.upgrade(alembic_config(), "head")
+            command.upgrade(alembic_config(), "0004")
         identities = self._profile_uuids()
         self.assertEqual(set(identities), {5, 6})
         self.assertEqual(len(set(identities.values())), 2)
@@ -338,12 +338,20 @@ class DatabaseMigrationTests(unittest.TestCase):
             self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "unknown")
             self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
 
+    @contextmanager
     def _add_test_revision(self, body: str):
         config = alembic_config()
         revisions = Path(config.get_main_option("script_location")) / "versions"
-        config.set_main_option("version_locations", os.pathsep.join([str(revisions), str(self.directory)]))
+        # Synthetic engine/rollback tests use their own chain, not the real opt-in 0005.
+        legacy = self.directory / "legacy_versions"
+        legacy.mkdir()
+        for path in revisions.glob("000[1-4]_*.py"):
+            (legacy / path.name).write_text(path.read_text())
+        config.set_main_option("version_locations", os.pathsep.join([str(legacy), str(self.directory)]))
         (self.directory / "0005_test_revision.py").write_text(dedent(body))
-        return patch("backend.app.database.migration_runtime.alembic_config", return_value=config)
+        with patch("backend.app.database.migration_runtime.alembic_config", return_value=config), \
+             patch("backend.app.database.migration_runtime.APPLICATION_SCHEMA_REVISION", "0005"):
+            yield
 
     def test_repeated_initialization_at_configured_head_skips_migration_sql(self):
         initialize_database(self.engine)

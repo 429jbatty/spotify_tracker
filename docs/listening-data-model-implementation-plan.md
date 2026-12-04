@@ -1,0 +1,304 @@
+# Listening data model implementation plan
+
+The [design](listening-data-model-design.md) defines the behavior and constraints. The six phases build **one feature on this branch**, not six independently deployable releases. The app may be temporarily broken between phases. Do not maintain parallel legacy/new behavior, dual writes, compatibility adapters or extra tests solely to keep intermediate checkpoints runnable. Replace old paths directly as integration progresses.
+
+Preserve existing production data through the migration, and release the completed migrations, API, import workers and tracking jobs together after rehearsal. Production remains untouched during development. Phase 2's opt-in migration and `0004` startup pin describe temporary scaffolding already present, not an architectural requirement: remove or replace them when useful during integration, without waiting for every phase to finish.
+
+| Phase | Depends on | Result |
+| --- | --- | --- |
+| 1. Migration boundary | Verified backup and explicit route to `0004` | Reviewed crosswalk, exceptions and replay policy |
+| 2. Persistence | Phase 1's schema-affecting decisions | Upgradeable target schema and repositories |
+| 3. Ingestion | Target persistence | Three sources writing the same accepted-event contract |
+| 4. Matching | Accepted events and metadata persistence | Verified album/reference selection and position evidence |
+| 5. Completion and user flows | Ingestion and matching | One completion writer with existing API/UI workflows |
+| 6. Rehearsal and deployment | All implementation and validation | Reconciled history and a tested cutover/recovery |
+
+Detail each phase's tasks as it begins; keep decisions in the design and execution
+status here. Read-only preflight can begin before the remaining migration exceptions
+are resolved. Target schema implementation waits for those decisions.
+
+## 1. Establish the migration and replay boundary
+
+**Status: complete for the supplied snapshot.** Inventory, crosswalk, expected
+fixtures and archive/reset disposition are agreed. Phase 2 implementation and
+target-schema rehearsal results are recorded below.
+
+### Evidence and reproducible checks
+
+Use `one_time_scripts/_preflight_listening_migration.py` on a **frozen copy only**.
+It opens SQLite read-only, emits a private per-row `crosswalk.jsonl` and
+`exceptions.jsonl`, and checks a replay model. Production rows/credentials stay off
+Git. Aggregate expected results and synthetic behavioral cases live in
+`tests/fixtures/listening_migration/`; tests are in
+`tests/test_listening_migration_preflight.py`.
+
+```sh
+python -m one_time_scripts._preflight_listening_migration \
+  --database /path/to/frozen-copy.sqlite \
+  --output-dir /path/to/new-private-audit-directory --frozen-copy
+```
+
+On the NUC, artifacts are under
+`/mnt/proxmox-usb-backup/albumary-migration-rehearsal-20261203-021008/`:
+`phase1-final-original/`, `phase1-final-0004/`, and
+`phase1-replay-fixture-result.json`. Both inputs produce the same migration counts
+and legacy-listen fingerprint, with no blocking row-mapping exceptions. The
+provided December 3 snapshot is **unversioned**, not stamped `0001`; verify the
+live database separately. Reconciliation built an exact frozen `0001` schema,
+copied every baseline row, normalized two null tag values, and archived `app_state`.
+The populated upgrade through `0004`, full integrity/FK checks and repeated startup
+passed. Original backup and production were untouched.
+
+| Existing revision | Verified effect |
+| --- | --- |
+| `0001` | Exact baseline schema is the reconciled test input; never blindly stamp a mismatched database. |
+| `0002` | Adds unique immutable profile UUIDs; user IDs, ownership and dependents survive. |
+| `0003` | Removes completed-marker partials; this snapshot has none, so all 88 unfinished rows survive this step. |
+| `0004` | Retires password hashes/redundant owner index; restore requires the matched backup, not just code rollback. |
+
+### Old-to-new crosswalk
+
+| Snapshot records | Target and preservation rule |
+| --- | --- |
+| 8,741 `album_listens` | Preserve IDs/owner/album. `source=legacy`, null attempt. Preserve original source/date/precision in `legacy_context_json`; 8,731 aware timestamps convert exactly, ten date-only values retain their calendar display with UTC midnight used only for sorting. No fabricated attempts. |
+| 2,989 `user_albums` | Preserve IDs, membership, tags/rating/notes, including 62 memberships without listens. Original added time/origin is not recorded: use null `added_at_us` and `{kind:legacy,migration_source_id:...}`. Do not infer provenance from the old `musicbrainz` source label. |
+| 2,278 `albums` | Keep IDs: 2,276 valid unique shared groups and two unresolved albums, each owned by one profile. No merge/split is needed in this snapshot. Keep artwork/credits/display metadata; 122 have no release ID. Old flattened lists cannot prove medium positions (75 repeat positions): new completion JSON starts null and is fetched lazily when needed. No migration network calls. |
+| Five completed Spotify import receipts | Preserve IDs and creation/completion times; map to `ingestion_sources` import/upload. Keep original summaries, logs, file evidence and duplicate-receipt links. Artifacts are already absent; do not pretend uploads can resume. |
+| Three Spotify credential records | Keep credentials in protected storage and preserve sync-enabled/ownership flags. Allocate connection/poll sources with known account IDs. Old `last_checked` values are unbound hints: archive them; initialize the new polling boundary at quiesced cutover time and verify the provider account before committing acquisition. Historical imports remain unrestricted by this live-poll boundary. |
+| 434,119 Spotify raw rows | Native payloads supply names/time and first receipt/file/row. Separate historical `_spotify_*` enrichment from native evidence. Apply the adopted incognito/conditional-short-skip exclusions, then stable original-item and playback dedupe. Planned result: 347,536 song events and 69,868 submitted identities with persistent random UUIDs; see replay fixture. First origin wins. Source-excluded rows remain diagnostic counts, not ordinary events. |
+| 23,533 `imported_listening_events` | All are derived Spotify album candidates, despite having a representative `track` string. **Never ingest these as 23,533 extra songs.** Use their raw-ID links for protection/diagnostics; retain existing 14 reviews in typed receipt progress JSON and terminal candidate diagnostics in receipt JSON. Keep original IDs in namespaced `(source_id,legacy_candidate_id)` review references; never collide with new review IDs. All raw-ID links pass ownership checks. |
+| 129,260 raw IDs referenced by old processed/duplicate candidates | Mark admitted canonical events excluded from completion, including references without a currently visible listen. After source filtering/dedupe, 122,172 canonical events are protected. This avoids resurrecting previously handled history. |
+| 88 unfinished tracking rows | Archive and reset at a planned low-activity cutover; no temporary legacy tracking path. Preserve old aggregate rows in the profile's internal migration receipt/archive, never as fabricated events or attempts. At snapshot time, 55 were touched within 48 hours and 33 were stale; re-inventory the actual deployment snapshot. Completed listens remain unchanged. |
+| Old metadata cache | Retain 7,674 positive entries as versioned text candidates requiring current verification; discard ten obsolete negative results from the active cache. No imported verified provider associations or recording mappings. |
+| Other auth/app/artwork/credit data | Preserve existing IDs and dependencies, except the documented revision changes. Archive unbound legacy cursors and the extra `app_state` table. New internal migration receipts hold guard/provenance facts, not credentials. |
+
+Schema exceptions are encoded in the design's [legacy rules](listening-data-model-design.md#legacy-dates-provenance-and-replay-protection):
+legacy context on listens, nullable unknown legacy membership addition time, and a
+legacy origin tag. No new physical table is needed. Allocate one internal migration
+receipt per profile after the preserved import IDs, then the new connection IDs;
+JSON references are validated against owner/source allocation before committing.
+
+### Historical admission and replay
+
+Store frozen guard facts in each profile's internal migration receipt. Include both
+visible legacy listens and old processed/duplicate candidate anchors—even after a
+later owner deletion. Metadata matching runs before the final guard check:
+
+```text
+source-excluded report                 -> no ordinary event
+known processed old playback          -> retained event, excluded from completion
+otherwise: retain and identify album  -> compare proposed window with frozen guard
+plausible same album + intersecting window -> hold conflict, no automatic publication
+unrelated album/window or new profile -> normal matching/completion
+```
+
+Use the design's explicit ±48-hour anchor bounds; expand date-only anchors for
+unknown timezone. Source IDs, known album IDs/groups and reported context help find
+a possible overlap, but do not turn hints into canonical identity. Unknown album
+context cannot publish before resolution. Held ambiguity is terminal for automatic
+retry, not a silent claim the play was counted; an owner can use the existing manual
+listen flow. No general historical-review system or global pre-cutover ban is added.
+
+The full-snapshot **mapping model** replays admitted items with a different receipt:
+zero additional events, unchanged first origins, and 8,741 retained legacy listens.
+It creates zero automatic listens/attempts. Synthetic cases check unrelated historical
+albums, later performances, date precision and deleted-history guards. This is not
+the actual persistence/matching test: phases 2–5 implement those rules and phase 6
+replays them from a fresh original backup.
+
+**Exit met:** freeze this crosswalk and expected fixtures as phase 2's starting
+contract. Rerun preflight on the actual cutover snapshot; new
+exceptions (including previously absent Last.fm data) require an explicit mapping,
+not placeholders or silent loss. Any changed source filters or identity/replay rules
+must update expected counts with an explained diff. The private row manifest, not a
+public aggregate report, is the reconciliation evidence.
+
+## 2. Implement target persistence
+
+**Status: complete; independent review findings addressed.** Fresh creation, populated upgrades from `0001`–`0004`, rollback
+tests and the full original-backup chain to `0005` passed. The latest NUC evidence is
+`phase2/run-review-fixes-verified-20261204/report.json` under the rehearsal directory above;
+it records hashes of every frozen migration source. No production upgrade occurred.
+
+Implementation: opt-in revision `0005` and frozen `migrations/listening_v1/`;
+target ORM registry `models/listening/`; source/event/attempt, catalog/library and
+recording-mapping repositories. `listening_write` owns the SQLite lock/transaction.
+At this checkpoint, startup is pinned to `0004` and ordinary `upgrade head`
+refuses the staged revision. These are temporary guards, not required legacy
+support. Later phases can remove them and switch directly to the target registry
+as needed; keeping intermediate application startup working is not an exit criterion.
+
+Existing migration tests retain their engine/rollback assertions against supported
+`0004` or isolated synthetic revisions. New target tests exercise `0005` explicitly,
+including ownership, source fences, immutable originals/snapshots, rollback,
+concurrent publication, lazy caches, legacy guards and derived progress. The full
+backend run passed: 493 tests, one skipped (`make test`).
+
+The final full-data conversion preserves 2,278 albums, 2,989 memberships, 8,741
+legacy listens and 7,794 logs; creates 347,536 song events, 69,868 submitted
+identities and 18 sources; protects 122,172 canonical events from completion;
+archives all 88 partials; and creates zero fabricated attempts/listens. Counts match
+the Phase 1 fixture. Integrity/FK checks, retained-field fingerprints, repeated
+explicit upgrade and refusal by the legacy application all pass. The `0004→0005`
+step took about 293 seconds on the USB backup drive, excluding earlier reconciliation
+and validation. One development failure also demonstrated rollback to intact `0004`.
+
+Independent Sol High review follow-up (December 4): candidate receipts now require
+matching owner/provider, and legacy skip/privacy flags are parsed explicitly. A
+read-only check found neither issue in the supplied backup (zero receipt mismatches;
+flags are booleans or absent). Both fixes stay local to conversion/preflight, with
+no additional compatibility machinery. Backend validation passed 494 tests, one
+skipped. The updated full-backup NUC rehearsal also passed with unchanged counts,
+all 8,741 historical listens preserved, zero FK violations and matching source hashes.
+Same-start automatic publication is fixed at the repository boundary: an existing
+published start at or before the proposed start participates in the sealed-prefix
+check. A regression reproduces two disjoint qualifying event sets at the same start
+and confirms the second cannot publish, while manual entries remain allowed.
+The legacy overlap check now uses credited events’ original submitted artist/release
+pairs when an old group is unknown. Known group identities still take precedence;
+profile/time bounds still apply. Tests confirm an overlapping reported-name match
+holds publication while canonical catalog metadata stays unchanged. No additional
+tables or migration changes were needed. Final backend validation passed: 498 tests,
+one skipped.
+
+Two independent boundary reviews support the implemented ownership split:
+Library owns completed-history publication/removal; Attempt owns working windows,
+credits and progress. Source owns acquisition eligibility; Event delegates that
+check. Reconnection and retained due work remain independent of new-event admission.
+
+Revision `0005` follows the approved crosswalk. Keep migrations deterministic with respect to historical facts and network-free. Copy and verify dependent rows before retiring old shapes. Separate optional metadata hydration and evidence backfills into bounded, resumable jobs. Preserve unrelated auth, artwork and credit infrastructure. Verify existing cascade paths after replacing receipt storage.
+
+| Code location | Responsibility |
+| --- | --- |
+| `backend/app/database/migrations/versions/`, `backend/app/database/models/` | Add the eight new tables, rebuild the three existing shapes and register the models. Implement the design's typed checks, partial unique indexes, same-owner composite keys and private-album isolation. |
+| `backend/app/database/repositories/` | Extend catalog/library reads and writes. Add focused source, event and attempt persistence modules. Keep SQLite locking, guarded checkpoint updates, publication and the bound `album_attempt_progress(as_of_us)` query here. |
+| `backend/app/services/listening/` (phases 3–5) | Add provider-neutral workflow orchestration over the phase 2 repositories; source adapters and metadata selection stay in their existing packages. |
+
+Proposed file layout (new files; refine names while keeping these boundaries):
+
+```text
+backend/app/
+  services/listening/        # workflow files added in phases 3–5
+    entrypoints.py          # common workflow, called by existing feature entrypoints
+    ingestion.py            # accepted envelope and first-origin ingestion
+    identity.py             # adapted MessyBrainz equality/key behavior
+    attempts.py             # affected-window grouping and position credits
+    completion.py           # qualification and publication orchestration
+  database/repositories/
+    ingestion_source_repository.py
+    song_event_repository.py
+    album_attempt_repository.py  # pinned working attempts and derived progress
+    listening_library_repository.py  # membership and atomic completed-history commands
+one_time_scripts/
+  _preflight_listening_migration.py  # read-only inventory and reconciliation
+tests/
+  test_listening_migrations.py
+  test_listening_ingestion.py
+  test_listening_completion.py
+```
+
+Extend existing catalog/library and metadata modules rather than duplicating them.
+Alembic revisions keep frozen schema/data transformations independent of future
+service or model implementations.
+
+**Exit met:** fresh databases and populated upgrades reach the target contract;
+ownership/negative writes, immutability, same-name album IDs, same-time distinct
+listens, failure rollback and idempotence are covered. This is persistence readiness,
+not a deployable end-to-end application: phases 3–5 still wire workflows/API/UI.
+
+## 3. Route the three acquisition paths through one contract
+
+**Status: next; not started.**
+
+Use the existing Spotify tracking workflow for ongoing poll, Spotify ZIP worker for upload and Last.fm preview/commit worker for finite history. Select applicable upstream validation, adapter and MessyBrainz identity code as each path is implemented. Check the pinned source, dependencies, license/attribution and any required endpoint availability. Test compatibility where local SQLite or provider formats need adaptation.
+
+Capture original payloads before mutation. Apply source exclusions, required hydration, time/precision validation and the five-field submitted identity rules in the [accepted-event contract](listening-data-model-design.md#accepted-event-validation-contract). Distinguish identity reuse at another time from a duplicate playback. Diagnose conflicting keys and malformed inputs. Under the write lock recheck owner, source incarnation, generation and checkpoint, then commit first-origin events, skip counts and acquisition progress together. Pending resolution must remain discoverable after a cursor advances or a receipt finishes.
+
+Resolve current acquisition work promptly; the large migrated pending-event backlog
+must not force new plays to wait for an oldest-first global drain. Keep recovery
+bounded and respect per-event miss backoff while wiring the existing worker.
+
+For Last.fm's current all-pages-in-memory fetch, use **one atomic raw-acquisition
+commit**. Fetch and validate remotely before the write transaction; insert all
+accepted raw events and set `progress_json.phase = 'acquired'` together. Staging
+batches are allowed, but storage-progress callbacks must not commit partial raw
+rows. Before commit, a crash rolls back the acquisition; after commit, resume from
+the receipt's persisted unprocessed events, not only newly inserted rows. Overall
+import status is not proof of acquisition completion. Use incremental bounds only
+from trusted completed acquisition, overlap the boundary second and deduplicate
+instead of adding a second and potentially skipping reports. Measure SQLite lock
+duration on a representative large history. Saved-range replay, page checkpoints
+and interval ledgers are not required for this MVP fix.
+
+The completed pipeline has two durable checkpoints:
+
+```text
+capture + validate/hydrate source items                 # remote work outside locks
+transaction: verify source state; insert/skip events; advance cursor
+resolve pending album/recording evidence + fetch lists # remote work outside locks
+transaction: revalidate inputs; save resolution; rebuild eligible windows
+             publish qualifying listens + initial origin atomically
+```
+
+A crash between checkpoints leaves durable pending events for recovery. During
+phases 3–4, exercise those stages without publishing listens; phase 5 installs the
+single completion writer. Never enable both old and new derivation for one source.
+
+**Exit:** replay an archive, overlapping Last.fm fetches and a stale Spotify worker against the same profile. Interrupt Last.fm during raw insertion and immediately after its acquisition commit; verify no skipped older rows and successful processing of already persisted events. Check same-second distinct plays, immutable first origins, bounded diagnostics, retry after interruption and isolation across profiles. Exercise the new writer through each real entry point in integration fixtures, with external calls mocked and legacy completion disabled.
+
+## 4. Resolve recordings, albums, editions and positions
+
+Extend `services/metadata/lookup.py`, `scoring.py`, `refresh.py` and `clients/musicbrainz.py`. Keep recording mapping precedence and miss backoff separate from album identification. Verify upstream batch-response association and distinguish genuine misses from unavailable or truncated responses. Implement the design's [selection order](listening-data-model-design.md#selection-order): verify the release group, select the standard MusicBrainz reference independently of artwork, credits and attained coverage, then align events to eligible disc/track positions. A verified different program in the same group may supply a new attempt's pinned list. It does not replace the default or an existing snapshot.
+
+Reuse local references and typed provider/text caches. Bound candidate and fetch attempts, fetch outside transactions and revalidate at commit. Keep private corrections profile-scoped. Extend the existing scheduled job with a bounded due-work pass independent of Spotify credentials, connection state and receipt status; select unresolved events by status and `next_check_us`. Save resolution, affected-window rebuild and publication atomically after rechecking inputs. A crash before commit leaves work due; resolved trailing plays do not retry indefinitely. Requested refresh remains explicit, with no continuous metadata checking.
+
+**Exit:** fixture lookups cover conflicting claims, compilations, repeated recordings, expanded editions, transient failures and cache reuse across profiles without private leakage. Exercise a completed Last.fm import without Spotify through a metadata outage, restart and successful retry, including a crash before publication and late evidence for an expired unpublished attempt. A requested refresh can change future defaults while earlier snapshots remain byte-for-byte stable.
+
+## 5. Publish completion and convert existing user flows
+
+Implement the [window and removal rules](listening-data-model-design.md#completion-repeat-windows-and-owner-removal) in the common workflow. Rebuild affected unpublished windows from time-ordered eligible events under lock. Derive distinct coverage from credited links and the pinned list. At first crossing, publish links, attempt, listen and initial membership provenance atomically. Keep the published prefix sealed. Test inclusive 48-hour boundaries, integer 90% crossing, late events, restarts, ties, independent repeats and mixed-source coverage.
+
+Switch tracking and both imports to this single completion writer. Adapt `services/library/`, import review/history, public activity and profile queries, route schemas, `frontend/src/services/albumApi.js` and `albumNormalizer.jsx` together. Preserve current progress, manual entry, review, edit, history and totals under the agreed semantics, including removal of import undo. Address listens by ID where timestamp-only delete/edit would be ambiguous. Check profile authorization and private-album visibility in public, catalog and credit consumers. Receipt cleanup and disconnect retain listening history. Explicit owner removal suppresses contributing events, marks the attempt removed and deletes the listen atomically. Legacy and manual listens have no attempt or contributing events to suppress. Album removal and profile purge respect ownership and dependency order.
+
+Keep the album-state/export dictionary shape but key records by album ID. Convert
+recent-listen references, frontend links/editor selection and exact operator lookups
+together; ambiguous name searches require selection. Validate that two distinct
+same-name albums both survive API serialization, export and independent UI actions.
+
+Do not implement album merging in the MVP, even for manual/legacy listens. Remove
+the conditional merge UI and reject backend merge requests; disable implicit merge
+in `AlbumLibrary.replace_metadata()` and prevent the dedupe maintenance path from
+invoking it. Enforce the policy at the common repository operation as well as the
+HTTP boundary so alternate callers cannot bypass it. Identity collisions from edits
+or refreshes return a conflict without changing the original album or history.
+Test rejection through API, refresh and maintenance paths, plus continued support
+for same-identity metadata edits. Phase 1's reviewed migration crosswalk is separate
+from runtime merge behavior.
+
+**Exit:** exercise these flows end to end, including concurrent publication, removal followed by replay, and fresh distinct listening. Inspect failure paths and re-read persisted state. Run `make test` and, from `frontend/`, `npm run build` and `npm run lint`. Evaluate existing assertions against the design and explain material replacements. Update the existing backend, import and deployment guides where runtime behavior changes.
+
+## 6. Rehearse and deploy one compatible release
+
+Follow the [deployment procedure](deployment.md) on an isolated copy of a verified production backup. Disable real provider calls and credentials for rehearsal. Run preflight, upgrade with `./.venv/bin/python -m alembic upgrade head` against the copy, rerun initialization and compare phase 1's inventory. Require `PRAGMA integrity_check` to return `ok` and `PRAGMA foreign_key_check` to return no rows. Rehearse representative profile reads, preserved reviews, historical replay, new publication and backup restoration. Record runtime, temporary disk requirements, exceptions and recovery time.
+
+At deployment, quiesce API, timer, running worker, imports, artwork maintenance and
+standalone writers; gate public and direct write ingress. Take and verify a fresh
+SQLite backup with matching code and recoverable artifacts. Repeat preflight on the
+frozen data. Add an explicit reconciliation stop to deployment: migrate and reconcile
+before starting the compatible API with startup import recovery disabled. Keep all
+writers gated during localhost health and representative smoke reads; re-enable
+processing explicitly only after checks pass. Test this gate with a queued import.
+Run allowed backfills in bounded batches and reconcile counts after retry.
+
+Schedule the cutover for a low-activity maintenance window and give a short notice
+that incomplete album progress will restart. Inspect recent partials on the fresh
+snapshot before proceeding; a quiet window reduces disruption but does not preserve
+progress from earlier in the 48-hour period. Archive/reset all old aggregate
+partials, retain completed history and begin new tracking at the cutover boundary.
+No date/time has been scheduled by this plan.
+
+Before reopening writes, rehearse restoration of the matching database, code and
+artifacts. On failure keep writers stopped and retain the failed database for
+diagnosis. The first newly accepted write that cannot be reliably replayed ends
+lossless snapshot rollback; after that, forward-fix or reconcile new writes before
+restoring. A checkout or Alembic downgrade alone cannot recover discarded data.

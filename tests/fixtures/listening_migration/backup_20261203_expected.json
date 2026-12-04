@@ -1,0 +1,28 @@
+{
+  "scope": "Aggregate expected mapping, no private production rows",
+  "snapshot": "albumary-sqlite.20261203-021008.sqlite.gz",
+  "legacy_listens": 8741,
+  "legacy_date_only_listens": 10,
+  "legacy_memberships": 2989,
+  "shared_albums": 2276,
+  "private_albums": 2,
+  "old_import_receipts": 5,
+  "old_spotify_connections": 3,
+  "old_derived_candidates_not_songs": 23533,
+  "preserved_review_candidates": 14,
+  "old_partials_to_archive_and_reset": 88,
+  "replay_model": {
+    "accepted_old_reports": 347702,
+    "source_filtered_reports": 86417,
+    "planned_unique_song_events": 347536,
+    "planned_submitted_identities": 69868,
+    "canonical_events_excluded_from_completion": 122172,
+    "duplicate_old_event_keys": 166,
+    "same_items_new_receipt_extra_events": 0,
+    "first_origins_unchanged": true,
+    "legacy_listens_before": 8741,
+    "legacy_listens_after": 8741,
+    "automatic_listens_created_by_migration": 0,
+    "attempts_fabricated": 0
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "legacy_listens_before": 3,
+  "cases": [
+    {"case": "same raw play in another receipt", "exclusion": null, "previously_processed": true, "overlap": false, "expected": "completion_excluded"},
+    {"case": "new source reports a plausible legacy performance", "exclusion": null, "previously_processed": false, "overlap": true, "expected": "hold_legacy_overlap"},
+    {"case": "unrelated historical album", "exclusion": null, "previously_processed": false, "overlap": false, "expected": "eligible_pending_resolution"},
+    {"case": "new distinct performance after guard interval", "exclusion": null, "previously_processed": false, "overlap": false, "expected": "eligible_pending_resolution"},
+    {"case": "incognito play", "exclusion": "incognito", "previously_processed": true, "overlap": true, "expected": "source_excluded"}
+  ],
+  "legacy_listens_after_classification": 3,
+  "automatic_listens_created_by_migration": 0,
+  "target_attempts_created_from_legacy_listens": 0
+}

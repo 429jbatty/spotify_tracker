@@ -124,6 +124,14 @@ installs dependencies, builds the frontend, upgrades the database using the
 API service user and the checkout's `.env`, and optimizes existing local
 artwork. It starts the API and checks its health before starting the timer.
 
+The listening-model worktree is not a deployable intermediate release. Its staged
+`0005` revision rejects this script's ordinary `upgrade head`; application startup
+still supports `0004`. These are temporary development guards; remove them as
+integration needs, without maintaining a runnable legacy path between phases.
+Keep unfinished development and database experiments off production until the
+[implementation plan](listening-data-model-implementation-plan.md) completes API,
+worker and UI integration and the planned write-gated cutover.
+
 Take a SQLite backup before deploying a release with schema changes. Keep
 manual jobs that write to the database stopped throughout the deployment.
 

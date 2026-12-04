@@ -34,6 +34,19 @@ separate concepts across every layer.
 
 ## Feature package convention
 
+Listening source acquisition eligibility belongs to `IngestionSourceRepository`;
+event staging delegates that check, while retained resolution work remains independent
+of source lifecycle. `AlbumAttemptRepository` owns working attempts and progress;
+`ListeningLibraryRepository` owns membership and completed-history commands,
+including automatic publication within the existing atomic listening write.
+
+While the listening redesign is staged, target repositories use the separate
+`database/models/listening` registry and explicit `listening_write` units. Legacy
+entry points remain on supported schema `0004`; an offline opt-in selects `0005`
+and the target metadata. Revisions import only frozen migration code, never future
+services/models. This temporary boundary prevents partial integration from changing
+production storage; see the [data-layer staging rules](data-layer.md#listening-model-persistence-isolated-phase-2).
+
 `services/` owns application use cases and feature-specific logic. Provider
 transport belongs in clients, persistence in repositories, and HTTP handling at
 the application boundary. Small cohesive operations may remain single modules.
