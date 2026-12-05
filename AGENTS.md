@@ -9,10 +9,10 @@ the data to a React/Vite frontend.
 
 ```text
 Spotify sync route or tracking job
-  -> backend/app/services/spotify_tracking/entrypoints.py
-  -> workflow.py snapshot, preparation, and atomic commit
-     -> preparation.py uses clients/spotify_user.py, completion.py, and shared metadata enrichment
-     -> repositories stage listens, progress, and sync status
+  -> backend/app/services/tracking/spotify.py
+     -> clients/spotify_user.py fetches a native recent-play page
+     -> listening/adapters/spotify.py and listening/plays.py parse and validate plays
+     -> listening/ingestion.py stages original events and advances the source checkpoint
   -> SQLite
   -> FastAPI routers in backend/app/routers
   -> frontend/src/services/albumApi.js
@@ -32,9 +32,9 @@ and app state are user-scoped.
 - Persistence: change models, schema initialization, and repositories under
   `backend/app/database/` as needed. Do not bypass repository behavior for
   normal app writes.
-- Spotify tracking: start in `backend/app/services/spotify_tracking/entrypoints.py`
-  and `workflow.py`. Find provider work in `preparation.py`, calculations in
-  `completion.py`, and user Spotify API calls in `backend/app/clients/spotify_user.py`.
+- Scheduled polling: start in `backend/app/services/tracking/entrypoints.py`.
+  The Spotify workflow and owner sync live in `tracking/spotify.py`. The user
+  Spotify client lives in `backend/app/clients/spotify_user.py`.
 - MusicBrainz metadata: use `backend/app/services/metadata/entrypoints.py`
   for lookup and persisted refresh. Use `backend/app/clients/musicbrainz.py`
   for provider calls, retries, and rate limiting.

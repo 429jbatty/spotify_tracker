@@ -287,38 +287,34 @@ service owns the rollback between those steps.
 
 ## Spotify execution
 
-[`sync_owned_profile`](../backend/app/services/spotify_tracking/entrypoints.py)
-accepts `AuthorizedProfile`. `sync_scheduled_profile` accepts a trusted
-job's slug and constructs a private `_ScheduledTrackingTarget` without an
-actor. Each requires a session factory. The single-profile and batch jobs each obtain that factory once. The batch
-isolates per-profile failures.
+[`sync_owned_spotify`](../backend/app/services/tracking/spotify.py) accepts an
+`AuthorizedProfile`. Scheduled jobs enumerate connected source IDs and dispatch
+a `ScheduledPollTarget` to `SpotifyPoll`. The optional operator slug filters
+enumeration. Each per-source target carries immutable source identity and the
+generation selected by the job. The scheduler isolates per-source failures.
 
-Both entry points share the
-[tracking workflow](../backend/app/services/spotify_tracking/workflow.py).
-Unsupported context types are rejected before opening a session or calling
-a provider. Manual tracking returns 403 for initial eligibility loss, 409
-when disconnected on the starting read, and 409 for stale authority or a
-checkpoint conflict. Scheduled tracking requires an active, enabled profile
-with usable credentials.
+Both modes verify active profile eligibility, credentials and the current source
+before fetching. Manual requests return 403 for ineligibility and 409 for stale
+authority, a disconnected account or a checkpoint conflict. The HTTP profile
+dependency handles missing profiles.
 
 ```mermaid
 flowchart TD
-    request["Authorize profile owner · short session"] -->|"Close session"| manual["AuthorizedProfile"]
-    job["Trusted scheduled job"] --> scheduled["_ScheduledTrackingTarget"]
-    manual --> snapshot["Read authority, credentials, progress, and membership"]
+    request["Authorize profile owner"] --> manual["AuthorizedProfile"]
+    job["Select eligible poll sources"] --> scheduled["ScheduledPollTarget"]
+    manual --> snapshot["Read profile, credentials and exact source"]
     scheduled --> snapshot
-    snapshot -->|"Close session"| provider["Fetch Spotify plays and album metadata"]
+    snapshot -->|"Close read session"| provider["Verify account and fetch native Spotify plays"]
     provider --> lock["Take SQLite write lock"]
-    lock --> verify{"Current authority, identities, and generation?"}
-    verify -->|"Current"| commit["Commit listens, progress, credits, and status"]
+    lock --> verify{"Current authority, identity and checkpoint?"}
+    verify -->|"Current"| commit["Commit play events, cursor and sync status"]
     verify -->|"Changed"| conflict["Roll back and report conflict"]
 ```
 
-Both modes compare the captured profile ID, UUID, Spotify account, checkpoint
-account, credentials, and generation. Manual tracking checks that the
-initiating account still owns the profile. Checkpoint and failure-status
-writes both validate under the same lock that protects their effects.
-Credential changes and successful checkpoints rotate the tracking generation.
+Both modes compare the captured profile ID, UUID and owner, account identity,
+credentials, and full source snapshot under the write lock. The same guard
+protects failure-status writes. Reconnects advance the source generation, so
+a target selected before reconnection is rejected before provider work.
 
 ## Account responses
 

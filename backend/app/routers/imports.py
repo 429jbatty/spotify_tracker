@@ -1,3 +1,5 @@
+"""Validate owned import requests and dispatch background acquisition workers."""
+
 import logging
 import threading
 import uuid
@@ -10,21 +12,14 @@ from structlog.contextvars import bound_contextvars
 from backend.app.config import get_settings
 from backend.app.database.engine import SessionFactory
 from backend.app.dependencies import AppSession, AppSessions, DetachedOwnedProfile, OwnedProfile
-from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.schemas import (
-    CompletedAlbum,
     ImportCommitResponse,
-    ImportDeleteResponse,
     ImportPreviewRequest,
     ImportPreviewResponse,
-    ImportResolveRequest,
-    ImportReviewItem,
-    SpotifyImportDiagnosticsResponse,
     ImportSessionLogEntry,
     ImportSessionSummary,
 )
 from backend.app.services.imports import entrypoints as import_service
-from backend.app.services.auth import entrypoints as auth
 
 
 router = APIRouter(prefix="/users/{user_slug}/imports", tags=["imports"])
@@ -156,29 +151,6 @@ def list_user_import_logs(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
 
-@router.get("/{import_session_id}/diagnostics", response_model=SpotifyImportDiagnosticsResponse)
-def get_spotify_import_diagnostics(
-    session: AppSession,
-    profile: OwnedProfile,
-    import_session_id: int,
-    artist: str,
-    album: str,
-) -> SpotifyImportDiagnosticsResponse:
-    try:
-        repository = AlbumLibrary(session, auth.require_current_profile(session, profile))
-        return import_service.spotify_import_diagnostics(
-            session,
-            repository,
-            import_session_id,
-            artist=artist,
-            album=album,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
-
-
 def _store_spotify_zip_upload(file: UploadFile) -> Path:
     settings = get_settings()
     filename = file.filename or ""
@@ -210,53 +182,3 @@ def _store_spotify_zip_upload(file: UploadFile) -> Path:
         raise
 
     return artifact_path
-
-
-@router.get("/review", response_model=list[ImportReviewItem])
-def list_user_import_review(
-    session: AppSession,
-    profile: OwnedProfile,
-) -> list[ImportReviewItem]:
-    try:
-        return import_service.unresolved_review_items(session, profile.profile_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-
-
-@router.post("/review/{review_item_id}/resolve", response_model=CompletedAlbum)
-def resolve_user_import_review(
-    session: AppSession,
-    profile: OwnedProfile,
-    review_item_id: int,
-    request: ImportResolveRequest,
-) -> CompletedAlbum:
-    try:
-        return import_service.resolve_review_item(
-            session,
-            profile,
-            review_item_id,
-            request,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
-
-
-@router.delete("/{import_session_id}", response_model=ImportDeleteResponse)
-def delete_user_import(
-    session: AppSession,
-    profile: OwnedProfile,
-    import_session_id: int,
-) -> ImportDeleteResponse:
-    try:
-        auth.begin_profile_write(session, profile)
-        return import_service.delete_import_session(
-            session,
-            profile.profile_id,
-            import_session_id,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))

@@ -534,11 +534,15 @@ keeps retained resolution work independent of acquisition state.
 `ListeningLibraryRepository` publishes automatic listens and owns membership,
 manual history and removal. Publication and its evidence remain one atomic write.
 
-Keep adapters/source acquisition in `services/imports/`, `spotify_tracking/` and
-provider clients; use a common listening workflow for event ingestion and attempt
-completion. Metadata selection stays in `services/metadata/`; library actions stay
-in `services/library/`. Repositories own queries and SQLite locking; routes are thin,
-and workers open their own sessions. Follow [backend boundaries](backend.md#services).
+Finite acquisition lives in `services/imports/`. Ongoing poll selection and
+Spotify acquisition live in `services/tracking/`. Each concrete workflow
+composes a reader or client, pure provider conversion, and the shared validated
+play contract in `services/listening/plays.py`. `AcceptedPlay` validates at
+construction and detaches original evidence. The common writer stages an
+acquisition in a transaction chosen by each workflow. Metadata selection stays
+in `services/metadata/` and library actions stay in `services/library/`.
+Repositories own queries and SQLite locking. Workers open their own sessions.
+[Backend service boundaries](backend.md#services)
 
 Perform remote work outside write transactions. Under the write lock, compare
 profile, ingestion-source incarnation, generation and expected checkpoint. Commit
@@ -546,7 +550,7 @@ new events, duplicate counts and acquisition checkpoint together. Pending events
 Completion rebuilds current unpublished inputs under the write lock, then commits
 match rows, publication time, listen and initial provenance atomically. Rule version is code/config plus a string
 on the attempt; no rule-generation table is needed. Preserve the repository's
-[guarded checkpoint pattern](../backend/app/services/spotify_tracking/workflow.py#L109-L138).
+[guarded checkpoint pattern](../backend/app/services/tracking/spotify.py).
 Use the verified upstream mapping lifecycle and validate cleaned-key batch response
 association before recording a miss; no local Postgres/Typesense stack is implied.
 
@@ -676,3 +680,5 @@ qualitative match types are all encoded above. No review-list item is waiting on
 another design investigation. The album/release selection order, verified-alternative
 handling and reuse rules are encoded above. Schema and migration implementation are
 complete for Phase 2; application integration remains in the subsequent phases.
+
+Runtime cache writes accept typed public candidate identities only (canonical group and optional release UUIDs), serialized by the repository. Migrated legacy candidate JSON has a different shape and must be verified by the Phase 4 resolver; reads do not automatically trust it. Native replay equality sorts object keys and distinguishes JSON booleans and numbers, including integer versus floating-point representations.

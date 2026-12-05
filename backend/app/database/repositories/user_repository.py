@@ -61,6 +61,10 @@ class UserRepository:
             ).execution_options(populate_existing=True)
         ).one_or_none()
 
+    def get_user_by_id(self, user_id: int) -> User | None:
+        """Find the profile with the exact internal ID selected by a job."""
+        return self.session.get(User, user_id)
+
     def get_user_by_slug(self, slug: str) -> User | None:
         return self.find_by_slug(_normalize_slug(slug))
 

@@ -475,14 +475,6 @@ class ImportCommitResponse(BaseModel):
     summary: ImportPreviewSummary
 
 
-class ImportDeleteResponse(BaseModel):
-    import_session_id: int
-    deleted_events: int
-    deleted_listens: int
-    removed_user_albums: int
-    deleted_albums: int
-
-
 class ImportSessionSummary(BaseModel):
     id: int
     source: str
@@ -518,75 +510,3 @@ class ImportSessionLogEntry(BaseModel):
     total: int | None = None
     elapsed_seconds: float | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
-
-
-class SpotifyImportDiagnosticRawRow(BaseModel):
-    id: int
-    played_at: str
-    track_name: str | None = None
-    spotify_track_uri: str | None = None
-    source_file: str | None = None
-    source_index: int | None = None
-
-
-class SpotifyImportDiagnosticSession(BaseModel):
-    start: str | None = None
-    end: str | None = None
-    row_count: int
-    unique_track_count: int
-    matched_tracks: list[str] = Field(default_factory=list)
-    missing_tracks: list[str] = Field(default_factory=list)
-    rows: list[SpotifyImportDiagnosticRawRow] = Field(default_factory=list)
-    imported_event_ids: list[int] = Field(default_factory=list)
-    final_statuses: list[str] = Field(default_factory=list)
-    listen_created: bool = False
-
-
-class SpotifyImportDiagnosticsResponse(BaseModel):
-    import_session_id: int
-    source: str
-    session_name: str | None = None
-    original_filename: str | None = None
-    file_size_bytes: int | None = None
-    file_sha256: str | None = None
-    zip_member_count: int | None = None
-    duplicate_of_import_session_id: int | None = None
-    artist: str
-    album: str
-    raw_row_count: int
-    timestamp_min: str | None = None
-    timestamp_max: str | None = None
-    expected_tracks: list[str] = Field(default_factory=list)
-    sessions: list[SpotifyImportDiagnosticSession] = Field(default_factory=list)
-
-
-class ImportReviewItem(BaseModel):
-    id: int
-    source: str
-    source_user_id: str | None = None
-    listened_at: str
-    artist: str
-    album: str | None = None
-    track: str | None = None
-    status: str
-    status_detail: str | None = None
-    confidence: int | None = None
-    session_name: str | None = None
-
-
-class ImportResolveCreateAlbum(BaseModel):
-    artist: str
-    name: str
-    listened_at: str
-    release_year: int | None = None
-    release_month: int | None = None
-    release_day: int | None = None
-    label: str | None = None
-    image_url: str | None = None
-    spotify_url: str | None = None
-    musicbrainz_url: str | None = None
-
-
-class ImportResolveRequest(BaseModel):
-    existing_album_id: int | None = None
-    create_album: ImportResolveCreateAlbum | None = None

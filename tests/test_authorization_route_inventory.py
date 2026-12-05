@@ -24,7 +24,6 @@ BODIES = {
     ("POST", "merge"): {"target_album_id": 2},
     ("POST", "preview"): {"source": "lastfm", "lastfm_username": "listener"},
     ("POST", "commit"): {"source": "lastfm", "lastfm_username": "listener"},
-    ("POST", "resolve"): {"existing_album_id": 1},
 }
 
 
@@ -37,7 +36,7 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
             for route in self.app.routes if isinstance(route, APIRoute)
             for method in route.methods
         }
-        self.assertEqual(len(rows), 39)
+        self.assertEqual(len(rows), 35)
         self.assertEqual(inventory, routes)
 
         for method, path, policy in rows:
@@ -47,8 +46,6 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
             options = {}
             if concrete.endswith("/upload"):
                 options["files"] = {"file": ("history.zip", b"fixture archive", "application/zip")}
-            elif concrete.endswith("/diagnostics"):
-                options["params"] = {"artist": "Artist", "album": "Album"}
             elif method in ("POST", "PATCH", "PUT", "DELETE") and (method, path.rsplit("/", 1)[-1]) in BODIES:
                 options["json"] = BODIES[method, path.rsplit("/", 1)[-1]]
             elif method in ("PATCH", "PUT"):

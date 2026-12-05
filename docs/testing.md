@@ -29,17 +29,15 @@ Lint should pass; existing shadcn/Radix fast-refresh warnings may appear.
   failure behavior.
 - `tests/test_album_repositories.py`: SQLite state round trips and album
   mutations.
-- `tests/test_album_repository_boundaries.py` covers catalog and profile scope,
-  import write checkpoints, and query counts for snapshot and matching reads.
+- `tests/test_album_repository_boundaries.py` covers catalog and profile scope
+  and query counts for album-state reads.
 - `tests/test_database_schema.py`: current schema creation and idempotency.
 - `tests/test_api_album_state.py`: album-state API behavior.
 - `tests/test_api_album_actions.py`: manual album, listen, refresh, merge,
   tag, feedback, and delete actions.
-- `tests/test_api_imports.py`: Last.fm preview, background import, duplicate
-  handling, MusicBrainz matching, review grouping, cleanup, and import domain
-  guardrails.
+- `tests/test_listening_ingestion.py`: Last.fm and Spotify ZIP acquisition,
+  Spotify polling, receipt and profile scope, retry and replay on schema `0005`.
 - `tests/test_multi_user_album_state.py`: user-scoped isolation.
-- `tests/test_spotify_tracking_service.py`: user-scoped Spotify tracking.
 - `tests/test_spotify_oauth_service.py`: OAuth callback and credential storage.
 - `tests/test_artwork_cache_service.py`: artwork download/cache behavior.
 - `tests/test_profile_deletion.py`: user deletion behavior.

@@ -39,12 +39,8 @@ with the registered method/path pairs, including the Connections path converter.
 | `POST /users/{user_slug}/imports/preview` | Profile owner | Detached owner authorization, then a fresh authorized read after the Last.fm fetch. | Verified |
 | `POST /users/{user_slug}/imports/commit` | Profile owner | Session-bound authorization and locked queue creation before worker dispatch. | Verified |
 | `POST /users/{user_slug}/imports/spotify/upload` | Profile owner | Detached authority before storage, locked recheck after hashing, cleanup on conflict, and dispatch after commit. | Verified |
-| `GET /users/{user_slug}/imports` | Profile owner | Session-bound owner read with the profile's history or review scope. | Verified |
-| `GET /users/{user_slug}/imports/{import_session_id}/logs` | Profile owner | Session-bound owner read with the profile's history or review scope. | Verified |
-| `GET /users/{user_slug}/imports/{import_session_id}/diagnostics` | Profile owner | Session-bound, profile-scoped diagnostic read of persisted data and metadata cache. | Verified |
-| `GET /users/{user_slug}/imports/review` | Profile owner | Session-bound owner read with the profile's history or review scope. | Verified |
-| `POST /users/{user_slug}/imports/review/{review_item_id}/resolve` | Profile owner | Session-bound authorization and one locked write for the scoped review item and its related changes. | Verified |
-| `DELETE /users/{user_slug}/imports/{import_session_id}` | Profile owner | Session-bound authorization and locked deletion of a scoped terminal import. | Verified |
+| `GET /users/{user_slug}/imports` | Profile owner | Session-bound owner read with the profile's receipt scope. | Verified |
+| `GET /users/{user_slug}/imports/{import_session_id}/logs` | Profile owner | Session-bound owner read with the profile's receipt scope. | Verified |
 
 ### public.py
 
@@ -95,7 +91,7 @@ checks the existing public media mount and API documentation routes.
 | `auth.py` | `test_api_google_auth_callback` covers start, success, cancellation, expired state, and provider failure. The route policy test verifies account payload and logout. |
 | `credit_intelligence.py` | `test_api_credit_intelligence` verifies public reads, matching, and profile data scope for all six routes. |
 | `health.py` | Anonymous health response in the route policy test. |
-| `imports.py` | `test_api_imports` and `test_authorization_write_boundaries` cover owner success, import and review IDs, ZIP cleanup, preview session lifetime, queue dispatch, and accepted-job behavior. |
+| `imports.py` | `test_listening_ingestion` covers imports and connected polling on the target schema. |
 | `public.py` | `test_api_public_activity` covers public activity and splash data. |
 | `spotify.py` | `test_api_profile_authorization`, `test_spotify_oauth_service`, and the tracking transition and checkpoint tests cover eligibility, callback state, disconnect, UUID replacement, failure status, and overlapping runs. |
 | `users.py` | The album action, profile authorization, activity logging, and authorization boundary tests cover owner success, creation, shared catalog scoping, export, album writes, and post-I/O conflicts. |

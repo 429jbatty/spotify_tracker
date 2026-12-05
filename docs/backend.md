@@ -14,8 +14,7 @@ maintenance.
   and album mutations.
 - `backend/app/routers/spotify.py`: Spotify connect, callback, status, and sync.
 - `backend/app/routers/imports.py`: Last.fm preview/commit, Spotify ZIP upload,
-  import history, logs, diagnostics, review resolution, cleanup, and interrupted
-  import resume.
+  receipt history, logs, and interrupted import recovery.
 - `backend/app/routers/public.py`: public recent-listen and splash-page data.
 - `backend/app/routers/health.py`: health check.
 - `backend/app/services/`: app services for Spotify tracking/OAuth, artwork
@@ -35,10 +34,11 @@ transaction conventions behind this layout.
 | `auth/` | `auth/entrypoints.py` | Google sign-in, bearer sessions, profile ownership and operator binding. See [Profile authorization](authorization.md). |
 | `artwork/` | `artwork/entrypoints.py` | Discover missing cover URLs and cache or optimize local artwork, with guarded catalog updates. See [Artwork workflow](musicbrainz.md#artwork-workflow-design). |
 | `connections/` | `connections/entrypoints.py` | Read a profile's credit evidence, discover contributors, build graphs and find album-to-album paths. See [Connections](credit-intelligence-implementation-plan.md). |
-| `imports/` | `imports/entrypoints.py` | Dispatch Last.fm and Spotify ZIP imports and expose their history, review and recovery operations. Source workflows own their checkpoints. See [Imports](imports.md#backend-module-map). |
+| `imports/` | `imports/entrypoints.py` | Preview, queue and acquire finite Last.fm and Spotify ZIP histories. Source workflows own their checkpoints and receipt recovery. See [Imports](imports.md#backend-module-map). |
+| `listening/` | `listening/plays.py`, `listening/ingestion.py` | Validate parsed provider reports and stage first-origin events, counts and checkpoints through the source and event repositories. |
 | `library/` | `library/entrypoints.py` | Coordinate manual album creation and owner-driven listen, tag, feedback and removal actions; emit activity after committed changes. See [Profile library actions](#profile-library-actions). |
 | `metadata/` | `metadata/entrypoints.py` | Look up shared album metadata and coordinate guarded refresh; callers decide how to use lookup results. See [MusicBrainz metadata](musicbrainz.md). |
-| `spotify_tracking/` | `spotify_tracking/entrypoints.py` | Run manual and scheduled Spotify sync, preparing provider data outside the atomic tracking checkpoint. See [Spotify live tracking](#spotify-live-tracking). |
+| `tracking/` | `tracking/entrypoints.py`, `tracking/spotify.py` | Dispatch scheduled polls for connected sources and run manual Spotify sync through the concrete Spotify workflow. See [Spotify live tracking](#spotify-live-tracking). |
 | `spotify_oauth_service.py` | Module functions | Connect and disconnect a profile's Spotify account, including state validation and guarded credential updates. |
 | `spotify_access_service.py` | Module functions | Share the Spotify sync eligibility policy between the router, OAuth and tracking. |
 | `public_activity_service.py` | Module functions | Build public recent-listen and splash-page data. |
@@ -46,8 +46,8 @@ transaction conventions behind this layout.
 
 `backend/app/clients/` contains provider adapters, including MusicBrainz,
 Google and the Spotify user and application-credential catalog clients. The
-import-owned Last.fm adapter remains in `imports/lastfm_client.py` because it
-also normalizes import events and reports import progress.
+Last.fm HTTP and pagination client lives in `clients/lastfm.py`; it
+reads paged native responses for preview and acquisition.
 
 ## Request Flow
 
@@ -62,7 +62,7 @@ usage in `frontend/src/services/albumApi.js` aligned with these contracts.
 Import routes use `backend/app/services/imports/entrypoints.py` for public entry
 points and worker dispatch. The Last.fm and Spotify workflows in
 `backend/app/services/imports/` own their transaction checkpoints. See
-[Imports](imports.md#backend-module-map) for matching, review and recovery.
+[Imports](imports.md#backend-module-map) for acquisition and recovery.
 Keep router changes limited to HTTP validation, response shaping, and expected
 error translation.
 
@@ -111,8 +111,8 @@ the operation uses the repository. Keep that wiring and have `AlbumLibrary`
 return the committed response plus change facts. `AlbumLibrary` and `AlbumCatalog`
 remain responsible for shared identity, membership, exact timestamp deduplication,
 user-scoped changes, cleanup and credit projection. Import review and candidate
-application continue to use the shared repository, and tracking continues to use
-the staged persistence operations it needs for its own checkpoint.
+application historically use the shared repository. Live Spotify acquisition
+uses the listening-model repositories described below.
 
 Use the existing `ManualAlbumCreate` model at the HTTP boundary. Pass its
 non-null album fields and separate optional `listen_date` to creation. Set the
@@ -182,40 +182,41 @@ suite ran 465 tests with the opt-in live test skipped.
 
 ## Spotify live tracking
 
-Manual sync, `make track`, and `make track-all` use the same workflow in
-`backend/app/services/spotify_tracking/`. `entrypoints.py` handles dispatch and
-outcomes. `workflow.py` reads a consistent tracking snapshot, calls
-`preparation.py` outside SQLite, then appends listens in the transaction that
-saves progress and sync status. Preparation fetches Spotify plays and album
-facts through `backend/app/clients/spotify_user.py`, runs the supplied-data
-rules in `completion.py`, and enriches completion candidates using shared
-MusicBrainz metadata matching. The profile UUID
-guards against profile replacement. The generation check guards against newer
-checkpoints and connection changes. Scheduled runs continue to the
-next profile after a failure.
+The manual sync route calls `sync_owned_spotify` in
+`services/tracking/spotify.py` with an authorized profile. Scheduled jobs call
+`services/tracking/entrypoints.py`, which selects supported connected poll
+sources and creates one handler per source. A scheduled target carries the
+profile ID, source ID, provider, transport, incarnation and generation. An
+intervening checkpoint or reconnect makes a queued target stale. The next
+scheduler run selects the current generation.
 
-The workflow uses shared SQLite transaction helpers and owns its commits.
-The tracking repository reads guards and snapshots and stages listens.
-The shared tracking-state module stages progress, account, and generation,
-and the credential repository stages sync status in the same session. See
-[Transaction boundaries](data-layer.md#transaction-boundaries) for the
-commit owners for tracking and credentials.
+`SpotifyPoll` reads the eligible profile, protected credentials and exact
+connection, then closes the read unit. It verifies the Spotify account and
+fetches one native recent-play page. Pure parsing and validation finish before
+the write lock. Filtering includes records at the saved playback timestamp,
+and the common event writer handles duplicates.
 
-`POST /api/users/{user_slug}/spotify/sync` waits for the owner-authorized sync and
-returns HTTP 200 with `tracks_fetched`, `completed_albums`,
-`net_album_count_change`, and `deferred_completions`. `completed_albums` counts
-resolved candidates, including existing listen timestamps, and
-`net_album_count_change` counts newly added memberships. `deferred_completions`
-counts completed listens still waiting for an unambiguous catalog match. The
-next sync retries them even if Spotify returns no new plays. A stale tracking
-snapshot or membership returns HTTP 409.
+The checkpoint rechecks profile authority, sync eligibility, credentials and
+source fencing before committing first-origin song events, per-poll diagnostics,
+cursor and credential success status. A failed or stale provider run cannot
+advance the cursor. If the connection changes accounts, the new account gets
+its own source. A reconnect to a known account retains that source and fences
+old workers with a new generation. A disconnect retains events and clears
+protected credentials. Pending resolution remains discoverable without a token.
+
+The Spotify client preserves native recent-play objects. It does not request
+Spotify album track counts. Acquisition selects current due events ahead of
+older backlog; matching and completion are subsequent phases.
+[Listening data model](listening-data-model-design.md#process)
 
 ## Jobs and Scripts
 
 - `make track USER_SLUG=<profile>`: runs `backend.app.jobs.track_user --user-slug <profile>`.
   The root `main.py` accepts the same required `--user-slug` option.
-- `make track-all`: runs `backend.app.jobs.track_all_users` for active, sync-enabled
-  profiles with Spotify credentials.
+- `make track-all`: runs `backend.app.jobs.track_all_users` across supported
+  connected poll sources. The job reports distinct profiles, sources and failed
+  sources. Each failed source has a sanitized outcome, and remaining sources
+  still run.
 - `make refresh-metadata USER_SLUG=<profile>`: runs the targeted refresh script in
   `one_time_scripts/_refresh_metadata.py`.
 - `make cache-artwork`: downloads and stores artwork through the artwork cache

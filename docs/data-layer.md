@@ -10,7 +10,7 @@ $DATA_DIR/spotify_tracker.sqlite
 If `DATA_DIR` is unset, development uses a repo-local `data/` directory. For
 deployment, set `DATA_DIR` outside the repo and back it up.
 
-## Main Tables
+## Legacy application tables at revision 0004
 
 - `albums`: shared album metadata, MusicBrainz identifiers, release dates,
   source, metadata JSON, and artwork fields.
@@ -44,26 +44,22 @@ deployment, set `DATA_DIR` outside the repo and back it up.
   library projection reads memberships and ordered listens in two queries.
   Import matching reads its own catalog projection without loading listens or
   feedback.
-- `SpotifyTrackingRepository(session)` reads the composite tracking snapshot
-  and guard. It resolves album identity and stages listens, new catalog rows,
-  and memberships in the workflow's transaction.
-- `spotify_tracking_state.py` shares cursor, partials, deferred completions,
-  checkpoint account, and generation persistence across tracking and credential
-  commands.
+- `spotify_tracking_state.py` holds legacy cursor and partial-state reads for
+  the old album-state projection. Current acquisition uses `ingestion_sources`.
 - `SpotifyCredentialsRepository(session)` owns credentials, OAuth states, and
   staging sync status on the credential row.
 - User lookup and creation belong in `backend/app/database/repositories/user_repository.py`.
 
 ## Listening-model repository map
 
-These repositories implement the new listening model. Integration into imports,
-tracking and API workflows happens in later phases. Use this map to find the owner
-of an operation; method docstrings document parameters, results and errors.
+These repositories implement the new listening model. Imports and Spotify poll
+acquisition use Source and Event. Matching, completion and library API integration
+follow in phases 4 and 5.
 
 | Repository | Owns | Main entry points | Important rules |
 | --- | --- | --- | --- |
-| [IngestionSourceRepository](../backend/app/database/repositories/ingestion_source_repository.py) | Import receipts, connections and acquisition checkpoints | `create`, `require`, `require_acquiring`, `checkpoint`, `public_origin` | Sources belong to a profile; acquisition eligibility is checked by the source repository. Checkpoint updates verify incarnation, generation and the expected checkpoint; public origins expose only approved fields. |
-| [SongEventRepository](../backend/app/database/repositories/song_event_repository.py) | Shared submitted identities, individual plays and their resolution state | `submitted`, `stage`, `resolve`, `due` | Events are profile-scoped. Duplicates retain the first report/origin. Pending work stays discoverable after acquisition finishes or a connection disconnects. |
+| [IngestionSourceRepository](../backend/app/database/repositories/ingestion_source_repository.py) | Import receipts, connections and acquisition checkpoints | `create`, `require_snapshot`, `checkpoint_snapshot`, `polling_connections`, `connect_spotify`, `disconnect_spotify` | Sources belong to a profile; acquisition eligibility is checked by the source repository. Checkpoint updates verify incarnation, generation and the expected checkpoint; public origins expose only approved fields. |
+| [SongEventRepository](../backend/app/database/repositories/song_event_repository.py) | Shared submitted identities, individual plays and their resolution state | `submitted`, `replayed`, `stage_batch`, `resolve`, `due` | Events are profile-scoped. Duplicates retain the first report/origin. Pending work stays discoverable after acquisition finishes or a connection disconnects. A ZIP replay recheck compares native evidence under the write lock. If the prior original disappeared, the batch rolls back and prepares again before writing. |
 | [ListeningCatalogRepository](../backend/app/database/repositories/listening_catalog_repository.py) | Album identities, current MusicBrainz references and typed lookup caches | `get`, `create`, `set_reference`, `cache`, `cached` | Identified albums are shared; unresolved albums are private. Access checks protect private rows, which cannot enter shared caches. Reference changes do not rewrite pinned attempts. |
 | [RecordingMappingRepository](../backend/app/database/repositories/recording_mapping_repository.py) | Automatic recording matches, personal corrections and recording selection | `record_auto`, `record_manual`, `recording_for` | Selection prefers supplied IDs, personal corrections, automatic matches, then community agreement. Genuine misses back off; transport failures are not negative matches. |
 | [AlbumAttemptRepository](../backend/app/database/repositories/album_attempt_repository.py) | Pinned album attempts, credited plays and derived progress | `create`, `replace_matches`, `progress`, `delete_working` | Bound to one profile. Progress comes from events, not counters; published evidence is immutable. |
@@ -90,7 +86,7 @@ the database-wide foreign-key check. When an upgrade is needed, Alembic
 validates foreign keys before committing. A migration failure stops startup.
 The legacy application rejects a `0005` database before starting workers.
 
-### Listening-model persistence (isolated Phase 2)
+### Listening-model persistence and ingestion
 
 The [design](listening-data-model-design.md) and
 [implementation plan](listening-data-model-implementation-plan.md) describe the target.
@@ -98,10 +94,10 @@ The [design](listening-data-model-design.md) and
 foreign keys now reference `ingestion_sources`. Frozen DDL, data conversion and
 invariants live in `migrations/listening_v1/`, without imports from future services
 or ORM models. The separate target registry is `models/listening/`; its initial
-metadata is a copy of the frozen contract plus preserved infrastructure. Existing
-routes/models currently use `0004`. This is a temporary development checkpoint,
-not a requirement to support both schemas: integration may replace old paths and
-remove the startup/opt-in guards directly, even if the app temporarily stops working.
+metadata is a copy of the frozen contract plus preserved infrastructure. The
+acquisition paths use `0005` through target-schema integration fixtures. The
+app initializer and remaining legacy library readers await the completed cutover.
+The intermediate branch does not run as a complete app.
 Do not edit the frozen contract
 after release; evolve runtime models and add new revisions together.
 
@@ -215,22 +211,17 @@ methods leave session and transaction completion to the caller.
 
 | Unit | Who ends the transaction |
 | --- | --- |
-| Tracking read | The workflow reads one consistent snapshot and closes the read transaction before provider calls. An absent generation is a valid initial version. |
-| Tracking checkpoint | The workflow checks guards under the write lock and commits listens, catalog, membership, credits, progress, checkpoint account, success status, and generation once. |
-| Tracking failure status | The workflow opens a fresh locked transaction and commits the error only if the captured guard and checkpoint account still match. |
-| Credential and OAuth state commands | `create_oauth_state`, `discard_oauth_state`, `connect_profile`, and `delete_for_user` commit their own changes. The caller holds the write lock before installing or deleting credentials. |
-| Album library | Commands keep their own commits. `stage_*` methods leave commit to the caller. |
-| Authorization and OAuth provider exchange | `begin_profile_write` rolls back the authorization read before taking the write lock and rechecking the profile ID, UUID, and owner. Spotify disconnect uses this helper. The Spotify callback rolls back before the provider exchange and validates the pending state again under the write lock. |
+| Spotify poll snapshot | The workflow closes its read unit before verifying the refreshed account or fetching a page. |
+| Listening acquisition | The worker owns the fresh `listening_write` unit. It stages first-origin plays, skip counts, receipt progress or poll cursor, and successful Spotify credential status together. |
+| Spotify connection changes | The OAuth service rechecks the pending state under the write lock. The source transition, credentials and invalidation of pending OAuth states commit together. |
+| Spotify failure status | A fresh write unit records an error only if the captured authority, credentials and source checkpoint still match. |
+| Album library | The remaining legacy commands keep their own commits. `stage_*` methods leave commit to the caller. |
 
-A credential replacement retains progress only when the incoming known Spotify
-ID matches the recorded origin. Disconnect keeps progress and origin and removes
-credential status. Disconnect and credential replacement invalidate outstanding
-OAuth states in the same transaction. For an already-connected profile with no
-origin row, the first successful upgraded sync keeps a valid legacy cursor and
-drops unattributed partials. With no usable cursor, it records the latest play
-from the first fetch (or the fetch start if empty) without deriving listens.
-The generation and origin use the existing app-state table. Only successful
-checkpoints and connection changes write a generation.
+A Spotify account reconnect retains that account's source and cursor with a new
+generation. Connecting another account fences the old source and uses the other
+account's receipt-independent cursor. Disconnected sources keep their retained
+plays. Pending event reads use the event resolution fields and retry timestamp;
+credentials and receipt terminal states do not gate resolution.
 
 ## Repository Rules
 
@@ -320,3 +311,5 @@ Useful SQLite shell commands:
 .headers on
 .mode column
 ```
+
+Shared lookup-cache writes accept only `CacheResult` and `CacheCandidate` value objects; candidate projections contain canonical MusicBrainz group/release IDs. The catalog repository serializes the public allowlist and validates kind/status combinations. Legacy migrated candidate JSON is read as stored and requires Phase 4 verification before use.

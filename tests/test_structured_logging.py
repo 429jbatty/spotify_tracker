@@ -53,13 +53,14 @@ class StructuredLoggingTests(unittest.TestCase):
             from unittest.mock import patch
             from structlog.contextvars import bind_contextvars
             from backend.app.logging_config import configure_logging
-            from backend.app.services.spotify_tracking.entrypoints import sync_scheduled_profile
+            from backend.app.authorization import AuthorizedProfile
+            from backend.app.services.tracking.spotify import sync_owned_spotify
             configure_logging()
-            def fail(_target, _session):
+            def fail(_target):
                 bind_contextvars(user_id=42)
                 raise RuntimeError('offline')
-            with patch('backend.app.services.spotify_tracking.entrypoints.run_tracking', side_effect=fail):
-                try: sync_scheduled_profile('test', open_session=nullcontext)
+            with patch('backend.app.services.tracking.spotify.SpotifyPoll._acquire', side_effect=fail):
+                try: sync_owned_spotify(AuthorizedProfile(1, 'uuid', 'test', 1), open_session=nullcontext)
                 except RuntimeError: pass
             logging.getLogger('test').info('outside_sync')
         """)
@@ -88,35 +89,21 @@ class StructuredLoggingTests(unittest.TestCase):
             import logging
             from unittest.mock import patch
             from backend.app.jobs.track_all_users import main
+            from backend.app.services.tracking.models import PollOutcome
             from structlog.contextvars import bound_contextvars
-            with patch('backend.app.jobs.track_all_users.run_tracking_for_all_users', return_value={'a': {}}):
+            outcomes = [
+                PollOutcome(1, 10, 'spotify', failure='poll_failed'),
+                PollOutcome(1, 11, 'fixture', counts={'accepted_plays': 1}),
+            ]
+            with patch('backend.app.jobs.track_all_users.run_tracking_for_all_users', return_value=outcomes):
                 main()
             with bound_contextvars(import_session_id=99):
                 logging.getLogger('test').warning('URL https://example.test/path?token=secret-value')
         ''')
-        self.assertTrue(any(e['event'] == 'spotify_sync_batch_completed' for e in events))
+        batch = next(e for e in events if e['event'] == 'poll_batch_completed')
+        self.assertEqual((batch['user_count'], batch['source_count'], batch['failed_source_count']), (1, 2, 1))
         warning = next(e for e in events if e.get('import_session_id') == 99)
         self.assertNotIn('secret-value', str(warning))
-
-    def test_import_failure_logs_in_user_and_session_scope(self):
-        events = self.run_script("""
-            from types import SimpleNamespace
-            from unittest.mock import Mock, patch
-            from backend.app.logging_config import configure_logging
-            from backend.app.services.imports.entrypoints import run_import_session
-            configure_logging()
-            item = SimpleNamespace(user_id=42, user=SimpleNamespace(slug='test'), source='lastfm', status='fetching_metadata')
-            session = Mock(); session.get.return_value = item
-            summary = SimpleNamespace(progress_label='fetch', progress_current=1, progress_total=2)
-            with patch('backend.app.services.imports.entrypoints.AlbumLibrary'), patch('backend.app.services.imports.entrypoints.run_lastfm_import_session', side_effect=ValueError('failed')), patch('backend.app.services.imports.entrypoints.session_summary', return_value=summary), patch('backend.app.services.imports.entrypoints.append_import_log'), patch('backend.app.services.imports.entrypoints.set_import_progress'):
-                try: run_import_session(session, 99)
-                except ValueError: pass
-        """)
-        failure = next(e for e in events if e['event'] == 'import_failed')
-        self.assertEqual(failure['user_id'], 42)
-        self.assertEqual(failure['import_session_id'], 99)
-        self.assertEqual(failure['stage'], 'fetching_metadata')
-        self.assertGreaterEqual(failure['duration_ms'], 0)
 
     def test_async_context_isolation(self):
         events = self.run_script("""

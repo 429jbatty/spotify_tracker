@@ -13,7 +13,6 @@ from backend.app.services.metadata import refresh
 from tests.database_helpers import create_schema
 from backend.app.persistence_logging import database_error_fields
 from backend.app.request_logging import RequestLoggingMiddleware
-from backend.app.services.imports import entrypoints as import_service
 from backend.app.services.artwork.backfill import ArtworkBackfillResult, ArtworkBackfillService
 from backend.app.credit_projection import AlbumCreditSource
 from backend.app.database.repositories.credit_repository import CreditRepository
@@ -73,26 +72,6 @@ class MaintenanceLoggingTests(unittest.TestCase):
         self.assertNotIn('exc_info', events[0])
         self.assertNotIn('private-token', repr(events))
         self.assertNotIn('INSERT INTO', repr(events))
-
-    def test_post_import_backfill_never_logs_or_persists_sql_parameters(self):
-        error = IntegrityError(
-            'INSERT INTO secrets VALUES (?)', ('private-token',), sqlite3.IntegrityError('constraint failed'),
-        )
-        session = Mock()
-        import_session = SimpleNamespace(status='completed', id=7, user_id=3)
-        with (
-            patch.object(import_service, 'linked_album_selection', side_effect=error),
-            patch.object(import_service, 'append_import_log') as append_log,
-            capture_logs() as events,
-        ):
-            import_service._run_post_import_artwork_backfill(session, import_session)
-        event = next(e for e in events if e['event'] == 'post_import_artwork_backfill_failed')
-        self.assertEqual(event['database_operation'], 'write')
-        self.assertNotIn('private-token', repr(events))
-        self.assertNotIn('INSERT INTO', repr(events))
-        self.assertNotIn('private-token', repr(append_log.call_args))
-        self.assertNotIn('INSERT INTO', repr(append_log.call_args))
-        self.assertEqual(import_session.status, 'completed')
 
     def test_backfill_reports_completed_items_on_failure(self):
         repository = MagicMock()

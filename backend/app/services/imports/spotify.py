@@ -1,209 +1,276 @@
-"""Run Spotify ZIP imports and recover or repair them from persisted evidence."""
+"""Stream, resume and checkpoint native Spotify archive entries."""
 
-from sqlalchemy.orm import Session
+from collections import OrderedDict
+from contextlib import closing
+from dataclasses import dataclass
+from itertools import islice
+from pathlib import Path
 
+from backend.app.clients.spotify_catalog import SpotifyCatalogTrack, SpotifyCatalogUnavailable, resolve_tracks_by_uri
 from backend.app.config import get_settings
-from backend.app.database.models import ImportSession
-from backend.app.database.repositories import (
-    import_event_repository as import_events,
-    import_session_repository as import_sessions,
-    spotify_import_repository as import_spotify,
-)
-from backend.app.database.repositories.album_library import AlbumLibrary
-from backend.app.schemas import ImportSessionSummary
+from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository, SourceConflict
+from backend.app.database.repositories.listening.acquisition_batch import ReplayRecheckRequired
+from backend.app.database.repositories.listening.transaction import listening_write
+from backend.app.database.repositories.song_event_repository import SongEventRepository
+from backend.app.services.imports.acquisition_receipts import change_progress
 from backend.app.services.imports.spotify_archive import (
-    spotify_history_entries_from_zip,
-    spotify_zip_member_count,
+    iter_spotify_history_events_with_provenance, spotify_history_entries_from_zip, spotify_zip_member_count,
 )
-
-from .candidate_results import apply_candidate_results, summarize_candidates
-from .candidate_workflow import (
-    ImportRun,
-    apply_cached_matches,
-    complete,
-    enrich_pending_albums,
-    finalizing_checkpoint,
-    finish_import,
-    report_outcomes,
-)
-from .events import SPOTIFY_IMPORT_SOURCE
-from .progress import (
-    TERMINAL_IMPORT_STATUSES,
-    build_import_session_summary,
-    session_summary,
-    set_import_progress,
-)
-from .spotify_candidates import build_spotify_candidates_from_plays, rebuild_spotify_candidates_from_rows
-from .spotify_source import delete_file_quietly, resolve_spotify_catalog_for_import, store_streaming_events
+from backend.app.services.imports.spotify_source import file_sha256
+from backend.app.services.listening.ingestion import AcquisitionBatch, stage_acquisition
+from backend.app.services.listening.plays import PlayCandidate, RecheckOriginal, iso_time, utc_us, validate_play
+from backend.app.services.listening.adapters.spotify import ParsedZipPlay, prepare_zip_play
 
 
-def run_spotify_import_session(session: Session, repository: AlbumLibrary, import_session: ImportSession) -> None:
-    path = import_session.artifact_path
-    user_id = repository.user.id
-    raw_count = import_spotify.event_count(session, user_id, import_session.id)
-    candidate_count = import_events.session_event_count(session, user_id, import_session.id)
-    run = ImportRun(session, repository, import_session)
-    if raw_count and (not path or candidate_count or import_session.status in {"fetching_metadata", "finalizing"}):
-        run.resumed()
-        run.summary = session_summary(import_session)
-        resume_spotify_import_session(run)
-        return
-    if not path:
-        raise ValueError("Spotify import ZIP is missing; re-upload is required.")
-
-    try:
-        _ingest_zip(run, path)
-        resolve_catalog(run, resumed=False)
-        run.grouped("Spotify plays")
-        candidates = build_spotify_candidates_from_plays(
-            session, repository, import_session, allow_remote_metadata=False,
-            metadata_stats=run.stats, progress_callback=run.matching_progress,
-        )
-        apply_cached_matches(run, candidates)
-        finish_import(run, candidates)
-    finally:
-        if import_session.status in TERMINAL_IMPORT_STATUSES:
-            delete_file_quietly(path)
-            import_session.artifact_path = None
-        session.commit()
+# Bounds on memory and how many raw report writes one lock can cover.
+ZIP_BATCH_ROWS = 1000
+HYDRATION_CACHE_TRACKS = 4096
 
 
-def _ingest_zip(run: ImportRun, path):
-    run.start("validating_zip")
-    run.progress("Validating Spotify ZIP")
-    run.log("Validating Spotify ZIP.")
-    run.db.commit()
+def _stream_rows(artifact, entries):
+    """Yield each raw item with its stable checkpoint position.
 
-    settings = get_settings()
-    entries = spotify_history_entries_from_zip(
-        path, max_entries=settings.spotify_import_max_zip_entries,
-        max_uncompressed_bytes=settings.spotify_import_max_uncompressed_bytes,
-    )
-    run.row.zip_member_count = spotify_zip_member_count(path)
-    run.finish_stage()
-    timings = run.summary.stage_timings
-    run.summary = session_summary(run.row)
-    run.summary.stage_timings = timings
-    run.summary.total_rows = len(entries)
-    run.progress("Parsing Spotify history", 0, len(entries))
-    run.start("parsing_spotify_history", timing="preparing_spotify_history")
-    run.log("Parsing Spotify history files.", current=0, total=len(entries))
-    run.db.commit()
-    for current in range(1, len(entries) + 1):
-        run.progress("Parsing Spotify history", current, len(entries))
-        run.db.commit()
-
-    run.finish_stage()
-    run.progress("Storing Spotify plays")
-    run.start("storing_streaming_events")
-    run.log("Storing Spotify plays.")
-    run.db.commit()
-
-    def stored(summary):
-        # The parser reports every source row, including rejected and duplicate plays.
-        set_import_progress(run.row, summary, label="Storing Spotify plays",
-                            current=summary.progress_current, total=summary.progress_total)
-        run.db.commit()
-
-    summary = store_streaming_events(run.db, run.library, run.row, path, entries, stored)
-    summary.stage_timings = run.summary.stage_timings
-    run.summary = summary
-    run.finish_stage()
+    Args:
+        artifact: Filesystem path to the temporary ZIP.
+        entries: Validated streamable members ordered as they appear in the ZIP.
+    """
+    for member_index, member in enumerate(entries):
+        for item in iter_spotify_history_events_with_provenance(artifact, member.filename):
+            yield (member_index, item.source_index), item
 
 
-def repair_spotify_import_session(
-    session: Session, repository: AlbumLibrary, import_session_id: int,
-) -> ImportSessionSummary:
-    user_id = repository.user.id
-    row = import_sessions.get_for_user(session, user_id, import_session_id)
-    if row is None:
-        raise KeyError(f"Import session not found: {import_session_id}")
-    if row.source != SPOTIFY_IMPORT_SOURCE:
-        raise ValueError("Only Spotify import sessions can be repaired.")
-    raw = import_events.raw_spotify_candidates(session, user_id, row.id)
-    if not raw:
-        return build_import_session_summary(row)
-    if import_events.count_spotify_candidates(session, user_id, row.id, "processed_album_listen"):
-        raise ValueError("Refusing to repair a mixed Spotify import session with both raw and processed candidates.")
+@dataclass(frozen=True)
+class ArchivePosition:
+    """Last consumed ZIP member and source row, including skipped rows."""
 
-    run = ImportRun(session, repository, row, session_summary(row))
-    run.log("Repairing Spotify import candidates that were left raw after resume.",
-            stage="repair", current=0, total=len(raw))
-    candidates = _apply_persisted_candidates(run, raw)
-    _finish_recovery(run, candidates, "Spotify import repaired.")
-    return build_import_session_summary(row)
+    coordinates: tuple[int, int]
 
+    @classmethod
+    def from_checkpoint(cls, checkpoint):
+        """Decode the last committed position, defaulting to before the first row.
 
-def resume_spotify_import_session(run: ImportRun) -> None:
-    run.log("Resuming Spotify import from persisted progress.")
-    candidate_count = import_events.session_event_count(run.db, run.library.user.id, run.row.id)
-    raw = import_events.raw_spotify_candidates(run.db, run.library.user.id, run.row.id)
-    if not candidate_count:
-        resolve_catalog(run, resumed=True)
-        run.start("matching_cached_albums")
-        run.progress("Matching cached albums")
-        run.db.commit()
-        candidates = build_spotify_candidates_from_plays(
-            run.db, run.library, run.row, allow_remote_metadata=False, metadata_stats=run.stats,
-        )
-        apply_cached_matches(run, candidates, flush=False)
-    elif raw:
-        candidates = _apply_persisted_candidates(run, raw)
-    else:
-        candidates = []
+        Args:
+            checkpoint: Persisted archive checkpoint, if a batch has committed.
 
-    _finish_recovery(run, candidates, "Spotify import completed after resume.")
-    if run.row.artifact_path:
-        delete_file_quietly(run.row.artifact_path)
-        run.row.artifact_path = None
-    run.db.commit()
+        Returns:
+            Archive position from which the next batch resumes.
+        """
+        return cls(tuple((checkpoint or {}).get("position", (-1, 0))))
+
+    def checkpoint(self):
+        """Encode the archive cursor for the source checkpoint."""
+        return {"position": list(self.coordinates)}
 
 
-def _apply_persisted_candidates(run, rows):
-    run.start("matching_cached_albums")
-    run.progress("Matching cached albums", 0, len(rows))
-    run.db.commit()
-    candidates = rebuild_spotify_candidates_from_rows(
-        run.db, run.library, rows, allow_remote_metadata=False, metadata_stats=run.stats,
-    )
-    apply_candidate_results(run.db, run.library, candidates)
-    summarize_candidates(run.summary, candidates)
-    run.stats.apply(run.summary)
-    run.progress("Matching cached albums", len(rows), len(rows))
-    run.log("Processed persisted Spotify album-session candidates.", current=len(rows), total=len(rows))
-    run.db.commit()
-    run.finish_stage()
-    return candidates
+class ZipBatchPreparer:
+    """Run-scoped ZIP replay discovery and bounded catalog hydration."""
+
+    def __init__(self, probe_replays, resolve):
+        """Compose a run-scoped ZIP batch preparer.
+
+        Args:
+            probe_replays: Short-read callback returning untrusted replay hints.
+            resolve: Catalog client returning an entry per requested track URI.
+        """
+        self.probe_replays = probe_replays
+        self.resolve = resolve
+        self.catalog_cache = OrderedDict()
+
+    def prepare(self, snapshot, items, now_us):
+        """Produce accepted plays, skips or replay checks before taking a write lock.
+
+        Args:
+            snapshot: Expected source owner and generation.
+            items: Original streamed items with archive positions.
+            now_us: Acquisition timestamp used for validation.
+        """
+        prepared = [
+            prepare_zip_play(row.event, member=row.source_file, index=row.source_index, now_us=now_us)
+            for _, row in items
+        ]
+        missing_uris = set()
+        # A recognized replay does not repeat Spotify requests, including reuploads
+        # with different receipt IDs. The writer repeats this lookup under its lock.
+        originals = [item.original for item in prepared
+                     if isinstance(item, ParsedZipPlay) and item.requires_names]
+        hints = self.probe_replays(snapshot, originals)
+        for index, item in enumerate(prepared):
+            if not isinstance(item, ParsedZipPlay) or not item.requires_names:
+                continue
+            if item.original.item_key in hints:
+                prepared[index] = RecheckOriginal(item.original, now_us=now_us)
+            elif item.uri:
+                missing_uris.add(item.uri)
+        catalog_cache = self.catalog_cache
+        for uri in missing_uris & catalog_cache.keys():
+            catalog_cache.move_to_end(uri)
+        uncached = sorted(missing_uris - catalog_cache.keys())
+        if uncached:
+            # A transport failure leaves the batch uncommitted and the artifact
+            # resumable. An authoritative absent track is a bounded item diagnostic.
+            resolved = self.resolve(uncached)
+            if not isinstance(resolved, dict) or set(uncached) != resolved.keys() or any(
+                track is not None and (not isinstance(track, SpotifyCatalogTrack) or track.track_uri != uri)
+                for uri, track in resolved.items()
+            ):
+                raise SpotifyCatalogUnavailable("Spotify returned an incomplete catalog batch.")
+            catalog_cache.update((uri, resolved[uri]) for uri in uncached)
+            while len(catalog_cache) > HYDRATION_CACHE_TRACKS:
+                catalog_cache.popitem(last=False)
+        candidates = [
+            item.candidate(catalog_cache.get(item.uri)) if isinstance(item, ParsedZipPlay) else item
+            for item in prepared
+        ]
+        return AcquisitionBatch([
+            validate_play(item, now_us) if isinstance(item, PlayCandidate) else item
+            for item in candidates
+        ])
 
 
-def resolve_catalog(run: ImportRun, *, resumed):
-    run.start("resolving_spotify_catalog")
-    resolved = run.summary.spotify_catalog_resolved_tracks if resumed else 0
-    total = resolved + run.summary.spotify_catalog_unresolved_tracks if resumed else 0
-    run.progress("Resolving Spotify catalog tracks", resolved, total)
-    if not resumed:
-        run.log("Resolving Spotify track and album metadata.")
-    run.db.commit()
-    resolve_spotify_catalog_for_import(run.db, run.library, run.row, run.summary)
-    run.finish_stage()
-    run.row.summary_json = run.summary.model_dump()
-    run.db.commit()
+class SpotifyZipImport:
+    """Resume and checkpoint Spotify ZIP archive batches."""
+
+    def __init__(self, session, reader, preparer, writer):
+        """Compose a worker for one Spotify ZIP receipt.
+
+        Args:
+            session: Worker session for short reads and atomic batch writes.
+            reader: Archive iterator factory yielding rows with their positions.
+            preparer: Run-local replay and hydration preparer.
+            writer: Shared writer that stages acquisition in the active transaction.
+        """
+        self.session = session
+        self.reader = reader
+        self.preparer = preparer
+        self.writer = writer
+
+    def acquire(self, receipt, snapshot):
+        """Resume an owned upload from its last committed archive position.
+
+        Args:
+            receipt: Private archive provenance and artifact handle.
+            snapshot: Source state captured by the dispatcher.
+
+        Returns:
+            Source snapshot with the acquired marker committed.
+        """
+        session = self.session
+        settings = get_settings()
+        artifact = Path(receipt["artifact_path"])
+        with listening_write(session):
+            snapshot = change_progress(session, snapshot, now_us=utc_us(), phase="storing")
+        try:
+            if file_sha256(artifact) != receipt["file_sha256"]:
+                raise ValueError("Uploaded archive has changed.")
+            entries = spotify_history_entries_from_zip(
+                artifact, max_entries=settings.spotify_import_max_zip_entries,
+                max_uncompressed_bytes=settings.spotify_import_max_uncompressed_bytes,
+            )
+            member_count = spotify_zip_member_count(artifact)
+            resume_after = ArchivePosition.from_checkpoint(snapshot.checkpoint)
+            with closing(self.reader(artifact, entries)) as rows:
+                remaining = (entry for entry in rows if entry[0] > resume_after.coordinates)
+                while items := list(islice(remaining, ZIP_BATCH_ROWS)):
+                    snapshot = self._store_batch(snapshot, items, member_count)
+        except SpotifyCatalogUnavailable:
+            # Keep the artifact and last committed position for startup recovery.
+            # Store only an application-controlled diagnostic code.
+            with listening_write(session):
+                change_progress(session, snapshot, now_us=utc_us(), phase="awaiting_spotify_catalog")
+            raise
+        except (ValueError, OSError) as exc:
+            now_us = utc_us()
+            with listening_write(session):
+                change_progress(session, snapshot, now_us=now_us, phase="failed",
+                                status="failed", error_type=type(exc).__name__)
+                IngestionSourceRepository(session).log_import(
+                    snapshot.source_id, timestamp=iso_time(now_us), level="error", phase="failed",
+                    message="Could not read the uploaded Spotify archive.",
+                    metadata={"error_type": type(exc).__name__},
+                )
+            self.release_artifact(receipt)
+            raise
+
+        with listening_write(session):
+            return change_progress(session, snapshot, now_us=utc_us(), phase="acquired", zip_member_count=member_count)
+
+    def _store_batch(self, snapshot, items, member_count):
+        """Commit one bounded batch, re-preparing if a replay vanished off-lock.
+
+        Args:
+            snapshot: Source identity and checkpoint before this batch.
+            items: Streamed source rows with their archive positions.
+            member_count: Number of members in the validated archive.
+
+        Returns:
+            Source snapshot carrying the committed archive position.
+
+        Raises:
+            ReplayRecheckRequired: Replay evidence also disappeared on retry.
+        """
+        now_us = utc_us()
+        for attempt in range(2):
+            prepared = self.preparer.prepare(snapshot, items, now_us)
+            try:
+                with listening_write(self.session):
+                    staged = self.writer(
+                        self.session, snapshot, prepared, now_us=now_us,
+                        checkpoint=ArchivePosition(items[-1][0]).checkpoint(),
+                        progress={"phase": "storing", "zip_member_count": member_count},
+                    )
+                    return staged.snapshot
+            except ReplayRecheckRequired:
+                if attempt:
+                    raise
+
+    def release_artifact(self, receipt):
+        """Remove the upload idempotently after acquisition or terminal failure.
+
+        Args:
+            receipt: Private archive receipt carrying the artifact path.
+        """
+        Path(receipt["artifact_path"]).unlink(missing_ok=True)
 
 
-def _finish_recovery(run, candidates, message):
-    pending = run.pending_metadata()
-    if pending:
-        run.start("fetching_metadata")
-        candidates = enrich_pending_albums(run, pending, candidates)
-        run.finish_stage()
-        summarize_candidates(run.summary, candidates)
-        run.stats.apply(run.summary)
-        run.db.commit()
-    remaining = import_events.count_spotify_candidates(run.db, run.row.user_id, run.row.id, "raw_imported")
-    if remaining:
-        raise ValueError(f"Spotify import still has {remaining} unprocessed candidate rows.")
-    run.start("finalizing")
-    report_outcomes(run, candidates, "resume_or_repair_subset")
-    finalizing_checkpoint(run, candidates)
-    run.finish_stage()
-    complete(run, candidates, message)
+def spotify_zip_import(session):
+    """Build one Spotify ZIP workflow and one fresh hydration cache.
+
+    Args:
+        session: Worker session for the receipt's read and write units.
+
+    Returns:
+        Fresh archive workflow with its reader, run-local preparer and shared writer.
+    """
+    def probe_replays(snapshot, originals):
+        """Read replay hints in an owned short transaction before provider calls.
+
+        Args:
+            snapshot: Source owner and identifier.
+            originals: Parsed originals requiring catalog hydration.
+
+        Returns:
+            Item keys that matched or conflicted; the writer rechecks each hint.
+
+        Raises:
+            RuntimeError: The worker session already owns a transaction or pending work.
+        """
+        if session.in_transaction() or session.new or session.dirty or session.deleted:
+            raise RuntimeError("Replay probe requires an idle worker session")
+        hints = set()
+        try:
+            events = SongEventRepository(session)
+            for original in originals:
+                try:
+                    replay = events.replayed(snapshot.user_id, snapshot.source_id, original.item_key,
+                                             original.replay_key, original.listened_at_us, original.payload)
+                except SourceConflict:
+                    hints.add(original.item_key)
+                else:
+                    if replay is not None:
+                        hints.add(original.item_key)
+            return hints
+        finally:
+            session.rollback()
+
+    preparer = ZipBatchPreparer(probe_replays, resolve_tracks_by_uri)
+    return SpotifyZipImport(session, _stream_rows, preparer, stage_acquisition)

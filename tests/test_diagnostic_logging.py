@@ -17,15 +17,15 @@ from structlog.contextvars import bound_contextvars, get_contextvars
 
 from backend.app.authorization import AuthorizedProfile
 from backend.app.clients import musicbrainz as musicbrainz_client
-from backend.app.services.imports import lastfm_client as lastfm_import_client
+from backend.app.clients import lastfm as lastfm_import_client
 from backend.app.services.library import manual
 from backend.app.services.metadata import entrypoints as metadata_entrypoints, refresh as metadata_refresh
 from backend.app.services.metadata import lookup as metadata_lookup
 from backend.app.services.auth import entrypoints as auth_operations, profiles
 from backend.app.routers import auth, spotify
 from backend.app.services.artwork.cache import ArtworkCacheService
-from backend.app.services.spotify_tracking import entrypoints
-from backend.app.services.spotify_tracking.models import TrackingFailed
+from backend.app.services.tracking import spotify as tracking_spotify
+from backend.app.services.tracking.spotify import TrackingFailed
 
 
 class DiagnosticLoggingTests(unittest.TestCase):
@@ -143,9 +143,9 @@ class DiagnosticLoggingTests(unittest.TestCase):
         self.assertNotIn('private-slug', repr(events))
 
     def test_spotify_sync_failure_classifies_rate_limit_on_existing_event(self):
-        with patch.object(entrypoints, 'run_tracking', side_effect=SpotifyException(429, -1, 'rate limit')), capture_logs() as events:
+        with patch.object(tracking_spotify.SpotifyPoll, '_acquire', side_effect=SpotifyException(429, -1, 'rate limit')), capture_logs() as events:
             with self.assertRaises(TrackingFailed):
-                entrypoints.sync_scheduled_profile('fixture', open_session=nullcontext)
+                tracking_spotify.sync_owned_spotify(AuthorizedProfile(1, 'uuid', 'fixture', 1), open_session=nullcontext)
         self.assertEqual(len(events), 1)
         self.assertEqual((events[0]['event'], events[0]['failure_category'], events[0]['status_code']), ('spotify_sync_failed', 'rate_limited', 429))
 

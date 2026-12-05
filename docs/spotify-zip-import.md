@@ -1,5 +1,8 @@
 # Spotify ZIP Import
 
+Historical workflow before the listening-model redesign. For the current
+acquisition implementation, see [Imports](imports.md).
+
 Spotify ZIP import lets a user upload the `.zip` file Spotify sends for
 Extended Streaming History. The app stores raw plays for audit and deletion,
 then derives album listens from album-session candidates. Raw Spotify plays are

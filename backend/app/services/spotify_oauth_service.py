@@ -15,7 +15,9 @@ from backend.app.clients.spotify_user import create_spotify_oauth
 from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
 )
-from backend.app.database.transactions import begin_write
+from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository
+from backend.app.database.repositories.listening.transaction import listening_write
+from backend.app.services.listening.plays import utc_us, iso_time
 from backend.app.services.auth import entrypoints as auth
 from backend.app.services.spotify_access_service import (
     SpotifySyncAccessUnavailable, require_spotify_sync_access,
@@ -41,13 +43,27 @@ def authorize_url(session: Session, *, user_id: int, account_id: int) -> str:
 
 
 def disconnect_profile(session: Session, profile: AuthorizedProfile) -> None:
-    """Recheck current profile identity and ownership before disconnecting."""
-    user = auth.begin_profile_write(session, profile)
-    SpotifyCredentialsRepository(session).delete_for_user(user.id)
+    """Recheck ownership and disconnect credentials and acquisition together.
+
+    Args:
+        session: Request session, possibly holding an authorization snapshot.
+        profile: Authorized destination profile.
+    """
+    session.rollback()
+    with listening_write(session):
+        user = auth.require_current_profile(session, profile)
+        IngestionSourceRepository(session).disconnect_spotify(user.id, now_us=utc_us())
+        SpotifyCredentialsRepository(session).delete_for_user(user.id)
 
 
 def connect_user_from_callback(session, *, code: str, state: str) -> str:
-    """Exchange a valid authorization code and recheck the attempt before saving."""
+    """Exchange an authorization code and atomically connect the verified account.
+
+    Args:
+        session: Request session for OAuth state and credential changes.
+        code: Provider authorization code.
+        state: Opaque OAuth state returned by the provider.
+    """
     repository = SpotifyCredentialsRepository(session)
     state_hash = _state_hash(state)
     oauth_state, user = _validated_oauth_profile(repository, state_hash, discard_invalid=True)
@@ -74,22 +90,23 @@ def connect_user_from_callback(session, *, code: str, state: str) -> str:
     except SpotifyException as exc:
         raise LookupError(_friendly_spotify_error(exc)) from None
 
-    begin_write(session)
-    # A disconnect or another successful callback can invalidate this attempt
-    # while the provider call is in progress.
-    oauth_state, user = _validated_oauth_profile(repository, state_hash)
-    if (
-        user.id != user_id or user.slug != user_slug or user.profile_uuid != profile_uuid
-        or oauth_state.account_id != account_id
-    ):
-        raise KeyError("Spotify authorization state does not belong to an active profile.")
-    repository.connect_profile(
-        user_id=user_id,
-        refresh_token=refresh_token,
-        spotify_user_id=spotify_profile.get("id"),
-        scope=token_info.get("scope"),
-        connected_at=datetime.now(timezone.utc).isoformat(),
-    )
+    account_key = spotify_profile.get("id")
+    if not isinstance(account_key, str) or not account_key.strip():
+        raise LookupError("Spotify did not return a usable account identity.")
+    now_us = utc_us()
+    with listening_write(session):
+        # A disconnect or another callback can invalidate this OAuth attempt
+        # while the provider call is in progress.
+        _, current = _validated_oauth_profile(repository, state_hash)
+        if current.id != user_id or current.slug != user_slug or current.profile_uuid != profile_uuid:
+            raise KeyError("Spotify authorization state does not belong to an active profile.")
+        if current.owner_account_id != account_id:
+            raise KeyError("Spotify authorization state does not belong to an active profile.")
+        IngestionSourceRepository(session).connect_spotify(user_id, account_key, now_us=now_us)
+        repository.connect_profile(
+            user_id=user_id, refresh_token=refresh_token, spotify_user_id=account_key,
+            scope=token_info.get("scope"), connected_at=iso_time(now_us),
+        )
     logger.info("spotify_connection_succeeded", user_id=user_id, profile_slug=user_slug)
     return user_slug
 

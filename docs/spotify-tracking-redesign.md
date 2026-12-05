@@ -1,6 +1,9 @@
 # Spotify tracking workflow redesign
 
-This describes the checkpoint foundation and current execution path.
+Historical workflow before the listening-model redesign. For the current
+acquisition implementation, see [Spotify live tracking](backend.md#spotify-live-tracking).
+
+This records the earlier checkpoint foundation and execution path.
 The [tracking implementation plan](spotify-tracking-structure-proposal.md)
 records the follow-up decisions for preparation, module ownership, and removal
 of completed partial state.

@@ -1,11 +1,48 @@
 """Target shared catalog and profile-private unresolved album boundaries."""
 
+from dataclasses import dataclass
+
 from sqlalchemy import or_, select
 from sqlalchemy.dialects.sqlite import insert
 
 from backend.app.database.listening_validation import integer, nonblank, object_json, track_positions, uuid_text
 from backend.app.database.models.listening import AlbumLookupCache, ListeningAlbum
 from .listening.transaction import require_write
+
+
+@dataclass(frozen=True)
+class CacheCandidate:
+    """Public MusicBrainz candidate identity; no source or user data is accepted.
+
+    Args:
+        group_mbid: Canonical release-group UUID.
+        release_mbid: Optional canonical release UUID.
+    """
+    group_mbid: str
+    release_mbid: str | None = None
+
+    def projection(self):
+        """Validate and return the approved shared JSON fields."""
+        uuid_text(self.group_mbid)
+        if self.release_mbid is not None:
+            uuid_text(self.release_mbid)
+        return {"group_mbid": self.group_mbid, "release_mbid": self.release_mbid}
+
+
+@dataclass(frozen=True)
+class CacheResult:
+    """Public cache result containing only typed candidate identities.
+
+    Args:
+        candidates: Immutable tuple of typed public candidates; empty for other states.
+    """
+    candidates: tuple[CacheCandidate, ...] = ()
+
+    def projection(self):
+        """Validate candidate types and return an allowlisted JSON object."""
+        if type(self.candidates) is not tuple or any(type(c) is not CacheCandidate for c in self.candidates):
+            raise ValueError("Expected a tuple of public cache candidates")
+        return {"candidates": [c.projection() for c in self.candidates]} if self.candidates else {}
 
 
 class ListeningCatalogRepository:
@@ -108,20 +145,27 @@ class ListeningCatalogRepository:
             kind: Cache namespace accepted by the schema.
             query_key: Nonempty binary key including the lookup/version namespace.
             status: Result state accepted for this cache kind.
-            result: Shared JSON result without private reports, overrides, or credentials.
+            result: CacheResult containing only approved public candidate identities.
             now_us: Cache update time in UTC epoch microseconds.
             album_id: Optional shared album association; private albums are rejected by SQLite.
             release_mbid: Optional verified release UUID.
             next_check_us: Optional UTC epoch microseconds for retry eligibility.
 
         Raises:
-            ValueError: Cache fields are malformed or contain recognized private keys.
+            ValueError: Cache fields or the typed result are malformed.
             RuntimeError: No listening_write transaction is active.
         """
         require_write(self.session)
-        object_json(result); integer(now_us)
-        if any(key in result for key in ("user_id", "private_override", "source_payload", "refresh_token", "access_token")):
-            raise ValueError("Private payload cannot enter shared catalog cache")
+        integer(now_us)
+        if type(result) is not CacheResult:
+            raise ValueError("Expected a typed public cache result")
+        result_json = result.projection()
+        if kind not in ("provider_album", "text_search") or not (
+            (status == "verified" and kind == "provider_album" and album_id is not None and not result.candidates)
+            or (status == "candidates" and kind == "text_search" and album_id is None and bool(result.candidates))
+            or (status == "no_match" and album_id is None and release_mbid is None and not result.candidates)
+        ):
+            raise ValueError("Invalid cache kind, status, or result")
         if not isinstance(query_key, bytes) or not query_key:
             raise ValueError("Expected binary namespaced cache key")
         if release_mbid is not None:
@@ -130,7 +174,7 @@ class ListeningCatalogRepository:
             integer(next_check_us)
         prior = self.session.get(AlbumLookupCache, (kind, query_key))
         statement = insert(AlbumLookupCache).values(kind=kind, query_key=query_key, status=status,
-            result_json=result, updated_at_us=now_us, next_check_us=next_check_us,
+            result_json=result_json, updated_at_us=now_us, next_check_us=next_check_us,
             album_id=album_id, release_mbid=release_mbid)
         self.session.execute(statement.on_conflict_do_update(index_elements=["kind", "query_key"],
             set_={key: getattr(statement.excluded, key) for key in
@@ -148,5 +192,6 @@ class ListeningCatalogRepository:
 
         Returns:
             The cache row, or None if absent; callers decide freshness/retry policy.
+            Migrated legacy JSON has a different shape and must be verified by the resolver.
         """
         return self.session.get(AlbumLookupCache, (kind, query_key))

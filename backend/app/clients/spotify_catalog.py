@@ -1,9 +1,12 @@
+"""Read app-scoped Spotify track metadata for hydration and maintenance."""
+
 import os
 from dataclasses import dataclass
 from typing import Iterable
 
+from requests.exceptions import RequestException
 from spotipy import Spotify
-from spotipy.exceptions import SpotifyException
+from spotipy.exceptions import SpotifyException, SpotifyOauthError
 from spotipy.oauth2 import SpotifyClientCredentials
 
 
@@ -12,7 +15,7 @@ SPOTIFY_TRACK_BATCH_SIZE = 50
 
 
 class SpotifyCatalogUnavailable(Exception):
-    pass
+    """The provider did not return a trustworthy catalog result."""
 
 
 @dataclass(frozen=True)
@@ -52,7 +55,18 @@ def spotify_track_uri(track_id: str | None) -> str | None:
     return f"{SPOTIFY_TRACK_URI_PREFIX}{value}"
 
 
-def resolve_tracks_by_uri(track_uris: Iterable[str | None]) -> dict[str, SpotifyCatalogTrack]:
+def resolve_tracks_by_uri(track_uris: Iterable[str | None]) -> dict[str, SpotifyCatalogTrack | None]:
+    """Resolve unique Spotify tracks, distinguishing null slots from failed batches.
+
+    Args:
+        track_uris: Track references whose order is retained in the batch request.
+
+    Returns:
+        One entry per requested URI, including None for an explicit null slot.
+
+    Raises:
+        SpotifyCatalogUnavailable: The request failed or its response was malformed.
+    """
     track_ids_by_uri = {
         spotify_track_uri(spotify_track_id_from_uri(uri)): spotify_track_id_from_uri(uri)
         for uri in track_uris
@@ -67,24 +81,44 @@ def resolve_tracks_by_uri(track_uris: Iterable[str | None]) -> dict[str, Spotify
         return {}
 
     spotify = _catalog_client()
-    resolved: dict[str, SpotifyCatalogTrack] = {}
+    resolved: dict[str, SpotifyCatalogTrack | None] = {}
     id_to_uri = {track_id: uri for uri, track_id in track_ids_by_uri.items()}
     track_ids = list(id_to_uri)
     for index in range(0, len(track_ids), SPOTIFY_TRACK_BATCH_SIZE):
         batch = track_ids[index : index + SPOTIFY_TRACK_BATCH_SIZE]
         try:
             response = spotify.tracks(batch)
-        except SpotifyException as exc:
-            raise SpotifyCatalogUnavailable(str(exc)) from exc
-        for item in response.get("tracks") or []:
-            if not item:
+        except (SpotifyException, SpotifyOauthError, RequestException, ValueError) as exc:
+            raise SpotifyCatalogUnavailable("Spotify catalog request failed.") from exc
+        tracks = response.get("tracks") if isinstance(response, dict) else None
+        if not isinstance(tracks, list) or len(tracks) != len(batch):
+            raise SpotifyCatalogUnavailable("Spotify returned an incomplete catalog batch.")
+        # Only an explicit null for a requested slot is evidence of absence.
+        for track_id, item in zip(batch, tracks):
+            if item is None:
+                resolved[id_to_uri[track_id]] = None
                 continue
-            track_id = item.get("id")
-            uri = id_to_uri.get(track_id)
-            if not uri:
-                continue
-            album = item.get("album") or {}
+            if not isinstance(item, dict) or item.get("id") != track_id:
+                raise SpotifyCatalogUnavailable("Spotify returned a catalog track for the wrong request.")
+            name = item.get("name")
+            artists = item.get("artists")
+            if not isinstance(name, str) or not name.strip() or "\0" in name or not isinstance(artists, list) or not artists or any(
+                not isinstance(artist, dict) or not isinstance(artist.get("name"), str) or not artist["name"].strip() or "\0" in artist["name"]
+                for artist in artists
+            ):
+                raise SpotifyCatalogUnavailable("Spotify returned malformed catalog track metadata.")
+            uri = id_to_uri[track_id]
+            album = item.get("album")
+            if album is None:
+                album = {}
+            if not isinstance(album, dict):
+                raise SpotifyCatalogUnavailable("Spotify returned malformed catalog album data.")
             album_artists = album.get("artists") or []
+            if not isinstance(album_artists, list) or any(
+                not isinstance(artist, dict) or (artist.get("name") is not None and not isinstance(artist["name"], str))
+                for artist in album_artists
+            ):
+                raise SpotifyCatalogUnavailable("Spotify returned malformed catalog artist data.")
             resolved[uri] = SpotifyCatalogTrack(
                 track_uri=uri,
                 track_id=track_id,

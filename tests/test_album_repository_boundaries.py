@@ -1,4 +1,3 @@
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,16 +7,11 @@ from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
-from backend.app.database.models import Album, AlbumCreditFact, AlbumListen, ImportedListeningEvent, ImportSession, UserAlbum
-from backend.app.database.repositories import import_event_repository, import_session_repository
+from backend.app.database.models import Album, AlbumCreditFact, UserAlbum
 from backend.app.database.repositories.album_catalog import AlbumCatalog
 from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.database.repositories.user_repository import UserRepository
-from backend.app.services.imports import candidate_results
-from backend.app.services.imports.history import delete_import_session
-from backend.app.services.imports.matching import AlbumCandidate
-from backend.app.services.imports.metadata import load_existing_albums
 from tests.database_helpers import create_schema, ensure_test_profile
 
 
@@ -32,21 +26,6 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         return Path(directory.name)
-
-    def limit_sqlite_variables(self, session, limit):
-        connection = session.connection()
-        driver = connection.connection.driver_connection
-        if hasattr(driver, "setlimit"):
-            driver.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
-            return
-
-        # Python 3.10 exposes no way to lower the driver's variable limit.
-        def enforce_limit(_connection, _cursor, _statement, parameters, _context, executemany):
-            bindings = parameters[0] if executemany else parameters
-            if len(bindings) > limit:
-                raise sqlite3.OperationalError("too many SQL variables")
-
-        event.listen(connection, "before_cursor_execute", enforce_limit)
 
     def test_shared_lookup_keeps_exact_and_normalized_slug_contracts(self):
         with self.sessions() as session:
@@ -196,161 +175,6 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
             fact = session.scalars(select(AlbumCreditFact)).one()
             self.assertEqual((fact.id, fact.person_name, fact.updated_at), persisted_fact)
 
-    def test_import_cleanup_keeps_album_with_a_global_listen_or_membership(self):
-        with self.sessions() as session:
-            importer = ensure_test_profile(session, slug="sample-profile")
-            other = UserRepository(session).stage_user(slug="other", display_name="Other")
-            library = AlbumLibrary(session, importer)
-            timestamp = "2026-02-01T00:00:00Z"
-            album_ids = [
-                library.add_album({"artist": "Artist", "name": title}, listen_date=timestamp).record["id"]
-                for title in ("Global listen", "Global membership", "Orphan")
-            ]
-            session.add_all([
-                AlbumListen(user_id=other.id, album_id=album_ids[0], listened_at=timestamp),
-                UserAlbum(user_id=other.id, album_id=album_ids[1], rating=7),
-            ])
-            import_row = import_session_repository.stage_session(
-                session, user_id=importer.id, source="lastfm", status="completed", started_at=timestamp,
-            )
-            session.add_all(
-                ImportedListeningEvent(
-                    user_id=importer.id, import_session_id=import_row.id, album_id=album_id,
-                    source="lastfm", artist="Artist", event_fingerprint=f"event-{album_id}",
-                    listened_at=timestamp, match_status="processed_album_listen",
-                )
-                for album_id in album_ids
-            )
-            import_id, importer_id = import_row.id, importer.id
-            session.commit()
-            response = delete_import_session(session, importer_id, import_id)
-            self.assertEqual(
-                (response.deleted_events, response.deleted_listens, response.removed_user_albums, response.deleted_albums),
-                (3, 3, 3, 1),
-            )
-
-        with self.sessions() as session:
-            self.assertEqual(list(session.scalars(select(Album.id).order_by(Album.id))), album_ids[:2])
-            self.assertEqual(session.scalars(select(AlbumListen.album_id)).one(), album_ids[0])
-            self.assertEqual(session.scalars(select(UserAlbum.album_id)).one(), album_ids[1])
-
-    def test_delete_import_with_more_album_ids_than_sqlite_can_bind_at_once(self):
-        album_count = 520
-        variable_limit = 512
-        timestamp = "2026-02-02T00:00:00Z"
-        with self.sessions() as session:
-            user_id = ensure_test_profile(session, slug="sample-profile").id
-            albums = [
-                Album(album_key=f"Artist - Album {index}", artist="Artist", name=f"Album {index}")
-                for index in range(album_count)
-            ]
-            session.add_all(albums)
-            session.flush()
-            import_row = import_session_repository.stage_session(
-                session, user_id=user_id, source="lastfm", status="completed", started_at=timestamp,
-            )
-            import_id = import_row.id
-            for album in albums:
-                session.add_all([
-                    UserAlbum(user_id=user_id, album_id=album.id),
-                    AlbumListen(user_id=user_id, album_id=album.id, listened_at=timestamp),
-                    ImportedListeningEvent(
-                        user_id=user_id, import_session_id=import_id, album_id=album.id,
-                        source="lastfm", artist="Artist", event_fingerprint=f"event-{album.id}",
-                        listened_at=timestamp, match_status="processed_album_listen",
-                    ),
-                ])
-            session.commit()
-
-        with self.sessions() as session:
-            self.limit_sqlite_variables(session, variable_limit)
-
-            result = delete_import_session(session, user_id, import_id)
-
-        self.assertEqual(
-            (result.deleted_events, result.deleted_listens, result.removed_user_albums, result.deleted_albums),
-            (album_count, album_count, album_count, album_count),
-        )
-        with self.sessions() as session:
-            for model in (Album, AlbumListen, ImportedListeningEvent, ImportSession, UserAlbum):
-                self.assertEqual(session.scalar(select(func.count()).select_from(model)), 0, model.__name__)
-
-    def test_candidate_reads_batch_keys_and_keep_all_same_profile_events(self):
-        keys = [f"candidate-{index}" for index in range(520)]
-        timestamp = "2026-03-01T00:00:00Z"
-        with self.sessions() as session:
-            users = UserRepository(session)
-            user_id = ensure_test_profile(session, slug="sample-profile").id
-            other_id = users.stage_user(slug="other", display_name="Other").id
-            first, second, foreign = (
-                import_session_repository.stage_session(
-                    session, user_id=owner, source=source, status="completed", started_at=timestamp,
-                )
-                for owner, source in ((user_id, "lastfm"), (user_id, "spotify_import"), (other_id, "lastfm"))
-            )
-            session.add_all(
-                ImportedListeningEvent(
-                    user_id=import_row.user_id, import_session_id=import_row.id, source=import_row.source,
-                    artist="Artist", candidate_key=key, event_fingerprint=f"{import_row.id}-{key}",
-                    listened_at=timestamp, match_status="raw",
-                )
-                for import_row, candidate_keys in ((first, keys), (second, [keys[0], "unselected"]), (foreign, keys))
-                for key in candidate_keys
-            )
-            first_id, second_id = first.id, second.id
-            session.commit()
-
-        with self.sessions() as session:
-            self.limit_sqlite_variables(session, 512)
-            with patch.object(session, "commit", wraps=session.commit) as commit:
-                rows = import_event_repository.rows_for_candidates(session, user_id, [*keys, keys[0]])
-                self.assertEqual(import_event_repository.rows_for_candidates(session, user_id, []), [])
-            commit.assert_not_called()
-            self.assertCountEqual(
-                [(row.user_id, row.import_session_id, row.candidate_key) for row in rows],
-                [(user_id, first_id, key) for key in keys] + [(user_id, second_id, keys[0])],
-            )
-
-    def test_library_commit_survives_interruption_before_candidate_result(self):
-        timestamp = "2026-03-01T00:00:00Z"
-        with self.sessions() as session:
-            user = ensure_test_profile(session, slug="sample-profile")
-            row = import_session_repository.stage_session(
-                session, user_id=user.id, source="lastfm", status="finalizing", started_at=timestamp,
-            )
-            session.add(ImportedListeningEvent(
-                user_id=user.id, import_session_id=row.id, source="lastfm", candidate_key="candidate",
-                listened_at=timestamp, artist="Artist", album="Album", match_status="raw",
-                event_fingerprint="candidate-event",
-            ))
-            session.commit()
-
-        def candidate():
-            return AlbumCandidate(
-                "candidate", "Artist", "Album", timestamp, [], 2,
-                metadata={"artist": "Artist", "name": "Album", "tracklist": [{"title": "Track"}]},
-                status="new_album",
-            )
-
-        with self.sessions() as session:
-            library = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
-            with patch.object(candidate_results.import_events, "record_candidate_result", side_effect=RuntimeError("interrupted")):
-                with self.assertRaisesRegex(RuntimeError, "interrupted"):
-                    candidate_results.apply_candidate_results(session, library, [candidate()])
-
-        with self.sessions() as session:
-            self.assertEqual(session.scalars(select(AlbumListen.listened_at)).one(), timestamp)
-            row = session.scalars(select(ImportedListeningEvent)).one()
-            self.assertEqual((row.match_status, row.album_id), ("raw", None))
-            library = AlbumLibrary(session, ensure_test_profile(session, slug="sample-profile"))
-            candidate_results.apply_candidate_results(session, library, [candidate()])
-            session.commit()
-
-        with self.sessions() as session:
-            self.assertEqual(session.scalars(select(AlbumListen.listened_at)).one(), timestamp)
-            row = session.scalars(select(ImportedListeningEvent)).one()
-            self.assertEqual((row.match_status, row.album_id), ("duplicate_listen", None))
-
     def test_bulk_reads_keep_profile_data_order_and_constant_statement_counts(self):
         with self.sessions() as session:
             user = ensure_test_profile(session, slug="sample-profile")
@@ -372,7 +196,7 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
             other_library.add_listen(first["id"], "2026-01-02")
             other_library.set_feedback(first["id"], rating=3, notes="Another profile")
 
-        small_state, small_state_statements, small_matches, small_match_statements = self.measure_reads()
+        small_state, small_state_statements = self.measure_reads()
         first_record = small_state["completed_albums"][first["album_key"]]
         second_record = small_state["completed_albums"][second["album_key"]]
         self.assertEqual(first_record["listen_history"], ["2026-01-01", "2026-01-03"])
@@ -381,8 +205,6 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
         self.assertEqual(first_record["remote_image_url"], "https://example.test/cover.jpg")
         self.assertNotIn("_manual_input_identity", first_record)
         self.assertEqual(second_record["listen_history"], [])
-        match = small_matches[("artist", "same name")]
-        self.assertEqual((match.album_id, match.record["tracklist"]), (second["id"], [{"title": "Second"}]))
 
         with self.sessions() as session:
             user_id = ensure_test_profile(session, slug="sample-profile").id
@@ -395,15 +217,10 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
             session.add_all(UserAlbum(user_id=user_id, album_id=album.id) for album in albums)
             session.commit()
 
-        large_state, large_state_statements, large_matches, large_match_statements = self.measure_reads()
+        large_state, large_state_statements = self.measure_reads()
         self.assertEqual(len(large_state["completed_albums"]), 42)
         self.assertEqual(list(large_state["completed_albums"]), sorted(large_state["completed_albums"]))
-        self.assertEqual(len(large_matches), 41)
         self.assertEqual((len(small_state_statements), len(large_state_statements)), (5, 5))
-        self.assertEqual((len(small_match_statements), len(large_match_statements)), (1, 1))
-        sql = large_match_statements[0].lower()
-        for field in ("album_listens", "your_tags", "rating", "notes"):
-            self.assertNotIn(field, sql)
 
         with self.sessions() as session:
             session.execute(text("UPDATE albums SET metadata_json = x'80' WHERE id = :id"), {"id": first["id"]})
@@ -427,9 +244,6 @@ class AlbumRepositoryBoundaryTests(unittest.TestCase):
             event.listen(self.engine, "before_cursor_execute", collect)
             try:
                 state = AlbumStateRepository(session, user).load()
-                state_statements = statements.copy()
-                statements.clear()
-                matches = load_existing_albums(AlbumLibrary(session, user))
-                return state, state_statements, matches, statements.copy()
+                return state, statements.copy()
             finally:
                 event.remove(self.engine, "before_cursor_execute", collect)

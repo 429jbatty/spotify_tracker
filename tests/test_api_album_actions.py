@@ -519,7 +519,7 @@ class ApiAlbumActionTests(unittest.TestCase):
                     session, user_id=user.id, refresh_token="fixture-token", spotify_user_id="fixture-account",
                 )
             with patch(
-                "backend.app.services.spotify_tracking.workflow.create_user_spotify_client",
+                "backend.app.services.tracking.spotify.create_user_spotify_client",
             ) as spotify, patch("backend.app.services.metadata.entrypoints.get_album_metadata", return_value=metadata):
                 spotify.return_value.fetch_recent_tracks.return_value = [{
                     "album_id": "edition", "album_name": "Old Title (Edition)", "artist": "Artist",

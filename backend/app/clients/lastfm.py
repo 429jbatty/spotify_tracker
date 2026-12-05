@@ -1,17 +1,13 @@
+"""Fetch paginated native Last.fm reports with bounded provider retries."""
+
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable
+from typing import Any
 
 import httpx
 import structlog
 
-from backend.app.services.imports.normalization import (
-    NormalizedImportEvent,
-    clean_text,
-    normalize_timestamp,
-    parse_int,
-)
 
 
 logger = structlog.get_logger(__name__)
@@ -22,14 +18,10 @@ LASTFM_RETRY_SECONDS = 1.0
 
 @dataclass
 class LastfmFetchResult:
-    rows: list[NormalizedImportEvent]
+    """Fetched native rows and the provider-reported range size."""
+
+    rows: list[Any]
     total_available: int | None
-
-
-LastfmProgressCallback = Callable[
-    [int, int, int, int | None],
-    None,
-]
 
 
 def fetch_lastfm_recent_tracks(
@@ -39,9 +31,17 @@ def fetch_lastfm_recent_tracks(
     *,
     max_pages: int | None = None,
     max_rows: int | None = None,
-    progress_callback: Any | None = None,
 ) -> LastfmFetchResult:
-    rows: list[NormalizedImportEvent] = []
+    """Read a finite range, optionally capped for the read-only preview.
+
+    Args:
+        username: Provider account to fetch.
+        api_key: Server credential for the Last.fm API.
+        last_imported_at: Trusted boundary timestamp, overlapped on the next request.
+        max_pages: Optional preview page limit.
+        max_rows: Optional preview row limit.
+    """
+    rows: list[Any] = []
     page = 1
     total_pages = 1
     total_available: int | None = None
@@ -61,41 +61,19 @@ def fetch_lastfm_recent_tracks(
                 page=page,
                 from_timestamp=from_timestamp,
             )
-            recent_tracks = payload.get("recenttracks", {})
+            recent_tracks = payload.get("recenttracks")
+            if not isinstance(recent_tracks, dict):
+                raise ValueError("Last.fm returned an invalid recent-track page.")
             track_rows = recent_tracks.get("track", [])
             attr = recent_tracks.get("@attr", {})
             total_pages = int(attr.get("totalPages") or 1)
+            if not isinstance(track_rows, list):
+                raise ValueError("Last.fm returned invalid recent-track data.")
             if total_available is None:
                 total_available = _lastfm_total_available(attr, track_rows)
-
-            for raw_track in track_rows:
-                if raw_track.get("@attr", {}).get("nowplaying") == "true":
-                    continue
-                date_info = raw_track.get("date") or {}
-                rows.append(
-                    NormalizedImportEvent(
-                        listened_at=normalize_timestamp(date_info.get("uts")),
-                        artist=clean_text((raw_track.get("artist") or {}).get("#text")),
-                        album=clean_text((raw_track.get("album") or {}).get("#text")),
-                        track=clean_text(raw_track.get("name")),
-                        source="lastfm",
-                        source_user_id=username,
-                        source_event_id=str(date_info.get("uts") or raw_track.get("url") or ""),
-                        source_label="lastfm",
-                        rating=None,
-                        notes=None,
-                        raw_payload=raw_track,
-                    )
-                )
-                if max_rows is not None and len(rows) >= max_rows:
-                    break
-            if progress_callback:
-                progress_callback(
-                    page=page,
-                    total_pages=total_pages,
-                    rows_fetched=len(rows),
-                    total_available=total_available,
-                )
+            if max_rows is not None:
+                track_rows = track_rows[:max_rows - len(rows)]
+            rows.extend(track_rows)
             page += 1
 
     return LastfmFetchResult(rows=rows, total_available=total_available)
@@ -109,6 +87,15 @@ def _fetch_lastfm_page(
     page: int,
     from_timestamp: int | None,
 ) -> dict[str, Any]:
+    """Request a page without persisting partial acquisition.
+
+    Args:
+        client: HTTP client scoped to the whole finite acquisition.
+        username: Last.fm provider account.
+        api_key: Protected server API credential.
+        page: One-based requested page.
+        from_timestamp: Exclusive lower bound in UTC seconds.
+    """
     params = {
         "method": "user.getRecentTracks",
         "user": username,
@@ -156,30 +143,52 @@ def _raise_for_lastfm_error_payload(payload: dict[str, Any], page: int) -> None:
     if "error" not in payload:
         return
 
-    message = clean_text(payload.get("message")) or "Unknown Last.fm API error."
     raise ValueError(
-        f"Last.fm failed while fetching page {page}: {message} "
+        f"Last.fm rejected the request for page {page}. "
         "No import rows were saved."
     )
 
 
+def _parse_count(value):
+    """Parse one provider count, returning None for malformed values.
+
+    Args:
+        value: Native Last.fm page metadata value.
+    """
+    if type(value) not in (int, str):
+        return None
+    try:
+        count = int(value)
+    except ValueError:
+        return None
+    return count if count >= 0 else None
+
+
 def _lastfm_total_available(attr: dict[str, Any], track_rows: list[dict[str, Any]]) -> int:
-    total = parse_int(attr.get("total"))
+    total = _parse_count(attr.get("total"))
     if total is not None:
         return total
 
-    total_pages = parse_int(attr.get("totalPages")) or 1
-    per_page = parse_int(attr.get("perPage")) or 200
+    total_pages = _parse_count(attr.get("totalPages")) or 1
+    per_page = _parse_count(attr.get("perPage")) or 200
     if total_pages <= 1:
         return len(track_rows)
     return total_pages * per_page
 
 
 def _lastfm_from_timestamp(listened_at: str | None) -> int | None:
+    """Choose an API lower bound that includes the committed boundary second.
+
+    Args:
+        listened_at: Last trusted acquisition boundary as an aware ISO timestamp.
+    """
     if not listened_at:
         return None
     try:
         parsed = datetime.fromisoformat(listened_at.replace("Z", "+00:00"))
     except ValueError:
         return None
-    return int(parsed.timestamp()) + 1
+    if parsed.tzinfo is None:
+        return None
+    # Last.fm documents "from" as exclusive; subtract one whole source second.
+    return int(parsed.timestamp()) - 1

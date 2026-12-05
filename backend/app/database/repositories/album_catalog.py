@@ -4,7 +4,7 @@ from collections import defaultdict
 from typing import Any
 
 from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.orm import Session, aliased, load_only
+from sqlalchemy.orm import Session, load_only
 
 from backend.app.album_identity import normalized_artist_title_identity, release_group_identity
 from backend.app.database.models import Album, AlbumCreditFact, AlbumListen, UserAlbum
@@ -16,7 +16,6 @@ from backend.app.database.repositories.album_records import (
     stored_metadata,
 )
 
-from backend.app.database.repositories.spotify_tracking_records import TrackingMembership
 
 
 _ARTWORK_GUARD_COLUMNS = (
@@ -95,35 +94,6 @@ class AlbumCatalog:
         if include_legacy:
             query = query.options(load_only(*TRACKING_IDENTITY_COLUMNS))
         return list(self.session.scalars(query))
-
-    def tracking_memberships(self, user_id: int) -> dict[str, TrackingMembership]:
-        """Capture every membership for rechecks and mark safe enrichment shortcuts."""
-        competing_album = aliased(Album)
-        has_competitor = select(competing_album.id).where(
-            competing_album.id != Album.id,
-            competing_album.normalized_identity == Album.normalized_identity,
-            competing_album.normalized_identity != "",
-        ).exists()
-        records = self.session.execute(
-            select(
-                Album.id, Album.album_key, Album.artist, Album.name, Album.normalized_identity,
-                Album.release_group_mbid, has_competitor,
-            ).join(UserAlbum).where(UserAlbum.user_id == user_id)
-        ).all()
-        legacy_ids = self._legacy_album_ids_by_identity()
-        memberships = {}
-        for album_id, key, artist, title, stored_identity, release_group, competing in records:
-            identity = normalized_artist_title_identity(artist, title)
-            ambiguous = competing or bool(legacy_ids.get(identity, set()) - {album_id})
-            if not ambiguous and not stored_identity and self.session.scalar(
-                select(competing_album.id).where(competing_album.normalized_identity == identity).limit(1)
-            ) is not None:
-                ambiguous = True
-            memberships[key] = TrackingMembership(
-                album_id, identity, release_group_identity(release_group),
-                can_skip_enrichment=not ambiguous and (not stored_identity or stored_identity == identity),
-            )
-        return memberships
 
     def _legacy_album_ids_by_identity(self) -> dict[str, set[int]]:
         rows = self.session.execute(
@@ -268,19 +238,6 @@ class AlbumCatalog:
         ))
         if album_ids:
             self.session.execute(delete(AlbumListen).where(AlbumListen.album_id.in_(album_ids)))
-        return self._delete_albums(album_ids)
-
-    def delete_albums_without_listens_or_memberships(self, candidate_ids: list[int]) -> int:
-        """Stage deletion of eligible albums from an import cleanup batch."""
-        if not candidate_ids:
-            return 0
-        album_ids = list(self.session.scalars(
-            select(Album.id).where(
-                Album.id.in_(candidate_ids),
-                ~select(UserAlbum.id).where(UserAlbum.album_id == Album.id).exists(),
-                ~select(AlbumListen.id).where(AlbumListen.album_id == Album.id).exists(),
-            )
-        ))
         return self._delete_albums(album_ids)
 
     def _delete_albums(self, album_ids: list[int]) -> int:

@@ -1,23 +1,16 @@
 """Immutable reports, common playback identity and bounded due-work selection."""
 
-from dataclasses import dataclass
+from itertools import islice
 from uuid import uuid4
 
 from sqlalchemy import or_, select
 from sqlalchemy.dialects.sqlite import insert
 
-from backend.app.database.listening_validation import integer, nonblank, object_json, submission_key
+from backend.app.database.listening_validation import integer, object_json, submission_key
 from backend.app.database.models.listening import SongEvent, SubmittedMetadata
 from .ingestion_source_repository import IngestionSourceRepository, SourceConflict
+from .listening.acquisition_batch import WRITE_CHUNK_ROWS, stage_chunk, verify_replay
 from .listening.transaction import require_write
-
-
-@dataclass(frozen=True)
-class EventResult:
-    """Outcome of staging a report: retained event plus duplicate classification."""
-
-    event: SongEvent
-    duplicate: bool
 
 
 class SongEventRepository:
@@ -74,63 +67,67 @@ class SongEventRepository:
             raise KeyError("Event not found for profile")
         return row
 
-    def stage(self, user_id, *, source_id, submitted_id, listened_at_us, received_at_us,
-              item_key, replay_key, source_time, time_semantics, precision, report):
-        """Retain one accepted play while preserving the first report and origin.
-
-        Duplicate reports neither overwrite originals nor add another source claim.
-        Stage events and the source checkpoint in the same listening_write transaction.
+    def replayed(self, user_id, source_id, item_key, replay_key, listened_at_us, payload):
+        """Find a source-key replay before resolving identity or hydrating names.
 
         Args:
-            user_id: Owning profile identifier.
-            source_id: Active ingestion source owned by the profile.
-            submitted_id: Shared submitted-metadata UUID for the accepted report.
-            listened_at_us: Normalized play time in UTC epoch microseconds.
-            received_at_us: Acquisition time in UTC epoch microseconds.
-            item_key: Stable source-local item identifier.
-            replay_key: Provider-native SHA-256 digest bytes for cross-receipt replay detection.
-            source_time: Original source timestamp text.
-            time_semantics: Whether source_time marks start, end, or unspecified play time.
-            precision: Source timestamp precision label.
-            report: Original report envelope containing a source_payload object.
+            user_id: Owning profile.
+            source_id: Receipt or connection identifier.
+            item_key: Source-local item identifier.
+            replay_key: Provider-native digest independent of receipt.
+            listened_at_us: Normalized listening timestamp.
+            payload: Original source report.
 
         Returns:
-            EventResult identifying the retained event and whether it was a duplicate.
+            The retained song event, or None if neither native key was seen.
 
         Raises:
-            SourceConflict: Source is inactive or a stable key contradicts its original report.
-            ValueError: Report, timestamp, or identity-key fields are invalid.
-            KeyError: The source is missing or inaccessible.
-            RuntimeError: No listening_write transaction is active.
+            SourceConflict: A stable key contradicts an existing original.
+        """
+        replay = self.session.scalar(select(SongEvent).where(
+            SongEvent.user_id == user_id, SongEvent.replay_key == replay_key,
+        ))
+        local = self.session.scalar(select(SongEvent).where(
+            SongEvent.user_id == user_id, SongEvent.ingestion_source_id == source_id, SongEvent.item_key == item_key,
+        ))
+        if replay is not None and local is not None and replay.id != local.id:
+            raise SourceConflict("Stable source key conflicts with original report")
+        original = replay or local
+        if original is None:
+            return None
+        verify_replay(vars(original), listened_at_us, payload)
+        return original
+
+    def stage_batch(self, source, reports, *, now_us):
+        """Stage ordered reports against the still-active source in bounded SQL chunks.
+
+        Args:
+            source: Source already fenced inside the current listening write.
+            reports: Iterable of validated repository inputs in acquisition order.
+            now_us: UTC epoch microseconds at acquisition.
         """
         require_write(self.session)
-        IngestionSourceRepository(self.session).require_acquiring(user_id, source_id)
-        object_json(report)
-        object_json(report.get("source_payload"))
-        nonblank(item_key); nonblank(source_time); nonblank(precision)
-        integer(listened_at_us); integer(received_at_us)
-        # A SHA-256 digest is exactly 32 bytes; native identity must be stable.
-        if not isinstance(replay_key, bytes) or len(replay_key) != 32:
-            raise ValueError("Expected a SHA-256 replay key")
-        original = self.session.scalar(select(SongEvent).where(SongEvent.user_id == user_id,
-            or_(SongEvent.replay_key == replay_key,
-                (SongEvent.ingestion_source_id == source_id) & (SongEvent.item_key == item_key))))
-        if original:
-            if original.listened_at_us != listened_at_us or original.original_report_json["source_payload"] != report["source_payload"]:
-                raise SourceConflict("Stable source key conflicts with original report")
-            return EventResult(original, True)
-        # Native keys may differ across feeds; same-profile time plus submitted
-        # identity is the second, provider-neutral playback dedupe boundary.
-        original = self.session.scalar(select(SongEvent).where(SongEvent.user_id == user_id,
-            SongEvent.listened_at_us == listened_at_us, SongEvent.submitted_id == submitted_id))
-        if original:
-            return EventResult(original, True)
-        row = SongEvent(user_id=user_id, listened_at_us=listened_at_us, submitted_id=submitted_id,
-            received_at_us=received_at_us, excluded_from_completion=0, ingestion_source_id=source_id,
-            item_key=item_key, replay_key=replay_key, source_time=source_time, time_semantics=time_semantics,
-            precision=precision, original_report_json=report, resolution_status="pending")
-        self.session.add(row); self.session.flush()
-        return EventResult(row, False)
+        owned = IngestionSourceRepository(self.session).require_acquiring(source.user_id, source.id)
+        outcomes, retained = [], set()
+        remaining = iter(reports)
+        while chunk := list(islice(remaining, WRITE_CHUNK_ROWS)):
+            chunk_outcomes, chunk_retained = stage_chunk(self.session, owned, chunk, now_us=now_us)
+            outcomes.extend(chunk_outcomes)
+            retained.update(chunk_retained)
+        return outcomes, retained
+
+    def playback_exists(self, user_id, listened_at_us, identity_key):
+        """Check the provider-neutral playback key without creating an identity.
+
+        Args:
+            user_id: Owning profile.
+            listened_at_us: Normalized listening timestamp.
+            identity_key: Digest of five submitted fields.
+        """
+        return self.session.scalar(select(SongEvent.id).join(SubmittedMetadata).where(
+            SongEvent.user_id == user_id, SongEvent.listened_at_us == listened_at_us,
+            SubmittedMetadata.identity_key == identity_key,
+        )) is not None
 
     def resolve(self, user_id, event_id, *, album_id, status, explanation=None, next_check_us=None):
         """Update derived metadata resolution without changing original evidence.
@@ -162,7 +159,7 @@ class SongEventRepository:
         self.session.flush()
         return row
 
-    def due(self, *, now_us, limit=100, user_id=None):
+    def due(self, *, now_us, limit=100, user_id=None, source_id=None, preferred_ids=()):
         """Select bounded unresolved work independently of source lifecycle.
 
         Completed imports and disconnected provider credentials do not hide retained
@@ -172,6 +169,8 @@ class SongEventRepository:
             now_us: UTC epoch microseconds at which retry eligibility is evaluated.
             limit: Maximum rows to return, from 1 through 1000; defaults to 100.
             user_id: Optional profile filter; None includes all profiles.
+            source_id: Optional first-origin filter, used to resume an import.
+            preferred_ids: In-memory current-acquisition IDs to consider before backlog.
 
         Returns:
             Events ordered by next-check time and then stable event ID.
@@ -189,4 +188,18 @@ class SongEventRepository:
             or_(SongEvent.next_check_us.is_(None), SongEvent.next_check_us <= now_us))
         if user_id is not None:
             query = query.where(SongEvent.user_id == user_id)
-        return list(self.session.scalars(query.order_by(SongEvent.next_check_us, SongEvent.id).limit(limit)))
+        if source_id is not None:
+            query = query.where(SongEvent.ingestion_source_id == source_id)
+        ordered = query.order_by(SongEvent.next_check_us, SongEvent.id)
+        # A SQLite parameter-bounded priority selection avoids forcing new plays
+        # through an oldest-first drain of migrated rows.
+        preferred_ids = sorted(set(preferred_ids))[-limit:]
+        if not preferred_ids:
+            return list(self.session.scalars(ordered.limit(limit)))
+        preferred = list(self.session.scalars(ordered.where(SongEvent.id.in_(preferred_ids)).limit(limit)))
+        remaining = limit - len(preferred)
+        if remaining:
+            preferred.extend(self.session.scalars(
+                ordered.where(SongEvent.id.not_in(preferred_ids)).limit(remaining)
+            ))
+        return preferred

@@ -8,19 +8,21 @@ and manual album actions.
 ## Runtime Flow
 
 ```text
-Spotify sync route or standalone tracking job
-  -> services/spotify_tracking/entrypoints.py
-  -> workflow.py
-     -> SQLite snapshot
-     -> preparation.py -> user Spotify client, completion rules, shared metadata service
-     -> SQLite checkpoint
+Standalone tracking jobs -> tracking/entrypoints.py -> exact connected poll source
+Spotify sync route ---------------------------------> tracking/spotify.py
+                                      SpotifyPoll -> native recent-play page
+                                                   -> listening/adapters/ and plays.py
+Last.fm or ZIP worker -> imports/entrypoints.py -----> finite import handler
+                                      All handlers -> listening/ingestion.py -> SQLite checkpoint
 
 React components -> albumApi.js -> FastAPI -> SQLite
 ```
 
-The scheduled job and the manual sync route call one tracking workflow. The
-workflow closes its SQLite read transaction before contacting Spotify and
-MusicBrainz, then commits the results in a fresh locked transaction.
+Scheduled and manual Spotify calls share `SpotifyPoll`, which closes its read
+transaction before contacting Spotify. Finite imports have their own acquisition
+and resource lifetime. Each workflow commits original reports and its checkpoint
+in a fresh locked transaction through the common writer. MusicBrainz matching
+and album completion follow acquisition.
 
 ## Source Layout
 

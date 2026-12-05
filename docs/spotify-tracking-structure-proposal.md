@@ -1,10 +1,11 @@
 # Spotify tracking implementation plan
 
 **Status: implemented.** This plan records the tracking portion of group 3 in
-the [review plan](spotify-tracking-code-review.md). Baseline:
-PR 59, commit `3bf6f9a524ce722546e3776d16c1f32429ab9054`. The
-[current workflow](spotify-tracking-redesign.md) records runtime behavior and
-links to the rollout procedure.
+the [review plan](spotify-tracking-code-review.md) at PR 59, commit
+`3bf6f9a524ce722546e3776d16c1f32429ab9054`. The
+[earlier workflow](spotify-tracking-redesign.md) records the rollout procedure.
+The listening-model redesign replaced that tracker.
+[Current Spotify acquisition](backend.md#spotify-live-tracking)
 
 Make live tracking easier to follow and modify by exposing side effects,
 consolidating responsibilities, and deleting replaced mechanisms. Apply the

@@ -1,221 +1,153 @@
-"""Public import entry points and background worker dispatch."""
+"""Public import entry points and owned background acquisition dispatch."""
 
+from collections.abc import Callable
 import time
+from typing import Protocol
 
 import structlog
 from sqlalchemy.orm import Session
-from structlog.contextvars import bound_contextvars, get_contextvars
+from structlog.contextvars import bound_contextvars
 
-from backend.app.config import get_settings
-from backend.app.database.models import ImportSession
+from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository, SourceConflict, SourceSnapshot
+from backend.app.database.repositories.listening.transaction import listening_write
+from backend.app.database.repositories.song_event_repository import SongEventRepository
 from backend.app.persistence_logging import database_error_fields
-from backend.app.database.repositories import import_session_repository as import_sessions
-from backend.app.database.repositories.import_event_repository import (
-    latest_timestamp as latest_imported_timestamp,
-    linked_album_selection,
-)
-from backend.app.database.repositories.album_library import AlbumLibrary
-from backend.app.database.transactions import begin_read
 from backend.app.schemas import ImportSessionSummary
-from backend.app.services.artwork.entrypoints import backfill_missing_artwork
-from backend.app.services.imports.events import SPOTIFY_IMPORT_SOURCE, utc_now
-from backend.app.services.imports.history import delete_import_session, import_history, import_session_logs
-from backend.app.services.imports.lastfm import commit_import, preview_import, run_lastfm_import_session
-from backend.app.services.imports.progress import (
-    append_import_log,
-    build_import_session_summary,
-    session_summary,
-    set_import_progress,
-)
-from backend.app.services.imports.review import resolve_review_item, unresolved_review_items
-from backend.app.services.imports.spotify import repair_spotify_import_session, run_spotify_import_session
-from backend.app.services.imports.spotify_diagnostics import spotify_import_diagnostics
+from backend.app.services.imports.acquisition_receipts import change_progress, receipt_summary
+from backend.app.services.imports.history import import_history, import_session_logs
+from backend.app.services.imports.lastfm import commit_import, lastfm_import, preview_import
+from backend.app.services.imports.spotify import spotify_zip_import
 from backend.app.services.imports.spotify_source import create_spotify_import_session
+from backend.app.services.listening.plays import iso_time, utc_us
 
 
 __all__ = [
-    "preview_import",
-    "commit_import",
-    "create_spotify_import_session",
-    "run_import_session",
-    "resumable_import_session_ids",
-    "repair_spotify_import_session",
-    "import_history",
-    "import_session_logs",
-    "spotify_import_diagnostics",
-    "unresolved_review_items",
-    "resolve_review_item",
-    "delete_import_session",
-    "latest_imported_timestamp",
+    "preview_import", "commit_import", "create_spotify_import_session",
+    "run_import_session", "resumable_import_session_ids", "import_history", "import_session_logs",
 ]
+logger = structlog.get_logger(__name__)
 
 
-POST_IMPORT_ARTWORK_BACKFILL_LIMIT = 100
-RESUMABLE_IMPORT_STATUSES = {
-    "queued",
-    "validating_zip",
-    "parsing_spotify_history",
-    "storing_streaming_events",
-    "resolving_spotify_catalog",
-    "fetching_lastfm",
-    "storing_scrobbles",
-    "grouping_album_sessions",
-    "matching_cached_albums",
-    "fetching_metadata",
-    "finalizing",
+class ImportHandler(Protocol):
+    """Finite acquisition and idempotent resource cleanup for one receipt."""
+
+    def acquire(self, receipt: dict, snapshot: SourceSnapshot) -> SourceSnapshot:
+        """Commit the acquisition.
+
+        Args:
+            receipt: Private provider-specific acquisition receipt.
+            snapshot: Source identity and state before acquisition.
+
+        Returns:
+            Source snapshot after the acquired marker commits.
+        """
+
+    def release_artifact(self, receipt: dict) -> None:
+        """Release any retained acquisition artifact.
+
+        Args:
+            receipt: Private receipt with any provider-specific resource handle.
+        """
+
+
+IMPORT_HANDLERS: dict[tuple[str, str, str], Callable[[Session], ImportHandler]] = {
+    ("import", "lastfm", "poll"): lastfm_import,
+    ("import", "spotify", "upload"): spotify_zip_import,
 }
 
 
+def _handler_for(source):
+    """Select a factory using the source's persisted kind, provider and transport.
+
+    Args:
+        source: Owned acquisition source row.
+
+    Returns:
+        Handler factory for the source combination, or None if unsupported.
+    """
+    return IMPORT_HANDLERS.get((source.kind, source.provider, source.transport))
+
+
+def pending_import_events(session, snapshot, *, now_us):
+    """Select persisted resolution work from this receipt before profile backlog.
+
+    Args:
+        session: Session used for the pending-event read.
+        snapshot: Owned acquisition source identity.
+        now_us: Timestamp for retry eligibility.
+    """
+    return SongEventRepository(session).due(
+        now_us=now_us, user_id=snapshot.user_id, source_id=snapshot.source_id,
+    )
+
+
+def _finish_acquisition(session, snapshot):
+    """Mark a retained acquisition complete and expose its pending batch.
+
+    Args:
+        session: Worker session initially outside a transaction.
+        snapshot: Acquired receipt state as of its last committed checkpoint.
+    """
+    now_us = utc_us()
+    pending = pending_import_events(session, snapshot, now_us=now_us)
+    pending_batch_count = len(pending)
+    session.rollback()
+    with listening_write(session):
+        change_progress(session, snapshot, now_us=now_us, phase="acquired", status="completed")
+        sources = IngestionSourceRepository(session)
+        row = sources.require(snapshot.user_id, snapshot.source_id)
+        sources.log_import(row.id, timestamp=iso_time(now_us), level="info", phase="acquired",
+                           message="Source acquisition completed.", metadata=row.progress_json.get("counts"))
+        result = receipt_summary(row)
+    # The resolution batch is deliberately still due until phase 4 saves results.
+    logger.info("import_acquired", source=result.source, new_source_rows=result.summary.new_event_rows,
+                duplicate_source_rows=result.summary.duplicate_rows, pending_batch_count=pending_batch_count)
+    return result
+
+
 def run_import_session(session: Session, import_session_id: int) -> ImportSessionSummary:
-    import_session = import_sessions.get_for_worker(session, import_session_id)
-    if import_session is None:
-        raise KeyError(f"Import session not found: {import_session_id}")
+    """Acquire a queued upload or finite Last.fm fetch from the real worker.
+
+    Args:
+        session: Fresh worker session from the application factory.
+        import_session_id: Receipt ID scheduled by a route or startup recovery.
+    """
+    sources = IngestionSourceRepository(session)
+    row = sources.import_for_worker(import_session_id)
+    factory = _handler_for(row) if row is not None else None
+    if factory is None:
+        raise KeyError("Import receipt not found.")
+    if row.import_status in ("completed", "failed"):
+        return receipt_summary(row)
+    snapshot = SourceSnapshot.capture(row)
+    receipt, provider, phase = row.receipt_json, row.provider, row.progress_json["phase"]
+    session.rollback()
 
     started = time.perf_counter()
-    with bound_contextvars(
-        user_id=import_session.user_id, import_session_id=import_session_id,
-        candidate_summary_scope="full_import",
-    ):
-        structlog.get_logger(__name__).info("import_started", source=import_session.source)
-        repository = AlbumLibrary(session, import_session.user)
+    with bound_contextvars(user_id=snapshot.user_id, import_session_id=import_session_id):
+        logger.info("import_started", source=provider)
         try:
-            if import_session.source == "lastfm":
-                run_lastfm_import_session(session, repository, import_session)
-            elif import_session.source == SPOTIFY_IMPORT_SOURCE:
-                run_spotify_import_session(session, repository, import_session)
-            else:
-                raise ValueError(f"Unsupported import source: {import_session.source}")
-            _run_post_import_artwork_backfill(session, import_session)
+            handler = factory(session)
+            if phase != "acquired":
+                snapshot = handler.acquire(receipt, snapshot)
+            handler.release_artifact(receipt)
+            return _finish_acquisition(session, snapshot)
+        except SourceConflict:
+            # Another worker already advanced or invalidated this source.
+            with session.begin():
+                return receipt_summary(sources.require(snapshot.user_id, snapshot.source_id))
         except Exception as exc:
-            database_fields = database_error_fields(exc)
-            log_failure = structlog.get_logger(__name__).error if database_fields else structlog.get_logger(__name__).exception
-            log_failure(
-                "import_failed", stage=getattr(import_session, "status", "unknown"),
-                duration_ms=round((time.perf_counter() - started) * 1000, 3),
-                **database_fields,
-            )
-            try:
-                setattr(exc, "_albumary_import_logged", True)
-            except (AttributeError, TypeError):
-                pass
-            summary = session_summary(import_session)
-            import_sessions.finish_session(import_session, "failed", utc_now())
-            append_import_log(
-                session,
-                import_session,
-                level="error",
-                stage=summary.progress_label,
-                message="Import failed. Check server logs for traceback.",
-            )
-            set_import_progress(
-                import_session,
-                summary,
-                label="Failed",
-                current=summary.progress_current,
-                total=summary.progress_total,
-            )
-            session.commit()
+            logger.error("import_failed", source=provider, error_type=type(exc).__name__,
+                         duration_ms=round((time.perf_counter() - started) * 1000, 3), **database_error_fields(exc))
+            exc._albumary_import_logged = True
             raise
-
-        summary = session_summary(import_session)
-        fields = {
-            "source": import_session.source,
-            "status": import_session.status,
-            "duration_ms": round((time.perf_counter() - started) * 1000, 3),
-            "source_rows_reported": summary.total_rows,
-            "new_source_rows": summary.new_event_rows,
-            "candidate_summary_scope": get_contextvars()["candidate_summary_scope"],
-            "album_session_candidates": summary.distinct_album_candidates,
-            "matched_existing_candidates": summary.matched_existing_rows,
-            "new_album_candidates": summary.new_album_rows,
-            "derived_album_listens": summary.derived_album_listens,
-            "review_candidates": summary.review_candidates,
-            "pending_metadata_candidates": summary.pending_metadata_candidates,
-            "metadata_cache_hits": summary.metadata_cache_hits,
-            "metadata_cache_misses": summary.metadata_cache_misses,
-            "musicbrainz_requests": summary.musicbrainz_requests,
-        }
-        if import_session.source == SPOTIFY_IMPORT_SOURCE:
-            fields.update(
-                duplicate_source_rows=summary.duplicate_rows,
-                invalid_source_rows=summary.failed_rows,
-                catalog_resolved_track_ids=summary.spotify_catalog_resolved_tracks,
-                catalog_unresolved_track_ids=summary.spotify_catalog_unresolved_tracks,
-                catalog_fallback_source_rows=summary.spotify_catalog_fallback_rows,
-            )
-        structlog.get_logger(__name__).info("import_finished", **fields)
-        return build_import_session_summary(import_session)
-
-
-def _run_post_import_artwork_backfill(
-    session: Session,
-    import_session: ImportSession,
-) -> None:
-    if import_session.status != "completed":
-        return
-
-    try:
-        begin_read(session)
-        album_count, album_ids = linked_album_selection(
-            session, import_session.id, import_session.user_id,
-            limit=POST_IMPORT_ARTWORK_BACKFILL_LIMIT,
-        )
-        if not album_ids:
-            session.rollback()
-            return
-
-        append_import_log(
-            session,
-            import_session,
-            stage="artwork_backfill",
-            message="Checking imported albums for missing artwork.",
-            metadata={
-                "album_count": album_count,
-                "selected_album_count": len(album_ids),
-                "limit": POST_IMPORT_ARTWORK_BACKFILL_LIMIT,
-            },
-        )
-        session.commit()
-
-        summary, _ = backfill_missing_artwork(
-            session,
-            media_dir=get_settings().media_dir,
-            apply=True,
-            album_ids=album_ids,
-        )
-        append_import_log(
-            session,
-            import_session,
-            stage="artwork_backfill",
-            message="Artwork backfill completed.",
-            metadata=summary.__dict__,
-        )
-        session.commit()
-    except Exception as exc:
-        # SQLAlchemy exceptions can embed statement parameters and credentials.
-        error_fields = database_error_fields(exc)
-        structlog.get_logger(__name__).warning(
-            "post_import_artwork_backfill_failed", error_type=type(exc).__name__,
-            **error_fields,
-        )
-        session.rollback()
-        try:
-            append_import_log(
-                session,
-                import_session,
-                level="warning",
-                stage="artwork_backfill",
-                message="Artwork backfill failed; import remains completed.",
-                metadata={"error_type": type(exc).__name__, **error_fields},
-            )
-            session.commit()
-        except Exception as warning_exc:
-            session.rollback()
-            structlog.get_logger(__name__).warning(
-                "post_import_artwork_warning_record_failed",
-                error_type=type(warning_exc).__name__, **database_error_fields(warning_exc),
-            )
 
 
 def resumable_import_session_ids(session: Session) -> list[int]:
-    return import_sessions.resumable_ids(session, RESUMABLE_IMPORT_STATUSES)
+    """Return queued and interrupted acquisition receipts for startup recovery.
+
+    Args:
+        session: Session used by the startup dispatcher.
+    """
+    return [source.id for source in IngestionSourceRepository(session).imports(active=True)
+            if _handler_for(source) is not None]

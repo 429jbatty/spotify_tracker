@@ -172,7 +172,7 @@ Revision `0005` follows the approved crosswalk. Keep migrations deterministic wi
 | --- | --- |
 | `backend/app/database/migrations/versions/`, `backend/app/database/models/` | Add the eight new tables, rebuild the three existing shapes and register the models. Implement the design's typed checks, partial unique indexes, same-owner composite keys and private-album isolation. |
 | `backend/app/database/repositories/` | Extend catalog/library reads and writes. Add focused source, event and attempt persistence modules. Keep SQLite locking, guarded checkpoint updates, publication and the bound `album_attempt_progress(as_of_us)` query here. |
-| `backend/app/services/listening/` (phases 3–5) | Add provider-neutral workflow orchestration over the phase 2 repositories; source adapters and metadata selection stay in their existing packages. |
+| `backend/app/services/listening/` (phases 3–5) | Add provider-neutral workflow orchestration over the phase 2 repositories; I/O-free source adapters live in `listening/adapters/`; metadata selection remains in its existing package. |
 
 Proposed file layout (new files; refine names while keeping these boundaries):
 
@@ -180,7 +180,8 @@ Proposed file layout (new files; refine names while keeping these boundaries):
 backend/app/
   services/listening/        # workflow files added in phases 3–5
     entrypoints.py          # common workflow, called by existing feature entrypoints
-    ingestion.py            # accepted envelope and first-origin ingestion
+    plays.py                # pure play validation and immutable evidence
+    ingestion.py            # stage first-origin reports and source checkpoints
     identity.py             # adapted MessyBrainz equality/key behavior
     attempts.py             # affected-window grouping and position credits
     completion.py           # qualification and publication orchestration
@@ -208,11 +209,27 @@ not a deployable end-to-end application: phases 3–5 still wire workflows/API/U
 
 ## 3. Route the three acquisition paths through one contract
 
-**Status: next; not started.**
+**Status: implemented on the target schema.** The three public acquisition
+paths write first-origin song events. The complete application remains pinned
+to `0004` while the album and review flows await phases 4 and 5.
 
-Use the existing Spotify tracking workflow for ongoing poll, Spotify ZIP worker for upload and Last.fm preview/commit worker for finite history. Select applicable upstream validation, adapter and MessyBrainz identity code as each path is implemented. Check the pinned source, dependencies, license/attribution and any required endpoint availability. Test compatibility where local SQLite or provider formats need adaptation.
+The manual Spotify route uses `SpotifyPoll` through `sync_owned_spotify`.
+The generic scheduler in `services/tracking/entrypoints.py` selects exact
+connected poll targets and returns one outcome per source. The finite worker
+dispatches `SpotifyZipImport` and `LastfmImport` from fresh factories keyed by
+kind, provider and transport. Each workflow selects its own checkpoint
+transaction and calls `stage_acquisition`. An acquired ZIP resumes through
+idempotent artifact cleanup. `ZipBatchPreparer` checks prior evidence and uses a
+bounded per-run catalog cache for required name hydration. Pending resolution
+remains discoverable from the first-origin event after restart.
 
-Capture original payloads before mutation. Apply source exclusions, required hydration, time/precision validation and the five-field submitted identity rules in the [accepted-event contract](listening-data-model-design.md#accepted-event-validation-contract). Distinguish identity reuse at another time from a duplicate playback. Diagnose conflicting keys and malformed inputs. Under the write lock recheck owner, source incarnation, generation and checkpoint, then commit first-origin events, skip counts and acquisition progress together. Pending resolution must remain discoverable after a cursor advances or a receipt finishes.
+Pure parsers produce a `PlayCandidate` or bounded `SkippedPlay`. A ZIP item
+first produces `ParsedZipPlay` so required name hydration can finish before
+validation. The shared `validate_play` function constructs `AcceptedPlay`
+with detached original and hydration evidence. `RecheckOriginal` requests a
+write-time replay check. The repository still verifies the original and a
+vanished row forces ZIP batch re-preparation before retry.
+[Accepted-event contract](listening-data-model-design.md#accepted-event-validation-contract) Distinguish identity reuse at another time from a duplicate playback. Diagnose conflicting keys and malformed inputs. Under the write lock recheck owner, source incarnation, generation and checkpoint, then commit first-origin events, skip counts and acquisition progress together. Pending resolution must remain discoverable after a cursor advances or a receipt finishes.
 
 Resolve current acquisition work promptly; the large migrated pending-event backlog
 must not force new plays to wait for an oldest-first global drain. Keep recovery
@@ -245,6 +262,84 @@ phases 3–4, exercise those stages without publishing listens; phase 5 installs
 single completion writer. Never enable both old and new derivation for one source.
 
 **Exit:** replay an archive, overlapping Last.fm fetches and a stale Spotify worker against the same profile. Interrupt Last.fm during raw insertion and immediately after its acquisition commit; verify no skipped older rows and successful processing of already persisted events. Check same-second distinct plays, immutable first origins, bounded diagnostics, retry after interruption and isolation across profiles. Exercise the new writer through each real entry point in integration fixtures, with external calls mocked and legacy completion disabled.
+
+### Implementation and validation
+
+The application adapts these behaviors from ListenBrainz server commit
+`15fb4f9c5612298d56731539d34d098b1e76a917` (GPL version 2):
+
+- Trim the required title and artist credit and treat blank optional release
+  names as absent at admission. Keep the five-field submitted identity key
+  unchanged. Adopt the UTC minimum of October 1, 2002, one-hour future skew,
+  and the upstream 24-day catalog-duration ceiling. Native Spotify archive
+  elapsed milliseconds allow zero and remain source evidence.
+  [Upstream validator](https://github.com/metabrainz/listenbrainz-server/blob/15fb4f9c5612298d56731539d34d098b1e76a917/listenbrainz/webserver/views/api_tools.py#L162-L389)
+- Extract Spotify poll track artists, title, position, catalog duration and
+  album hints from the track. Preserve the reported timestamp precision.
+  [Upstream poll adapter](https://github.com/metabrainz/listenbrainz-server/blob/15fb4f9c5612298d56731539d34d098b1e76a917/listenbrainz/listens_importer/spotify.py#L28-L113)
+- Apply ZIP incognito, conditional short-skip and music-track URI checks before
+  durability. Reuse the provider reason codes and the batch lookup pattern when
+  required names are missing. Albumary retains its existing streaming and ZIP
+  safety checks, basic-history UTC-minute convention, and native names whenever
+  they are usable. Catalog lookup only fills missing required names.
+  [Upstream ZIP adapter](https://github.com/metabrainz/listenbrainz-server/blob/15fb4f9c5612298d56731539d34d098b1e76a917/listenbrainz/background/listens_importer/spotify.py)
+- Extract Last.fm scrobble time and native names, labeling supplied Last.fm MBIDs.
+  Keep now-playing transient and fetch the boundary second again.
+  [Upstream Last.fm adapter](https://github.com/metabrainz/listenbrainz-server/blob/15fb4f9c5612298d56731539d34d098b1e76a917/listenbrainz/listens_importer/lastfm.py#L29-L91)
+
+The application implements these rules in its existing Python and SQLAlchemy
+stack. The upstream adapters rely on Flask, ListenBrainz service/cache objects
+and PostgreSQL, and its validator is coupled to ListenBrainz request/error types.
+The implementation uses local adapter code and does not ship upstream modules.
+[Upstream license](https://github.com/metabrainz/listenbrainz-server/blob/15fb4f9c5612298d56731539d34d098b1e76a917/LICENSE)
+
+Spotify's documented account and recent-play endpoints support the poll path.
+The several-tracks catalog endpoint used only for required ZIP hydration is
+deprecated and unavailable to some Development Mode clients. Receipts awaiting
+that dependency retain the artifact and checkpoint. Archives carrying valid
+native names do not require catalog access.
+[Spotify Development Mode migration guide](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide)
+· [Spotify recent plays](https://developer.spotify.com/documentation/web-api/reference/get-recently-played)
+
+The acquisition package shrank from 22 Python files to eight, including the
+package marker. The retired candidate engine, Spotify-denominator completion,
+review/diagnostic handlers and old import repositories were removed. Phase 5
+will restore review and diagnostics using the new event and attempt model.
+The retained Spotify archive parser and credentials support the new acquisition
+entry points. Last.fm transport lives in `clients/lastfm.py`; I/O-free provider
+conversions live in `services/listening/adapters/`. Repositories own SQLite-sized
+statement chunks inside the transaction chosen by the acquisition workflow.
+
+The target-schema integration suite covers the actual HTTP routes, worker
+dispatch and scheduled poll service with mocked providers. It exercises
+same-second plays, archive replays without re-hydration, cross-source dedupe,
+first-origin and profile isolation, failed provider fetches, stale polling
+workers, and Last.fm interruptions on both sides of its acquisition commit.
+
+Import diagnostics accumulate across batches within one receipt. A Spotify
+connection checkpoint reports the counts for its latest committed poll.
+
+The composed implementation passes 104 network-blocked focused tests.
+The network-blocked full backend run recorded 381 passes, one failure, eight
+errors and one skip across 391 tests. The failing tests match the
+pre-composition run and exercise full-app startup and Spotify routes on
+`0004` fixtures, including an album action that seeds history through the
+former Spotify completion path.
+Full app validation depends on the phase 5 cutover to `0005` and migration
+of the remaining API, review and completion flows.
+
+A file-backed SQLite fixture acquired 50,000 Last.fm scrobbles with 10,000
+distinct song identities (five plays per identity). The all-rows acquisition
+transaction took 5.0 seconds including commit on the development machine with
+the composed Last.fm worker. The earlier per-item database implementation
+took 57.9 seconds for that write. The measurement wraps
+`listening_write` around the real worker's raw storage step with a mocked fetch.
+Provider time and validation before the lock are outside the measurement.
+
+Repository contract: all event insertion uses the bounded batch writer. ZIP
+preflight owns an idle-session short read and returns hints only. Shared cache
+writes accept typed public identities; Phase 4 must verify migrated legacy cache
+JSON before using it instead of assuming the new runtime shape.
 
 ## 4. Resolve recordings, albums, editions and positions
 

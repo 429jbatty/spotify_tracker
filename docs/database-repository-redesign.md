@@ -27,7 +27,7 @@ routes resolve authorization from the requested profile slug.
 | Profile collection, listens and feedback | `album_library.py` |
 | Full profile snapshots and tracking cursor | `album_state.py` |
 | Credit facts and library-scoped connection data | `credit_repository.py` |
-| Import workflow | `import_session_repository.py`, `import_event_repository.py`, `spotify_import_repository.py`, and `album_metadata_cache_repository.py` |
+| Listening acquisition | [Listening-model repositories](data-layer.md#listening-model-repository-map) |
 
 SQLite-specific engine setup, schema initialization, and error diagnostics
 live in database infrastructure. Repositories own SQLite insert conflict

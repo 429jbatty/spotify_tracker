@@ -1,19 +1,21 @@
-"""User-scoped import history, activity logs and deletion."""
+"""Read acquisition receipt history and its existing import log stream."""
 
 from sqlalchemy.orm import Session
 
-from backend.app.database.repositories import import_session_repository as import_sessions
-from backend.app.schemas import ImportDeleteResponse, ImportSessionLogEntry, ImportSessionSummary
+from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository
+from backend.app.schemas import ImportSessionLogEntry, ImportSessionSummary
+from backend.app.services.imports.acquisition_receipts import receipt_summary
 
-from .progress import TERMINAL_IMPORT_STATUSES, build_import_session_summary
 
+def import_history(session: Session, user_id: int) -> list[ImportSessionSummary]:
+    """Return public Spotify ZIP and Last.fm receipts for one owner.
 
-def import_history(
-    session: Session,
-    user_id: int,
-) -> list[ImportSessionSummary]:
-    rows = import_sessions.list_for_user(session, user_id)
-    return [build_import_session_summary(row) for row in rows]
+    Args:
+        session: Request session.
+        user_id: Authorized owning profile ID.
+    """
+    return [receipt_summary(row) for row in IngestionSourceRepository(session).imports(user_id=user_id)
+            if row.provider in ("lastfm", "spotify")]
 
 
 def import_session_logs(
@@ -24,32 +26,14 @@ def import_session_logs(
     limit: int = 100,
     order: str = "asc",
 ) -> list[ImportSessionLogEntry]:
-    import_session = import_sessions.get_for_user(session, user_id, import_session_id)
-    if import_session is None:
-        raise KeyError(f"Import session not found: {import_session_id}")
+    """Return bounded receipt logs, keeping internal artifacts private.
 
-    safe_limit = max(1, min(limit, 500))
-    rows = import_sessions.logs_for_session(session, import_session.id, safe_limit, order)
+    Args:
+        session: Request session.
+        user_id: Authorized owning profile ID.
+        import_session_id: Requested receipt ID.
+        limit: Maximum entries to read, capped at 500.
+        order: Ascending or descending chronology.
+    """
+    rows = IngestionSourceRepository(session).import_logs(user_id, import_session_id, limit=limit, order=order)
     return [ImportSessionLogEntry(**vars(row), metadata=row.metadata_json or {}) for row in rows]
-
-
-def delete_import_session(
-    session: Session,
-    user_id: int,
-    import_session_id: int,
-) -> ImportDeleteResponse:
-    import_session = import_sessions.get_for_user(session, user_id, import_session_id)
-    if import_session is None:
-        raise KeyError(f"Import session not found: {import_session_id}")
-    if import_session.status not in TERMINAL_IMPORT_STATUSES:
-        raise ValueError("Cannot delete an import while it is still running.")
-
-    deleted = import_sessions.delete_session(session, import_session)
-    session.commit()
-    return ImportDeleteResponse(
-        import_session_id=import_session_id,
-        deleted_events=deleted.events,
-        deleted_listens=deleted.listens,
-        removed_user_albums=deleted.memberships,
-        deleted_albums=deleted.albums,
-    )

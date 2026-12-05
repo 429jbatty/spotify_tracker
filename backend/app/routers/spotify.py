@@ -16,8 +16,7 @@ from backend.app.services import (
     spotify_access_service,
     spotify_oauth_service,
 )
-from backend.app.services.spotify_tracking.models import TrackingConflict
-from backend.app.services.spotify_tracking.entrypoints import sync_owned_profile
+from backend.app.services.tracking.spotify import TrackingConflict, sync_owned_spotify
 
 router = APIRouter(tags=["spotify"])
 logger = structlog.get_logger(__name__)
@@ -66,7 +65,7 @@ def spotify_status(session: AppSession, profile: OwnedProfile) -> SpotifyStatus:
 def sync_spotify_now(profile: DetachedOwnedProfile, sessions: AppSessions) -> dict[str, int]:
     """Run a profile sync and return its counts after the checkpoint commits."""
     try:
-        return sync_owned_profile(profile, open_session=sessions)
+        return sync_owned_spotify(profile, open_session=sessions)
     except TrackingConflict as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except KeyError as exc:

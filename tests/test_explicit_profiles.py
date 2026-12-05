@@ -13,8 +13,9 @@ from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.job_database import job_session, job_session_factory
 from backend.app.main import create_app
 from backend.app.services.metadata import entrypoints as metadata_refresh
-from backend.app.services.spotify_tracking import entrypoints
+from backend.app.services.tracking import entrypoints
 from one_time_scripts import _refresh_metadata
+from tests.listening_persistence_fixture import upgrade
 
 
 class ExplicitProfileTests(unittest.TestCase):
@@ -61,18 +62,20 @@ class ExplicitProfileTests(unittest.TestCase):
         with (
             patch("sys.argv", ["track_user", "--user-slug", "listener"]),
             patch.object(track_user, "job_session_factory", return_value=nullcontext(sessions)),
-            patch.object(track_user, "sync_scheduled_profile") as sync,
+            patch.object(track_user, "poll_connections") as sync,
             patch.object(track_user, "configure_logging"),
         ):
             track_user.main()
-        sync.assert_called_once_with("listener", open_session=sessions)
+        sync.assert_called_once_with(user_slug="listener", open_session=sessions)
 
     def test_all_profile_worker_handles_empty_database(self):
-        with patch.object(entrypoints, "sync_scheduled_profile") as sync:
-            self.assertEqual(entrypoints.run_tracking_for_all_users(), {})
-            sync.assert_not_called()
-        with job_session() as session:
-            self.assertEqual(UserRepository(session).list_users(), [])
+        with job_session_factory(initialize=False) as sessions:
+            with sessions() as session:
+                upgrade(session.get_bind())
+            with patch.object(entrypoints, "job_session_factory", return_value=nullcontext(sessions)):
+                self.assertEqual(entrypoints.run_tracking_for_all_users(), [])
+            with sessions() as session:
+                self.assertEqual(UserRepository(session).list_users(), [])
 
     def test_maintenance_commands_require_profile_before_opening_database(self):
         from one_time_scripts import _dedupe_albums, _refresh_metadata

@@ -19,11 +19,13 @@ class SpotifyUserClientTests(unittest.TestCase):
             oauth.return_value.refresh_access_token.return_value = {"access_token": "user-access"}
             client = spotify_user.create_user_spotify_client("user-refresh")
 
-            provider.return_value.album.return_value = {
-                "album_type": "album", "total_tracks": 2, "name": "Provider Album Name",
-            }
-            self.assertEqual(client.fetch_album_facts("album"), {"album_type": "album", "total_tracks": 2})
-            provider.return_value.album.assert_called_once_with("album")
+            item = {"track": {"name": "Track"}, "played_at": "2026-01-01T12:00:00Z"}
+            provider.return_value.current_user.return_value = {"id": "verified-user"}
+            provider.return_value.current_user_recently_played.return_value = {"items": [item]}
+            self.assertEqual(client.account_id(), "verified-user")
+            self.assertIs(client.fetch_recent_plays()[0], item)
+            provider.return_value.current_user_recently_played.assert_called_once_with(limit=50)
+            provider.return_value.album.assert_not_called()
 
         oauth.assert_called_once()
         kwargs = oauth.call_args.kwargs

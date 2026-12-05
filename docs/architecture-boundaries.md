@@ -77,8 +77,19 @@ local caching fails.
 
 Small standalone services can remain at the top level: Spotify OAuth and sync
 eligibility, public activity, and credit-fact maintenance each have distinct
-responsibilities. Spotify catalog and MusicBrainz transport live in `clients/`;
-import-specific parsing and the Last.fm adapter live in `services/imports/`.
+responsibilities. Provider HTTP clients, including Last.fm, live in `clients/`.
+`LastfmImport`, `SpotifyZipImport` and `SpotifyPoll` compose provider clients
+and pure parsers with the common writer. A factory creates a fresh workflow
+for each dispatch. The finite import dispatcher owns receipt lifecycle and
+invokes handler cleanup even during recovery from an already-acquired receipt.
+The ongoing scheduler selects supported connected poll sources and returns one
+outcome per exact source. Owner-initiated Spotify sync uses the concrete
+Spotify workflow with an authorization context.
+
+I/O-free source conversion lives in `services/listening/adapters/`.
+`listening/plays.py` validates candidates and retains immutable original and
+hydration evidence. `listening/ingestion.py` stages accepted plays, skip
+counts and checkpoint updates in the caller's write unit.
 
 ## Transactions and sessions
 
@@ -91,6 +102,13 @@ import-specific parsing and the Last.fm adapter live in `services/imports/`.
   through business logic. It may wrap SQLAlchemy; do not introduce a framework
   or duplicate data classes merely to hide imports. Decide the smallest useful
   interface from actual workflows before standardizing it.
+- Spotify poll, Spotify ZIP and Last.fm acquisition normalize outside the write
+  unit. A fresh `listening_write` transaction takes `BEGIN IMMEDIATE`. The source
+  repository rechecks owner, incarnation, generation, state and checkpoint.
+  The event repository stages first-origin reports. Source updates and those
+  reports commit as one unit. The event repository bounds SQL batches within that
+  transaction, without committing individual chunks. Resolution reads due events independently of
+  acquisition state.
 - The current implementation does not consistently meet this target. In
   particular, some repository methods commit internally and import services
   also commit at checkpoints. Do not move commits mechanically: preserve import
@@ -129,3 +147,5 @@ and calculates facts without writing.
   SQL, ownership of sessions/commits, reverse dependencies and provider calls;
   classify an intentional exception or a concrete simplification. Preserve
   same-transaction behavior and add focused tests before moving boundaries.
+
+Spotify ZIP replay probing owns an idle worker session for a short read and closes it before catalog requests. Probe matches and conflicts are hints only; the acquisition writer rechecks under its write lock.

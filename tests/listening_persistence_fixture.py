@@ -13,6 +13,10 @@ from backend.app.database.engine import get_engine
 from backend.app.database.migration_runtime import alembic_config
 from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository
 from backend.app.database.repositories.listening.transaction import listening_write
+from backend.app.database.repositories.listening.acquisition_batch import StagedReport
+from backend.app.database.listening_validation import submission_key
+from backend.app.database.models.listening import SongEvent
+from sqlalchemy import select
 from backend.app.database.repositories.listening_catalog_repository import ListeningCatalogRepository
 from backend.app.database.repositories.song_event_repository import SongEventRepository
 
@@ -59,10 +63,14 @@ class ListeningPersistenceFixture(unittest.TestCase):
         for i in range(1, count + 1):
             title = f"{prefix} {i}"
             moment = times[i - 1] if times is not None else start + (i - 1) * 1_000_000
-            submitted = repo.submitted(title=title, artist="Artist", release_name="Album", now_us=NOW)
-            event = repo.stage(user_id, source_id=source_id, submitted_id=submitted.id, listened_at_us=moment,
-                received_at_us=NOW, item_key=f"{start}:{i}", replay_key=hashlib.sha256(f"{title}:{moment}".encode()).digest(),
-                source_time=str(moment), time_semantics="end", precision="second", report={"source_payload": {"song": title, "time": moment}}).event
+            identity = dict(title=title, artist="Artist", release_name="Album", track_number=None, duration_ms=None,
+                            identity_key=submission_key(title, "Artist", "Album"))
+            report = StagedReport(event=dict(listened_at_us=moment, item_key=f"{start}:{i}",
+                replay_key=hashlib.sha256(f"{title}:{moment}".encode()).digest(), source_time=str(moment),
+                time_semantics="end", precision="second", original_report_json={"source_payload": {"song": title, "time": moment}}), identity=identity)
+            source = IngestionSourceRepository(session).require(user_id, source_id)
+            _, ids = repo.stage_batch(source, [report], now_us=NOW)
+            event = session.get(SongEvent, next(iter(ids)))
             repo.resolve(user_id, event.id, album_id=self.album_id, status="resolved")
             result.append(event.id)
         return result

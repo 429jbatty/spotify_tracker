@@ -1,5 +1,8 @@
 # Last.fm Import
 
+Historical workflow before the listening-model redesign. For the current
+acquisition implementation, see [Imports](imports.md).
+
 Last.fm import stores raw scrobbles first, then derives album listens only when
 the import can prove a completed album listen. Raw scrobbles are not album
 listens.

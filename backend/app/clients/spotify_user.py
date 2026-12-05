@@ -1,19 +1,14 @@
-"""Read Spotify recent plays and album facts with a user's access token."""
+"""Read Spotify account identity and recent plays using its access token."""
 
-from datetime import timezone
-
-from dateutil.parser import isoparse
 from spotipy import Spotify
 from spotipy.cache_handler import MemoryCacheHandler
 from spotipy.oauth2 import SpotifyOAuth
-import structlog
 
 from backend.app.config import get_settings
 
 
 RECENT_PLAY_LIMIT = 50
 RECENT_PLAY_SCOPE = "user-read-recently-played"
-logger = structlog.get_logger(__name__)
 
 
 def create_spotify_oauth(*, show_dialog: bool = False) -> SpotifyOAuth:
@@ -45,30 +40,17 @@ class SpotifyUserClient:
     def __init__(self, spotify: Spotify):
         self.spotify = spotify
 
-    def fetch_recent_tracks(self, after_timestamp: str | None = None) -> list[dict[str, str]]:
-        """Read one page and exclude plays at or before the saved cursor."""
+    def account_id(self) -> str:
+        """Read the provider account bound to the currently refreshed token."""
+        account_id = self.spotify.current_user().get("id")
+        if not isinstance(account_id, str) or not account_id.strip():
+            raise ValueError("Spotify did not return a usable account identity.")
+        return account_id
+
+    def fetch_recent_plays(self) -> list[dict]:
+        """Read one native page without mutating source timestamps or payloads."""
         results = self.spotify.current_user_recently_played(limit=RECENT_PLAY_LIMIT)
-        cutoff = isoparse(after_timestamp) if after_timestamp else None
-        if cutoff is not None and cutoff.tzinfo is None:
-            cutoff = cutoff.replace(tzinfo=timezone.utc)
-        items = results["items"]
-        recent = [item for item in items if cutoff is None or isoparse(item["played_at"]) > cutoff]
-        if len(items) >= RECENT_PLAY_LIMIT and len(recent) == len(items):
-            logger.warning("spotify_recent_plays_page_full", raw_play_count=len(items), page_limit=RECENT_PLAY_LIMIT)
-
-        tracks = []
-        for item in recent:
-            track = item["track"]
-            album = track["album"]
-            tracks.append({
-                "track_spid": track["id"],
-                "album_id": album["id"],
-                "album_name": album["name"],
-                "artist": ", ".join(artist["name"] for artist in album["artists"]),
-                "played_at": item["played_at"],
-            })
-        return tracks
-
-    def fetch_album_facts(self, album_id: str) -> dict[str, str | int]:
-        album = self.spotify.album(album_id)
-        return {"album_type": album["album_type"], "total_tracks": album["total_tracks"]}
+        items = results.get("items")
+        if not isinstance(items, list):
+            raise ValueError("Spotify returned an invalid recent plays page.")
+        return items

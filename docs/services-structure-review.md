@@ -7,7 +7,8 @@ modules under `backend/app/services/` (41 Python files including package markers
 This is a destination map for future workflow work, not authorization for an
 app-wide move. The [tracking proposal](spotify-tracking-structure-proposal.md)
 records the completed tracking slice. Other destinations remain proposals unless
-identified as moved below. A move alone does not complete a workflow review.
+identified as moved below. The tracking and imports paths in this review
+predate the listening-model redesign. [Current services](backend.md#services)
 
 ## Verdict
 
@@ -67,6 +68,7 @@ backend/app/
     spotify_user.py
     spotify_catalog.py
     musicbrainz.py
+    lastfm.py
   artwork_static_files.py
   services/
     spotify_tracking/
@@ -80,7 +82,6 @@ backend/app/
       entrypoints.py
       normalization.py
       spotify_archive.py
-      lastfm_client.py
     metadata/
       entrypoints.py
       lookup.py
@@ -140,7 +141,7 @@ to the same folder unless they start with `backend/app/`.
 | `spotify_access_service.py` | Keep the small shared live-sync eligibility policy |
 | `spotify_oauth_service.py` | Keep the distinct connection workflow for now |
 | Former `spotify_catalog_service.py` | Moved to `backend/app/clients/spotify_catalog.py`; retains application credentials |
-| Former `lastfm_import_client.py` | Moved to `imports/lastfm_client.py`; retain its import-owned normalized-event contract |
+| Former `lastfm_import_client.py` | Moved to `clients/lastfm.py` for provider HTTP and pagination; import workflows own acquisition |
 | Former `import_service.py` | Moved to `imports/entrypoints.py`, retaining runner and outcome responsibilities |
 | Former `import_parsers.py` | Moved to `imports/normalization.py`; owns import records and normalization |
 | Former `spotify_import_parser.py` | Moved to `imports/spotify_archive.py`; owns ZIP validation and parsing |

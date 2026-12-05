@@ -1,17 +1,13 @@
-import hashlib
+"""Validate Spotify ZIP entries and stream their original JSON array items."""
+
 import stat
 import zipfile
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Iterable
+from typing import Any, Iterable
+from itertools import chain
 
 import ijson
-
-from backend.app.services.imports.normalization import (
-    NormalizedSpotifyStreamingEvent,
-    normalize_spotify_streaming_event,
-)
-
 
 SPOTIFY_HISTORY_PATTERNS = (
     "streaming_history_audio_",
@@ -23,13 +19,17 @@ SPOTIFY_ZIP_MAX_COMPRESSION_RATIO = 100
 
 @dataclass
 class SpotifyZipHistoryEntry:
+    """Validated history member recorded in archive order."""
+
     filename: str
     file_size: int
 
 
 @dataclass
 class SpotifyHistoryEventWithProvenance:
-    event: NormalizedSpotifyStreamingEvent
+    """Raw array item and its one-based position within the member."""
+
+    event: Any
     source_file: str
     source_index: int
 
@@ -40,6 +40,13 @@ def spotify_history_entries_from_zip(
     max_entries: int,
     max_uncompressed_bytes: int,
 ) -> list[SpotifyZipHistoryEntry]:
+    """Validate every member before returning supported history entries.
+
+    Args:
+        artifact_path: Path to the private staged Spotify ZIP.
+        max_entries: Maximum entries allowed in the archive.
+        max_uncompressed_bytes: Maximum combined uncompressed size.
+    """
     try:
         with zipfile.ZipFile(artifact_path) as archive:
             infos = archive.infolist()
@@ -47,9 +54,13 @@ def spotify_history_entries_from_zip(
                 raise ValueError("Spotify ZIP contains too many files.")
 
             total_size = 0
+            names = set()
             history_entries: list[SpotifyZipHistoryEntry] = []
             for info in infos:
                 _validate_zip_member(info)
+                if info.filename in names:
+                    raise ValueError("Spotify ZIP contains duplicate member names.")
+                names.add(info.filename)
                 total_size += info.file_size
                 if total_size > max_uncompressed_bytes:
                     raise ValueError("Spotify ZIP is too large after decompression.")
@@ -68,6 +79,11 @@ def spotify_history_entries_from_zip(
 
 
 def spotify_zip_member_count(artifact_path: str) -> int:
+    """Read the complete member count for receipt provenance.
+
+    Args:
+        artifact_path: Path to the validated staged Spotify ZIP.
+    """
     try:
         with zipfile.ZipFile(artifact_path) as archive:
             return len(archive.infolist())
@@ -79,42 +95,35 @@ def iter_spotify_history_events_with_provenance(
     artifact_path: str,
     filename: str,
 ) -> Iterable[SpotifyHistoryEventWithProvenance]:
+    """Yield raw objects and their original member and row positions.
+
+    Args:
+        artifact_path: Path to the validated staged Spotify ZIP.
+        filename: History member to stream.
+    """
     try:
         with zipfile.ZipFile(artifact_path) as archive:
             with archive.open(filename) as file_obj:
-                for index, item in enumerate(ijson.items(file_obj, "item"), start=1):
-                    if isinstance(item, dict):
-                        yield SpotifyHistoryEventWithProvenance(
-                            event=normalize_spotify_streaming_event(item),
-                            source_file=filename,
-                            source_index=index,
-                        )
+                events = ijson.parse(file_obj, use_float=True)
+                first = next(events, None)
+                if first != ("", "start_array", None):
+                    raise ValueError("Spotify history must contain an array")
+                for index, item in enumerate(ijson.items(chain([first], events), "item"), start=1):
+                    yield SpotifyHistoryEventWithProvenance(
+                        event=item, source_file=filename, source_index=index,
+                    )
     except zipfile.BadZipFile as exc:
         raise ValueError("Uploaded file is not a valid ZIP archive.") from exc
     except (ijson.JSONError, ValueError) as exc:
         raise ValueError(f"Spotify history file is invalid JSON: {filename}") from exc
 
 
-def spotify_streaming_fingerprint(event: NormalizedSpotifyStreamingEvent) -> str:
-    spotify_track_uri = event.spotify_track_uri or ""
-    if spotify_track_uri:
-        parts = [
-            event.played_at or "",
-            str(event.ms_played or 0),
-            spotify_track_uri.casefold(),
-        ]
-    else:
-        parts = [
-            event.played_at or "",
-            str(event.ms_played or 0),
-            _normalize_fingerprint_text(event.artist_name),
-            _normalize_fingerprint_text(event.album_name),
-            _normalize_fingerprint_text(event.track_name),
-        ]
-    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
-
-
 def _validate_zip_member(info: zipfile.ZipInfo) -> None:
+    """Reject unsafe names, links and excessive expansion.
+
+    Args:
+        info: Central-directory metadata for one ZIP member.
+    """
     filename = info.filename
     path = PurePosixPath(filename)
     if (
@@ -138,14 +147,13 @@ def _validate_zip_member(info: zipfile.ZipInfo) -> None:
 
 
 def _is_spotify_history_json(filename: str) -> bool:
+    """Recognize supported audio-history JSON filenames.
+
+    Args:
+        filename: Validated ZIP member path.
+    """
     path = PurePosixPath(filename)
     name = path.name.casefold()
     if not name.endswith(".json"):
         return False
     return any(name.startswith(pattern) for pattern in SPOTIFY_HISTORY_PATTERNS)
-
-
-def _normalize_fingerprint_text(value: str | None) -> str:
-    if not value:
-        return ""
-    return " ".join(value.casefold().split())

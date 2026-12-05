@@ -8,10 +8,13 @@ from urllib.parse import parse_qs, urlsplit
 from spotipy.cache_handler import MemoryCacheHandler
 from spotipy.exceptions import SpotifyException
 from spotipy.oauth2 import SpotifyOAuth
+from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import connect_spotify_fixture, create_schema
+from tests.database_helpers import connect_spotify_fixture
+from tests.listening_persistence_fixture import upgrade
+from backend.app.database.engine import get_engine
 from tests.google_account_fixture import create_google_account, stage_google_session
 from backend.app.database.repositories.spotify_credentials_repository import (
     SpotifyCredentialsRepository,
@@ -20,6 +23,12 @@ from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.models import SpotifyOAuthState, User
 from backend.app.services.auth import entrypoints as auth
 from backend.app.services import spotify_oauth_service
+
+
+def target_schema(database_url):
+    engine = get_engine(database_url)
+    upgrade(engine)
+    return engine
 
 
 class FakeOAuth:
@@ -61,7 +70,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as temp_dir, patch.dict("os.environ", settings):
             database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
-            engine = create_schema(database_url)
+            engine = target_schema(database_url)
             session_factory = sessionmaker(
                 bind=engine,
                 autoflush=False,
@@ -111,7 +120,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
 
     def test_callback_rolls_back_credentials_if_oauth_state_cannot_be_consumed(self):
         with tempfile.TemporaryDirectory() as directory:
-            engine = create_schema(f"sqlite:///{Path(directory) / 'tracker.sqlite'}")
+            engine = target_schema(f"sqlite:///{Path(directory) / 'tracker.sqlite'}")
             self.addCleanup(engine.dispose)
             sessions = sessionmaker(bind=engine, autoflush=False)
             state_hash = spotify_oauth_service._state_hash("callback-state")
@@ -150,7 +159,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
             ("owner", KeyError), ("grant", PermissionError), ("inactive", PermissionError), ("state", KeyError),
         ):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
-                engine = create_schema(f"sqlite:///{Path(directory) / 'tracker.sqlite'}")
+                engine = target_schema(f"sqlite:///{Path(directory) / 'tracker.sqlite'}")
                 self.addCleanup(engine.dispose)
                 sessions = sessionmaker(bind=engine, autoflush=False)
                 state_hash = spotify_oauth_service._state_hash("callback-state")
@@ -193,7 +202,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
     def test_callback_rejects_ineligible_profile_without_calling_spotify(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
-            engine = create_schema(database_url)
+            engine = target_schema(database_url)
             session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
             with session_factory() as session:
@@ -235,7 +244,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
     def test_pending_callback_cannot_undo_disconnect_or_a_completed_connection(self):
         for operation in ("disconnect with credentials", "disconnect without credentials", "newer callback"):
             with self.subTest(operation=operation), tempfile.TemporaryDirectory() as directory:
-                engine = create_schema(f"sqlite:///{Path(directory) / 'tracker.sqlite'}")
+                engine = target_schema(f"sqlite:///{Path(directory) / 'tracker.sqlite'}")
                 self.addCleanup(engine.dispose)
                 sessions = sessionmaker(bind=engine, autoflush=False)
                 with sessions() as session:
@@ -289,7 +298,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
 
     def test_callback_cannot_save_credentials_to_a_recreated_profile(self):
         with tempfile.TemporaryDirectory() as directory:
-            engine = create_schema(f"sqlite:///{Path(directory) / 'tracker.sqlite'}")
+            engine = target_schema(f"sqlite:///{Path(directory) / 'tracker.sqlite'}")
             self.addCleanup(engine.dispose)
             sessions = sessionmaker(bind=engine, autoflush=False)
             state_hash = spotify_oauth_service._state_hash("pending-state")
@@ -310,7 +319,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
                 with sessions() as session:
                     repository = SpotifyCredentialsRepository(session)
                     repository.discard_oauth_state(repository.find_oauth_state(state_hash))
-                    session.delete(session.get(User, user_id))
+                    session.execute(delete(User).where(User.id == user_id))
                     session.flush()
                     replacement = User(
                         id=user_id, slug="listener", display_name="Replacement",
@@ -337,7 +346,7 @@ class SpotifyOAuthServiceTests(unittest.TestCase):
     def test_callback_returns_friendly_error_for_unregistered_spotify_user(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
-            engine = create_schema(database_url)
+            engine = target_schema(database_url)
             session_factory = sessionmaker(
                 bind=engine,
                 autoflush=False,

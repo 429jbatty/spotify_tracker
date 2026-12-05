@@ -4,7 +4,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from backend.app.database.models import SpotifyOAuthState, User, UserSpotifyCredentials
-from backend.app.database.repositories import spotify_tracking_state
+from backend.app.database.listening_validation import nonblank
+from backend.app.database.repositories.listening.transaction import require_write
 
 
 class SpotifyCredentialsRepository:
@@ -24,19 +25,6 @@ class SpotifyCredentialsRepository:
         """Stage an error on the credential row checked by the caller."""
         credentials = self.session.get(UserSpotifyCredentials, user_id)
         credentials.last_sync_error = message
-
-    def users_with_credentials(self) -> list[User]:
-        return list(
-            self.session.scalars(
-                select(User)
-                .join(UserSpotifyCredentials)
-                .where(
-                    User.is_active.is_(True),
-                    User.spotify_sync_enabled.is_(True),
-                )
-                .order_by(User.display_name, User.slug)
-            )
-        )
 
     def create_oauth_state(
         self, *, user_id: int, account_id: int, state_hash: str, created_at: str,
@@ -62,24 +50,23 @@ class SpotifyCredentialsRepository:
         self, *, user_id: int, refresh_token: str, spotify_user_id: str | None,
         scope: str | None, connected_at: str,
     ) -> None:
-        """Commit a connection change and any progress reset under the caller's write lock."""
-        spotify_user_id = spotify_user_id or None
-        account = spotify_tracking_state.read_checkpoint_account(self.session, user_id)
+        """Stage protected credentials for the account verified by OAuth.
+
+        Args:
+            user_id: Owning profile.
+            refresh_token: Protected Spotify refresh token.
+            spotify_user_id: Verified provider account.
+            scope: Granted OAuth scope.
+            connected_at: Time of authorization.
+        """
+        require_write(self.session)
+        nonblank(spotify_user_id)
         credentials = self.session.get(UserSpotifyCredentials, user_id, populate_existing=True)
         if credentials is None:
-            credentials = UserSpotifyCredentials(
-                user_id=user_id,
-                refresh_token=refresh_token,
-            )
+            credentials = UserSpotifyCredentials(user_id=user_id, refresh_token=refresh_token)
             self.session.add(credentials)
-
-        # Only a known match can reuse the old account's cursor and partials.
-        # Completed listens belong to the profile and survive the transition.
-        if not account.is_recorded or spotify_user_id is None or account.spotify_user_id != spotify_user_id:
-            spotify_tracking_state.stage_progress(self.session, user_id, cursor=None, partials={})
-            spotify_tracking_state.stage_checkpoint_account(self.session, user_id, spotify_user_id)
+        if credentials.spotify_user_id != spotify_user_id:
             credentials.last_successful_sync_at = None
-        spotify_tracking_state.stage_generation(self.session, user_id)
         self._discard_pending_states(user_id)
 
         credentials.refresh_token = refresh_token
@@ -87,16 +74,18 @@ class SpotifyCredentialsRepository:
         credentials.scope = scope
         credentials.connected_at = connected_at
         credentials.last_sync_error = None
-        self.session.commit()
 
     def delete_for_user(self, user_id: int) -> None:
-        """Disconnect under the caller's write lock, retaining progress and clearing pending callbacks."""
+        """Stage removal of credentials and invalidation of pending OAuth callbacks.
+
+        Args:
+            user_id: Owning profile.
+        """
+        require_write(self.session)
         credentials = self.session.get(UserSpotifyCredentials, user_id, populate_existing=True)
         if credentials is not None:
             self.session.delete(credentials)
-            spotify_tracking_state.stage_generation(self.session, user_id)
         self._discard_pending_states(user_id)
-        self.session.commit()
 
     def _discard_pending_states(self, user_id: int) -> None:
         self.session.execute(delete(SpotifyOAuthState).where(SpotifyOAuthState.user_id == user_id))

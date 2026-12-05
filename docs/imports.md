@@ -1,71 +1,80 @@
 # Imports
 
-The app includes formal import flows for deriving album listens from historical
-listening data. See `docs/lastfm-import.md` for Last.fm scrobbles,
-`docs/spotify-zip-import.md` for Spotify Extended Streaming History ZIP upload,
-and `docs/import-testing.md` for validation plans.
+Last.fm and Spotify ZIP use the same counted-play validator and acquisition
+writer as live Spotify polling. The worker retains a first-origin song event
+for each accepted play. A receipt completes when acquisition finishes.
+Retained events remain eligible for later resolution independently of the
+receipt. [Listening data model](listening-data-model-design.md#process)
 
-Existing runtime data also enters the app through Spotify tracking, manual
-album actions and metadata refresh scripts.
+## Current entry points
 
-## Current Entry Points
-
-- `make track USER_SLUG=<profile>`: imports recent Spotify plays for an explicitly selected profile.
-- `make track-all`: imports recent Spotify plays for every connected user.
-- `backend/app/routers/imports.py`: supports Last.fm preview/commit and
-  Spotify ZIP upload, plus shared history, review, resolve, and delete
-  endpoints.
-- `backend/app/routers/users.py`: supports manual album creation and listen
-  mutation through the API.
-- `one_time_scripts/`: contains operational scripts for refresh, artwork cache,
-  and user deletion.
+- `POST /api/users/{user_slug}/imports/preview` previews up to five Last.fm pages
+  or 1,000 source items using the accepted-play rules. It performs no writes.
+- `POST /api/users/{user_slug}/imports/commit` queues a finite Last.fm receipt;
+  the worker fetches the full requested history.
+- `POST /api/users/{user_slug}/imports/spotify/upload` stores and hashes a
+  temporary ZIP, queues a receipt and returns before archive parsing.
+- `GET /api/users/{user_slug}/imports` shows owned receipt progress.
+  `GET /api/users/{user_slug}/imports/{id}/logs` reads the receipt lifecycle log.
+- `POST /api/users/{user_slug}/spotify/sync`, `make track` and `make track-all`
+  use the Spotify connection workflow.
+- Phase 4 adds matching and phase 5 adds review and diagnostic routes backed by
+  the new model. The previous review, diagnostic and import-undo endpoints have
+  been removed.
 
 ## Backend module map
 
-The router opens a session for the request and passes the application session
-factory to the background worker. `backend/app/services/imports/entrypoints.py`
-dispatches the worker by source and handles failures and post-import artwork.
-The implementation lives in `backend/app/services/imports/`.
-
 | Task | Start here |
 | --- | --- |
-| Normalize source records and validate or parse Spotify ZIP archives | `normalization.py`, `spotify_archive.py` |
-| Fetch and normalize Last.fm pages | `lastfm_client.py` |
-| Preview, queue or resume Last.fm and store scrobbles | `lastfm.py` |
-| Queue a Spotify upload, stream raw play batches or resolve catalog IDs | `spotify_source.py` |
-| Run, resume or repair a Spotify ZIP import | `spotify.py` |
-| Group source rows into album sessions and link their provenance | `lastfm_candidates.py`, `spotify_candidates.py`, `events.py` |
-| Decide completion, review eligibility and whether to look up metadata | `matching.py`, `spotify_completion.py`, `metadata.py` |
-| Apply candidate decisions, enrich pending albums and publish progress | `candidate_results.py`, `candidate_workflow.py`, `progress.py` |
-| Read history or Spotify diagnostics, delete an import or resolve reviews | `history.py`, `spotify_diagnostics.py`, `review.py` |
+| Dispatch import workers and resume queued or interrupted receipts | `services/imports/entrypoints.py` |
+| Queue and preview Last.fm imports or acquire finite scrobbles with `LastfmImport` | `services/imports/lastfm.py` and `clients/lastfm.py` |
+| Queue a Spotify upload and validate or stream its ZIP | `services/imports/spotify_source.py` and `spotify_archive.py` |
+| Resume a Spotify upload with `SpotifyZipImport` and hydrate missing required names with `ZipBatchPreparer` | `services/imports/spotify.py` |
+| Build safe import responses and read receipt history | `services/imports/acquisition_receipts.py` and `history.py` |
+| Parse, validate and stage counted plays across sources | `services/listening/adapters/`, `services/listening/plays.py` and `services/listening/ingestion.py` |
+| Persist sources, original reports and pending resolution | `database/repositories/ingestion_source_repository.py` and `song_event_repository.py` |
 
-Last.fm preview groups the bounded fetch and counts distinct tracks. Committed
-imports persist raw plays or scrobbles, match sessions against saved metadata,
-then enrich pending albums. Each worker owns one `ImportRun` containing its
-database session, profile repository, progress summary and lookup statistics.
-The source workflow and candidate workflow contain the commit points, including
-one checkpoint for each album in the remote lookup queue. Repository methods
-retain their existing commits when creating or updating library listens. Spotify
-streams the ZIP into batched inserts while publishing progress after each raw
-play.
+The router uses its existing background dispatch. The dispatcher selects an
+`ImportHandler` factory by receipt kind, provider and transport. Each receipt
+worker captures the source incarnation, generation and checkpoint before
+fetching or parsing. `stage_acquisition` rechecks eligibility inside the
+handler's fresh `listening_write` unit and stages accepted events, fixed-category
+counts and the new checkpoint together. After acquisition, the dispatcher
+invokes idempotent artifact cleanup and completes the receipt. Recovery from a
+committed `acquired` marker takes that same cleanup path.
 
-On restart, Last.fm can continue from pending metadata rows. Spotify can
-rebuild candidates from persisted plays or reuse saved candidates. The two
-recovery paths retain their own progress summaries and finalization behavior.
+Last.fm acquires all fetched pages in one transaction. Bounded chunks reduce SQL
+round trips inside that transaction. Only a trusted `acquired` checkpoint can
+supply an incremental lower bound. The next fetch includes that boundary second
+and the writer handles duplicate plays. The provider documents an exclusive
+lower bound, so the request sends one second before the trusted timestamp.
+[Last.fm recent tracks](https://www.last.fm/api/show/user.getRecentTracks) An interruption before commit loses the
+whole acquisition. An interruption after commit resumes from persisted pending
+events without refetching.
 
-## Import Feature Guidance
+Spotify ZIP validates entry count, paths, compression and expansion before
+streaming JSON arrays. Each batch stores events and the member/row position
+together. Recovery reparses the same verified archive past the saved position.
+A missing or invalid archive records a terminal failure. A required-hydration
+transport failure keeps the artifact and prior checkpoint for retry. Acquisition
+cleans up the temporary file. The receipt retains hash, labels, member count and
+file evidence. Accepted events preserve the untouched source object and its
+member and row without exposing artifact handles in public receipts.
 
-If CSV, Google Sheets, or another import source is added, keep the feature
-aligned with the existing data model:
+Native Spotify ZIP names require no provider call. For rows missing a required
+name, the preparer checks native replay in a short read transaction and closes
+it before using the app-scoped catalog client. Its bounded cache lives for one
+run. A replay recheck asks the writer to verify the retained original under the
+write lock. A matching report counts as a duplicate, a contradiction records a
+bounded diagnostic, and a vanished original rolls back the batch for
+re-preparation. Malformed catalog responses leave the ZIP resumable. An
+explicit null track slot counts as missing required names. Accepted plays keep
+hydration evidence alongside the immutable native payload. Album and recording
+matching follow acquisition.
 
-- Parse source data into normalized listening events before touching SQLite.
-- Provide an appropriate preview or validation step for each source; Spotify ZIP
-  uploads create an import session directly and process it in the background.
-- Deduplicate by user, source, album candidate, and listened timestamp.
-- Reuse existing albums when artist/album matches are clear.
-- Use MusicBrainz enrichment through `services/metadata/entrypoints.py`; do not add
-  source-specific metadata lookups in routers or frontend code.
-- Store committed listens in `album_listens` and per-user membership/feedback
-  in `user_albums`.
-- Add tests for parsing, duplicate handling, review/unmatched rows, user-scoped
-  persistence, and source-specific domain rules.
+The pinned development app initializer still targets revision `0004`. Phase 3
+tests exercise the public ingestion routes, background dispatch and job service
+on disposable `0005` databases. The full app and legacy review/diagnostic reads
+need the later integration phases to run together.
+
+ZIP replay preflight requires an idle worker session, closes its read before catalog hydration, and treats both matches and conflicts as recheck hints. The atomic batch writer remains authoritative; a vanished original triggers one bounded reprepare.

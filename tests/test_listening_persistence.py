@@ -13,7 +13,9 @@ from backend.app.database.repositories.album_attempt_repository import AlbumAtte
 from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository, SourceConflict
 from backend.app.database.repositories.listening.legacy_guard import LegacyOverlap
 from backend.app.database.repositories.listening.transaction import listening_write
-from backend.app.database.repositories.listening_catalog_repository import ListeningCatalogRepository
+from backend.app.database.repositories.listening_catalog_repository import ListeningCatalogRepository, CacheCandidate, CacheResult
+from backend.app.database.repositories.listening.acquisition_batch import StagedReport
+from backend.app.database.listening_validation import submission_key
 from backend.app.database.repositories.listening_library_repository import ListeningLibraryRepository
 from backend.app.database.repositories.recording_mapping_repository import RecordingMappingRepository
 from backend.app.database.repositories.song_event_repository import SongEventRepository
@@ -47,14 +49,17 @@ class ListeningPersistenceTests(ListeningPersistenceFixture):
             ids = self.plays(s, 1)
             original = s.get(SongEvent, ids[0]); original.excluded_from_completion = 1
             source = IngestionSourceRepository(s).create(1, provider="lastfm", kind="import", transport="poll", account_key="account", now_us=NOW)
-            sub = s.get(SubmittedMetadata, original.submitted_id)
-            result = SongEventRepository(s).stage(1, source_id=source.id, submitted_id=sub.id,
-                listened_at_us=NOW, received_at_us=NOW + 1, item_key="different", replay_key=b"z" * 32,
-                source_time="different report", time_semantics="unspecified", precision="second", report={"source_payload": {"other": "claim"}})
-            self.assertTrue(result.duplicate)
-            self.assertEqual(result.event.ingestion_source_id, self.source_id)
-            self.assertEqual(result.event.original_report_json["source_payload"]["song"], "Song 1")
-            self.assertEqual(result.event.excluded_from_completion, 1)
+            identity = dict(title="Song 1", artist="Artist", release_name="Album", track_number=None,
+                            duration_ms=None, identity_key=submission_key("Song 1", "Artist", "Album"))
+            report = StagedReport(event=dict(listened_at_us=NOW, item_key="different", replay_key=b"z" * 32,
+                source_time="different report", time_semantics="unspecified", precision="second",
+                original_report_json={"source_payload": {"other": "claim"}}), identity=identity)
+            outcomes, retained = SongEventRepository(s).stage_batch(source, [report], now_us=NOW + 1)
+            self.assertEqual(outcomes, ["duplicate"])
+            self.assertEqual(retained, set())
+            self.assertEqual(original.ingestion_source_id, self.source_id)
+            self.assertEqual(original.original_report_json["source_payload"]["song"], "Song 1")
+            self.assertEqual(original.excluded_from_completion, 1)
 
     def test_source_key_conflict_and_stale_checkpoint_roll_back_the_entire_unit(self):
         with self.sessions() as s, listening_write(s):
@@ -70,11 +75,13 @@ class ListeningPersistenceTests(ListeningPersistenceFixture):
             self.assertEqual(s.scalar(select(func.count()).select_from(SongEvent)), 0)
         with self.sessions() as s, listening_write(s):
             ids = self.plays(s, 1)
-        with self.assertRaises(SourceConflict), self.sessions() as s, listening_write(s):
-            row = s.get(SongEvent, ids[0])
-            SongEventRepository(s).stage(1, source_id=self.source_id, submitted_id=row.submitted_id,
-                listened_at_us=NOW, received_at_us=NOW, item_key=f"{NOW}:1", replay_key=b"n" * 32,
-                source_time="x", time_semantics="end", precision="second", report={"source_payload": {"changed": True}})
+        with self.sessions() as s, listening_write(s):
+            source = IngestionSourceRepository(s).require(1, self.source_id)
+            report = StagedReport(event=dict(listened_at_us=NOW, item_key=f"{NOW}:1", replay_key=b"n" * 32,
+                source_time="x", time_semantics="end", precision="second",
+                original_report_json={"source_payload": {"changed": True}}), identity=None)
+            outcomes, _ = SongEventRepository(s).stage_batch(source, [report], now_us=NOW)
+            self.assertEqual(outcomes, ["conflicting_key"])
 
     def test_staging_requires_an_owned_active_acquisition(self):
         with self.sessions() as s, listening_write(s):
@@ -127,7 +134,7 @@ class ListeningPersistenceTests(ListeningPersistenceFixture):
         with self.assertRaises(KeyError), self.sessions() as s, listening_write(s):
             self.plays(s, 1, user_id=2, source_id=self.source_id)
         with self.assertRaises(IntegrityError), self.sessions() as s, listening_write(s):
-            ListeningCatalogRepository(s).cache(kind="provider_album", query_key=b"key", status="verified", result={},
+            ListeningCatalogRepository(s).cache(kind="provider_album", query_key=b"key", status="verified", result=CacheResult(),
                                                 now_us=NOW, album_id=private_id)
 
     def test_progress_is_derived_and_inclusive_and_removed_history_is_explainable(self):
@@ -297,11 +304,32 @@ class ListeningPersistenceTests(ListeningPersistenceFixture):
     def test_shared_cache_refresh_is_visible_in_the_same_unit(self):
         with self.sessions() as s, listening_write(s):
             repo = ListeningCatalogRepository(s)
-            repo.cache(kind="text_search", query_key=b"versioned-key", status="candidates", result={"candidates": [GROUP]}, now_us=NOW)
+            repo.cache(kind="text_search", query_key=b"versioned-key", status="candidates", result=CacheResult((CacheCandidate(GROUP),)), now_us=NOW)
             cached = repo.cached("text_search", b"versioned-key")
             self.assertEqual(cached.status, "candidates")
-            repo.cache(kind="text_search", query_key=b"versioned-key", status="no_match", result={}, now_us=NOW + 1)
+            repo.cache(kind="text_search", query_key=b"versioned-key", status="no_match", result=CacheResult(), now_us=NOW + 1)
             self.assertEqual(repo.cached("text_search", b"versioned-key").status, "no_match")
+
+    def test_shared_cache_accepts_only_typed_public_results(self):
+        with self.sessions() as s, listening_write(s):
+            repo = ListeningCatalogRepository(s)
+            repo.cache(kind="provider_album", query_key=b"provider", status="verified", result=CacheResult(),
+                       album_id=self.album_id, release_mbid=RELEASE, now_us=NOW)
+            repo.cache(kind="provider_album", query_key=b"miss", status="no_match", result=CacheResult(), now_us=NOW)
+            repo.cache(kind="text_search", query_key=b"candidates", status="candidates",
+                       result=CacheResult((CacheCandidate(GROUP, RELEASE),)), now_us=NOW)
+            self.assertEqual(repo.cached("text_search", b"candidates").result_json,
+                             {"candidates": [{"group_mbid": GROUP, "release_mbid": RELEASE}]})
+            for invalid in ({"candidates": [{"group_mbid": GROUP, "source_payload": {"user_id": 1}}]},
+                            CacheResult(({"group_mbid": GROUP, "private_override": True},)),
+                            CacheResult((CacheCandidate("bad"),))):
+                with self.assertRaises((ValueError, TypeError)):
+                    repo.cache(kind="text_search", query_key=b"bad", status="candidates", result=invalid, now_us=NOW)
+            with self.assertRaises(TypeError):
+                CacheCandidate(GROUP, source_payload={"access_token": "secret"})
+            with self.assertRaises(ValueError):
+                repo.cache(kind="provider_album", query_key=b"bad", status="candidates",
+                           result=CacheResult((CacheCandidate(GROUP),)), now_us=NOW)
 
     def test_reported_names_hold_unknown_legacy_overlap_without_changing_canonical_metadata(self):
         attempt_id, ids = self.ready_attempt()

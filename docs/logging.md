@@ -67,29 +67,19 @@ possibly truncated Spotify page; use `error` for an operation that failed, and
 listens or review candidates to errors. Include the failing stage and elapsed
 time when known; emit a traceback once at the owning boundary.
 
-Name counts for their actual units: source rows, unique track IDs, album-session
-candidates, or persisted listens. Do not imply a job marked `completed` created
-a listen for every play. Last.fm's current duplicate summary can include invalid
-rows, so do not report it as a pure duplicate count. Candidate-outcome events and `import_finished.candidate_summary_scope`
-identify when candidate counts cover only a resumed or repaired subset. Timers must bracket
-actual work: `preparing_spotify_history` covers file preparation, JSON parsing is
-included in `storing_streaming_events`, and `matching_cached_albums` includes
-grouping and matching. The user Spotify client emits `spotify_recent_plays_page_full`
-when all 50 fetched plays pass the watermark filter or the run has no watermark.
-This indicates possible truncation.
-`source_rows_reported` reflects the import summary and, for Last.fm, can be
-the source-reported available count rather than the number fetched. Live
-Spotify sync outcomes include `sync_phase` and `checkpoint_committed`. The
-checkpoint commits listens, progress, and success status in one transaction.
-When completed listens still need a catalog match, `spotify_sync_catalog_ambiguity`
-logs the `deferred_completions` count after the checkpoint commits. The same
-count appears on `spotify_sync_completed`. Unexpected failures include the
-error type and sanitized diagnostics. Expected conflicts are recorded with `failure_category=conflict`. A failed attempt to
-save error status emits `spotify_sync_error_status_write_failed`.
-
-The post-import artwork start log reports `album_count` for all linked albums
-and `selected_album_count` for the bounded backfill scope. Checkpoint or warning
-write failures include sanitized database diagnostics.
+Name counts for their actual units. In the listening-model acquisition flows
+`import_acquired` reports accepted and duplicate source rows and a bounded pending
+batch count. Durable receipt progress records fixed-category skip counts. Source
+transport failures record the error type without native payloads, artifact paths
+or provider exception text. The Spotify poll workflow emits
+`spotify_recent_plays_page_full` when all 50 fetched plays may fall on or after
+the saved checkpoint. Sync outcomes include `sync_phase` and
+`checkpoint_committed`. The checkpoint commits accepted plays, counts, cursor
+and success status together. Expected conflicts use `failure_category=conflict`.
+An error-status write failure emits `spotify_sync_error_status_write_failed`.
+A scheduled failure emits `poll_source_failed` with internal profile and source
+IDs, provider and error type. `poll_batch_completed` reports distinct profiles,
+selected sources and failed sources.
 
 Persisted metadata refresh emits `album_metadata_refreshed` after commit with the
 selected album ID and warning count. A failed lookup or update emits

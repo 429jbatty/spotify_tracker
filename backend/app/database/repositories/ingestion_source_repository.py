@@ -1,11 +1,12 @@
 """Owned acquisition sources and guarded local checkpoints."""
 
+from dataclasses import dataclass
 from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import func, or_, select, update
 
 from backend.app.database.listening_validation import integer, nonblank, object_json
-from backend.app.database.models.listening import IngestionSource
+from backend.app.database.models.listening import IngestionSource, ListeningImportLog
 from .listening.transaction import require_write
 
 
@@ -13,6 +14,26 @@ class SourceConflict(RuntimeError):
     """Acquisition cannot commit against a stale, disconnected, or conflicting source."""
 
     pass
+
+
+@dataclass(frozen=True)
+class SourceSnapshot:
+    """Source fencing fields captured before leaving the database."""
+
+    user_id: int
+    source_id: int
+    incarnation: str
+    generation: int
+    checkpoint: dict | None
+
+    @classmethod
+    def capture(cls, source):
+        """Capture the identity and checkpoint of an acquisition source.
+
+        Args:
+            source: An owned IngestionSource loaded in a read or write unit.
+        """
+        return cls(source.user_id, source.id, source.incarnation, source.generation, source.checkpoint_json)
 
 
 class IngestionSourceRepository:
@@ -65,6 +86,191 @@ class IngestionSourceRepository:
         if row.kind == "import" and row.import_status not in ("queued", "running"):
             raise SourceConflict("Acquisition is not active")
         return row
+
+    def require_snapshot(self, snapshot):
+        """Recheck source eligibility and captured checkpoint before staging events.
+
+        Args:
+            snapshot: Source state captured before acquisition.
+        """
+        require_write(self.session)
+        row = self.require_acquiring(snapshot.user_id, snapshot.source_id)
+        if SourceSnapshot.capture(row) != snapshot:
+            raise SourceConflict("Stale source checkpoint")
+        return row
+
+    def checkpoint_snapshot(self, snapshot, *, checkpoint, now_us, **state):
+        """Advance a captured acquisition snapshot with optional state changes.
+
+        Args:
+            snapshot: Source state captured before acquisition.
+            checkpoint: New checkpoint object or None.
+            now_us: UTC epoch microseconds.
+            **state: Optional progress or lifecycle fields for checkpoint().
+        """
+        return self.checkpoint(
+            snapshot.user_id, snapshot.source_id, incarnation=snapshot.incarnation,
+            generation=snapshot.generation, expected_checkpoint=snapshot.checkpoint,
+            checkpoint=checkpoint, now_us=now_us, **state,
+        )
+
+    def polling_connections(self, providers, *, user_id=None):
+        """List connected polling sources supported by the caller's dispatch table.
+
+        Args:
+            providers: Eligible provider names.
+            user_id: Optional owning profile ID.
+        """
+        query = select(IngestionSource).where(
+            IngestionSource.kind == "connection",
+            IngestionSource.transport == "poll",
+            IngestionSource.connection_state == "connected",
+            IngestionSource.provider.in_(providers),
+        )
+        if user_id is not None:
+            query = query.where(IngestionSource.user_id == user_id)
+        return list(self.session.scalars(query.order_by(IngestionSource.user_id, IngestionSource.id)))
+
+    def spotify_connection(self, user_id, account_key=None):
+        """Find the connected Spotify source or a named account's retained source.
+
+        Args:
+            user_id: Owning profile.
+            account_key: Optional Spotify account ID, including disconnected accounts.
+        """
+        query = select(IngestionSource).where(
+            IngestionSource.user_id == user_id, IngestionSource.provider == "spotify",
+            IngestionSource.kind == "connection", IngestionSource.transport == "poll",
+        )
+        condition = (IngestionSource.connection_state == "connected" if account_key is None
+                     else IngestionSource.account_key == account_key)
+        return self.session.scalar(query.where(condition))
+
+    def connect_spotify(self, user_id, account_key, *, now_us):
+        """Connect one account and fence in-flight workers, retaining account history.
+
+        Args:
+            user_id: Owning profile.
+            account_key: Verified Spotify account ID.
+            now_us: UTC epoch microseconds.
+        """
+        require_write(self.session)
+        nonblank(account_key)
+        current = self.spotify_connection(user_id)
+        if current is not None and current.account_key != account_key:
+            self.disconnect_spotify(user_id, now_us=now_us)
+        named = self.spotify_connection(user_id, account_key)
+        if named is None:
+            return self.create(user_id, provider="spotify", kind="connection", transport="poll",
+                               now_us=now_us, account_key=account_key)
+        snapshot = SourceSnapshot.capture(named)
+        return self.checkpoint_snapshot(snapshot, checkpoint=snapshot.checkpoint, now_us=now_us,
+                                        connection_state="connected")
+
+    def disconnect_spotify(self, user_id, *, now_us):
+        """Fence the current connection without deleting its events or checkpoint.
+
+        Args:
+            user_id: Owning profile.
+            now_us: UTC epoch microseconds.
+        """
+        require_write(self.session)
+        current = self.spotify_connection(user_id)
+        if current is not None:
+            snapshot = SourceSnapshot.capture(current)
+            self.checkpoint_snapshot(snapshot, checkpoint=snapshot.checkpoint, now_us=now_us,
+                                     connection_state="disconnected")
+
+    def imports(self, *, user_id=None, provider=None, account_key=None, active=False):
+        """Select import receipts in stable newest-first order.
+
+        Args:
+            user_id: Optional owner ID. Only background recovery uses all users.
+            provider: Optional provider namespace.
+            account_key: Optional source account namespace.
+            active: Limit to queued or interrupted running work.
+        """
+        query = select(IngestionSource).where(IngestionSource.kind == "import")
+        for column, value in ((IngestionSource.user_id, user_id), (IngestionSource.provider, provider),
+                              (IngestionSource.account_key, account_key)):
+            if value is not None:
+                query = query.where(column == value)
+        if active:
+            query = query.where(IngestionSource.import_status.in_(("queued", "running")))
+        return self.session.scalars(query.order_by(IngestionSource.id.desc()))
+
+    def import_for_worker(self, source_id):
+        """Find a receipt previously scheduled by an authorized application path.
+
+        Args:
+            source_id: Application-issued receipt ID from the worker queue.
+        """
+        return self.session.scalar(select(IngestionSource).where(
+            IngestionSource.id == source_id, IngestionSource.kind == "import",
+        ))
+
+    def import_logs(self, user_id, source_id, *, limit, order):
+        """Read the existing log stream only for an owned public receipt.
+
+        Args:
+            user_id: Owning profile.
+            source_id: Import receipt identifier.
+            limit: Requested size, clamped to the range 1–500.
+            order: Chronological sort direction.
+        """
+        row = self.require(user_id, source_id)
+        if row.kind != "import" or row.provider not in ("spotify", "lastfm"):
+            raise KeyError("Import receipt not found.")
+        query = select(ListeningImportLog).where(ListeningImportLog.import_session_id == source_id)
+        columns = (ListeningImportLog.created_at, ListeningImportLog.id)
+        if order == "desc":
+            columns = tuple(column.desc() for column in columns)
+        return self.session.scalars(query.order_by(*columns).limit(max(1, min(limit, 500))))
+
+    def log_import(self, source_id, *, timestamp, level, phase, message, metadata=None):
+        """Stage one bounded receipt lifecycle log in the caller's write unit.
+
+        Args:
+            source_id: Import source whose owned state was already checked.
+            timestamp: UTC ISO timestamp.
+            level: Severity classification.
+            phase: Source phase for the log entry.
+            message: Application-controlled explanation.
+            metadata: Optional safe counters or diagnostic codes.
+        """
+        require_write(self.session)
+        self.session.add(ListeningImportLog(import_session_id=source_id, created_at=timestamp,
+            level=level, stage=phase, message=message, metadata_json=metadata or {}))
+
+    def spotify_archive_duplicate(self, user_id, file_sha256):
+        """Find the first owned receipt with the same archived file hash.
+
+        Args:
+            user_id: Owning profile.
+            file_sha256: Original file's SHA-256 hex digest.
+        """
+        receipt = IngestionSource.receipt_json
+        return self.session.scalar(select(IngestionSource.id).where(
+            IngestionSource.user_id == user_id, IngestionSource.kind == "import",
+            IngestionSource.provider == "spotify", IngestionSource.transport == "upload",
+            or_(receipt["file_sha256"].as_string() == file_sha256,
+                receipt["legacy_receipt"]["file_sha256"].as_string() == file_sha256),
+        ).order_by(IngestionSource.id).limit(1))
+
+    def lastfm_watermark(self, user_id, account_key):
+        """Return the last trusted finite-poll boundary, including acquired resumes.
+
+        Args:
+            user_id: Owning profile.
+            account_key: Casefolded Last.fm account name.
+        """
+        value = IngestionSource.checkpoint_json["acquired_through_us"].as_integer()
+        return self.session.scalar(select(func.max(value)).where(
+            IngestionSource.user_id == user_id, IngestionSource.kind == "import",
+            IngestionSource.provider == "lastfm", IngestionSource.transport == "poll",
+            IngestionSource.account_key == account_key,
+            IngestionSource.progress_json["phase"].as_string() == "acquired",
+        ))
 
     def create(self, user_id, *, provider, kind, transport, now_us, account_key=None, receipt=None):
         """Create an import receipt or ongoing acquisition connection.

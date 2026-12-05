@@ -1,0 +1,58 @@
+"""Select and dispatch ongoing polls for connected sources."""
+
+from collections.abc import Callable
+
+import structlog
+
+from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository
+from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.job_database import job_session_factory
+from backend.app.persistence_logging import database_error_fields
+from backend.app.services.tracking.models import OpenSession, PollHandler, PollOutcome, ScheduledPollTarget
+from backend.app.services.tracking.spotify import spotify_poll
+
+
+logger = structlog.get_logger(__name__)
+POLL_HANDLERS: dict[str, Callable[[OpenSession], PollHandler]] = {"spotify": spotify_poll}
+
+
+def poll_connections(*, open_session: OpenSession, user_slug: str | None = None) -> list[PollOutcome]:
+    """Poll each supported connection and isolate outcomes by source.
+
+    Args:
+        open_session: Factory for an independent session per unit of work.
+        user_slug: Optional operator-selected profile used only for enumeration.
+
+    Returns:
+        One outcome per selected connection in stable order.
+
+    Raises:
+        KeyError: The explicitly selected profile does not exist.
+    """
+    with open_session() as session:
+        user_id = UserRepository(session).require_user_by_slug(user_slug).id if user_slug is not None else None
+        rows = IngestionSourceRepository(session).polling_connections(tuple(POLL_HANDLERS), user_id=user_id)
+        targets = [
+            ScheduledPollTarget(row.user_id, row.id, row.provider, row.transport, row.incarnation, row.generation)
+            for row in rows
+        ]
+
+    results = []
+    for target in targets:
+        try:
+            counts = POLL_HANDLERS[target.provider](open_session).poll(target)
+        except Exception as exc:
+            logger.info(
+                "poll_source_failed", user_id=target.user_id, source_id=target.source_id,
+                provider=target.provider, error_type=type(exc).__name__, **database_error_fields(exc),
+            )
+            results.append(PollOutcome(target.user_id, target.source_id, target.provider, failure="poll_failed"))
+        else:
+            results.append(PollOutcome(target.user_id, target.source_id, target.provider, counts=counts))
+    return results
+
+
+def run_tracking_for_all_users() -> list[PollOutcome]:
+    """Reuse one job engine while giving each poll independent transaction units."""
+    with job_session_factory() as sessions:
+        return poll_connections(open_session=sessions)
