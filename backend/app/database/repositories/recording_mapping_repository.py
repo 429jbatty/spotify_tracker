@@ -1,5 +1,7 @@
 """Recording mapping persistence; transport failures are not negative matches."""
 
+from dataclasses import dataclass
+
 from sqlalchemy import distinct, func, select
 from sqlalchemy.dialects.sqlite import insert
 
@@ -9,6 +11,34 @@ from .listening.transaction import require_write
 
 # Retry schedules use UTC epoch microseconds; one day is 24 * 60 * 60 seconds.
 DAY_US = 86_400_000_000
+
+
+@dataclass(frozen=True)
+class RecordingState:
+    """Detached mapping inputs used to fence off-lock recording work."""
+
+    own: str | None
+    automatic: str | None
+    match_type: str | None
+    next_check_us: int | None
+    miss_count: int
+    updated_at_us: int | None
+    community: str | None
+
+    def selected(self, supplied_mbid=None, *, automatic=None):
+        """Return the selected MBID and its provenance in precedence order.
+
+        Args:
+            supplied_mbid: Explicit source recording claim, taking precedence over saved mappings.
+            automatic: Fresh independently verified automatic recording override, if present.
+        """
+        for mbid, basis in (
+            (supplied_mbid, "supplied"), (self.own, "personal"),
+            (automatic or self.automatic, "automatic"), (self.community, "community"),
+        ):
+            if mbid:
+                return mbid, basis
+        return None, None
 
 
 class RecordingMappingRepository:
@@ -99,16 +129,27 @@ class RecordingMappingRepository:
         """
         if supplied_mbid is not None:
             return uuid_text(supplied_mbid)
+        return self.state(user_id, submitted_id).selected()[0]
+
+    def state(self, user_id, submitted_id):
+        """Capture personal, automatic and consensus inputs for an owned event.
+
+        Args:
+            user_id: Optional profile scope for due-work selection.
+            submitted_id: Normalized submitted-song identity shared across repeated plays.
+        """
         own = self.session.get(RecordingManualMapping, (user_id, submitted_id))
-        if own:
-            return own.recording_mbid
         auto = self.session.get(RecordingAutoMapping, submitted_id)
-        if auto and auto.recording_mbid:
-            return auto.recording_mbid
         # Three distinct profiles provide the adopted community-consensus minimum;
         # repeated edits by one profile remain only one vote.
         votes = func.count(distinct(RecordingManualMapping.user_id))
-        return self.session.scalar(select(RecordingManualMapping.recording_mbid)
-            .where(RecordingManualMapping.submitted_id == submitted_id)
-            .group_by(RecordingManualMapping.recording_mbid).having(votes >= 3)
-            .order_by(votes.desc(), func.max(RecordingManualMapping.updated_at_us).desc(), RecordingManualMapping.recording_mbid).limit(1))
+        community = None
+        if not (own or (auto and auto.recording_mbid)):
+            community = self.session.scalar(select(RecordingManualMapping.recording_mbid)
+                .where(RecordingManualMapping.submitted_id == submitted_id)
+                .group_by(RecordingManualMapping.recording_mbid).having(votes >= 3)
+                .order_by(votes.desc(), func.max(RecordingManualMapping.updated_at_us).desc(),
+                          RecordingManualMapping.recording_mbid).limit(1))
+        return RecordingState(own.recording_mbid if own else None, auto.recording_mbid if auto else None,
+                              auto.match_type if auto else None, auto.next_check_us if auto else None,
+                              auto.miss_count if auto else 0, auto.updated_at_us if auto else None, community)

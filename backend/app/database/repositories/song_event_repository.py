@@ -7,6 +7,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.dialects.sqlite import insert
 
 from backend.app.database.listening_validation import integer, object_json, submission_key
+from backend.app.database.models import User
 from backend.app.database.models.listening import SongEvent, SubmittedMetadata
 from .ingestion_source_repository import IngestionSourceRepository, SourceConflict
 from .listening.acquisition_batch import WRITE_CHUNK_ROWS, stage_chunk, verify_replay
@@ -66,6 +67,18 @@ class SongEventRepository:
         if row is None:
             raise KeyError("Event not found for profile")
         return row
+
+    def resolution_inputs(self, event):
+        """Return the immutable song identity and active profile for a retained event.
+
+        Args:
+            event: Retained SongEvent ORM row whose submitted identity and profile are needed.
+        """
+        return self.session.execute(select(SubmittedMetadata, User).select_from(SongEvent).join(
+            SubmittedMetadata, SubmittedMetadata.id == SongEvent.submitted_id,
+        ).join(User, User.id == SongEvent.user_id).where(
+            SongEvent.id == event.id, SongEvent.user_id == event.user_id, User.is_active.is_(True),
+        )).one_or_none()
 
     def replayed(self, user_id, source_id, item_key, replay_key, listened_at_us, payload):
         """Find a source-key replay before resolving identity or hydrating names.
@@ -183,23 +196,23 @@ class SongEventRepository:
         # limit on how much pending work can eventually be recovered.
         if not 1 <= limit <= 1000:
             raise ValueError("Due batch must be bounded")
-        query = select(SongEvent).where(SongEvent.excluded_from_completion == 0,
+        query = select(SongEvent).join(User, User.id == SongEvent.user_id).where(
+            User.is_active.is_(True), SongEvent.excluded_from_completion == 0,
             SongEvent.resolution_status.in_(("pending", "no_match")),
             or_(SongEvent.next_check_us.is_(None), SongEvent.next_check_us <= now_us))
         if user_id is not None:
             query = query.where(SongEvent.user_id == user_id)
-        if source_id is not None:
-            query = query.where(SongEvent.ingestion_source_id == source_id)
         ordered = query.order_by(SongEvent.next_check_us, SongEvent.id)
+        backlog = ordered.where(SongEvent.ingestion_source_id == source_id) if source_id is not None else ordered
         # A SQLite parameter-bounded priority selection avoids forcing new plays
         # through an oldest-first drain of migrated rows.
         preferred_ids = sorted(set(preferred_ids))[-limit:]
         if not preferred_ids:
-            return list(self.session.scalars(ordered.limit(limit)))
+            return list(self.session.scalars(backlog.limit(limit)))
         preferred = list(self.session.scalars(ordered.where(SongEvent.id.in_(preferred_ids)).limit(limit)))
         remaining = limit - len(preferred)
         if remaining:
             preferred.extend(self.session.scalars(
-                ordered.where(SongEvent.id.not_in(preferred_ids)).limit(remaining)
+                backlog.where(SongEvent.id.not_in(preferred_ids)).limit(remaining)
             ))
         return preferred

@@ -26,7 +26,6 @@ VARIANT_KEYWORDS = {
     "compilation": {"compilation", "greatest", "hits", "best", "anthology"},
     "remix": {"remix", "remixes"},
     "soundtrack": {"soundtrack", "ost"},
-    "deluxe": {"deluxe", "expanded", "anniversary", "remaster", "remastered"},
 }
 
 
@@ -183,7 +182,14 @@ def _primary_type(candidate: dict) -> str:
     return str(candidate.get("primary-type") or candidate.get("primary_type") or "").strip().casefold()
 
 
-def _score_release_group(candidate: dict, artist: str, album: str, lookup_intent: str) -> ReleaseGroupCandidate:
+def _score_release_group(candidate: dict, artist: str, album: str) -> ReleaseGroupCandidate:
+    """Combine artist/title similarity with provider rank and release-group type.
+
+    Args:
+        candidate: A MusicBrainz release group with search and classification data.
+        artist: Requested album artist.
+        album: Requested album title.
+    """
     candidate_artist = _artist_credit_display(candidate.get("artist-credit"))
     title_score, reasons, warnings = _release_group_title_match_score(candidate, album)
     artist_score = fuzz.token_set_ratio(
@@ -203,7 +209,8 @@ def _score_release_group(candidate: dict, artist: str, album: str, lookup_intent
         type_bonus -= 12
         warnings.append("Release group primary type is EP.")
     elif primary_type == "single":
-        type_bonus += -38 if lookup_intent == "import_matching" else -28
+        # A title track may match the requested album title exactly.
+        type_bonus -= 28
         warnings.append("Release group primary type is Single.")
     elif primary_type:
         type_bonus -= 18
@@ -250,9 +257,16 @@ def _score_release_group(candidate: dict, artist: str, album: str, lookup_intent
     )
 
 
-def rank_release_groups(candidates: list[dict], artist: str, album: str, lookup_intent: str) -> list[ReleaseGroupCandidate]:
+def rank_release_groups(candidates: list[dict], artist: str, album: str) -> list[ReleaseGroupCandidate]:
+    """Order release groups by match strength and stable tie breakers.
+
+    Args:
+        candidates: MusicBrainz release group search results.
+        artist: Requested album artist.
+        album: Requested album title.
+    """
     scored = [
-        _score_release_group(candidate, artist, album, lookup_intent)
+        _score_release_group(candidate, artist, album)
         for candidate in candidates
     ]
     return sorted(

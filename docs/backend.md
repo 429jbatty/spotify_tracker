@@ -35,9 +35,9 @@ transaction conventions behind this layout.
 | `artwork/` | `artwork/entrypoints.py` | Discover missing cover URLs and cache or optimize local artwork, with guarded catalog updates. See [Artwork workflow](musicbrainz.md#artwork-workflow-design). |
 | `connections/` | `connections/entrypoints.py` | Read a profile's credit evidence, discover contributors, build graphs and find album-to-album paths. See [Connections](credit-intelligence-implementation-plan.md). |
 | `imports/` | `imports/entrypoints.py` | Preview, queue and acquire finite Last.fm and Spotify ZIP histories. Source workflows own their checkpoints and receipt recovery. See [Imports](imports.md#backend-module-map). |
-| `listening/` | `listening/plays.py`, `listening/ingestion.py` | Validate parsed provider reports and stage first-origin events, counts and checkpoints through the source and event repositories. |
+| `listening/` | `listening/plays.py`, `listening/ingestion.py`, `listening/resolution.py` | Validate and retain counted plays, then prepare/apply fenced due-event matches. Source adapters parse native evidence; `metadata/` owns matching policy. Phase 5 adds completion. |
 | `library/` | `library/entrypoints.py` | Coordinate manual album creation and owner-driven listen, tag, feedback and removal actions; emit activity after committed changes. See [Profile library actions](#profile-library-actions). |
-| `metadata/` | `metadata/entrypoints.py` | Look up shared album metadata and coordinate guarded refresh; callers decide how to use lookup results. See [MusicBrainz metadata](musicbrainz.md). |
+| `metadata/` | `metadata/entrypoints.py`; composed `listening_lookup.py`, `recording_lookup.py`, `reference.py` | MusicBrainz identity, standard reference and track-position policy; full manual-entry lookup and explicit guarded refresh. Listening workflows own due-work dispatch and transaction checkpoints. See [MusicBrainz](musicbrainz.md#listening-matching-phase-4). |
 | `tracking/` | `tracking/entrypoints.py`, `tracking/spotify.py` | Dispatch scheduled polls for connected sources and run manual Spotify sync through the concrete Spotify workflow. See [Spotify live tracking](#spotify-live-tracking). |
 | `spotify_oauth_service.py` | Module functions | Connect and disconnect a profile's Spotify account, including state validation and guarded credential updates. |
 | `spotify_access_service.py` | Module functions | Share the Spotify sync eligibility policy between the router, OAuth and tracking. |
@@ -240,7 +240,7 @@ The rebuild reads both tuple credits and enriched credit objects.
 - Do not bypass import review behavior when a source session is plausible but
   below confidence thresholds.
 - Keep schema initialization idempotent because app startup calls it.
-- Use `services/metadata/entrypoints.py` for shared metadata lookup and persisted
+- Use `services/metadata/entrypoints.py` for manual album metadata lookup and persisted
   refresh. `clients/musicbrainz.py` owns MusicBrainz and Cover Art Archive requests.
 - Add tests for route behavior, service behavior, repository persistence, and
   schema changes when changing those surfaces.

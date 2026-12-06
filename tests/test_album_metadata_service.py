@@ -145,10 +145,7 @@ def full_release():
                     },
                     {
                         "position": "2",
-                        "recording": {
-                            "id": "recording-2",
-                            "title": "Second Track",
-                        },
+                        "title": "Second Track",
                     },
                 ]
             }
@@ -197,28 +194,6 @@ class AlbumMetadataServiceTests(unittest.TestCase):
         ):
             yield
 
-    def test_import_lookup_builds_tracks_without_requesting_cover_art(self):
-        group = release_group()
-        release = full_release_for("edition", "Test Album", tracks=["First", "Second", "Third"])
-        release["medium-list"][0]["track-list"][0].pop("recording")
-
-        with (
-            self._mock_resolver_boundaries(
-                [group], {group["id"]: [release_summary_for("edition", "Test Album")]}, {"edition": release},
-            ),
-            patch("backend.app.clients.musicbrainz.get_cover_art_url") as cover,
-            patch("backend.app.clients.musicbrainz.search_release_by_spotify_url") as spotify_url,
-        ):
-            album = metadata.get_album_metadata_for_import_matching("Test Artist", "Test Album")
-
-        self.assertEqual(album["release_mbid"], "edition")
-        self.assertEqual(album["_musicbrainz_match"]["lookup_intent"], "import_matching")
-        self.assertEqual([track["title"] for track in album["tracklist"]], ["First", "Second", "Third"])
-        self.assertEqual(album["tracklist"][0]["credits"], {})
-        self.assertIsNone(album["image_url"])
-        cover.assert_not_called()
-        spotify_url.assert_not_called()
-
     def test_get_album_metadata_builds_album_record_from_musicbrainz_search(self):
         release_summaries = [
             {
@@ -258,7 +233,7 @@ class AlbumMetadataServiceTests(unittest.TestCase):
             patch(
                 "backend.app.clients.musicbrainz.get_cover_art_url",
                 return_value="https://example.test/cover.jpg",
-            ),
+            ) as cover,
         ):
             album = metadata.get_album_metadata("Test Artist", "Test Album")
 
@@ -269,6 +244,7 @@ class AlbumMetadataServiceTests(unittest.TestCase):
         )
         get_releases_for_group.assert_called_once_with("release-group-1")
         get_release_by_id.assert_called_once_with("release-1")
+        cover.assert_called_once_with("release-1", "release-group-1")
 
         self.assertEqual(album["artist"], "Test Artist")
         self.assertEqual(album["artist_mbid"], "artist-1")
@@ -309,7 +285,7 @@ class AlbumMetadataServiceTests(unittest.TestCase):
                     "position": "2",
                     "title": "Second Track",
                     "credits": {},
-                    "recording_mbid": "recording-2",
+                    "recording_mbid": None,
                 },
             ],
         )

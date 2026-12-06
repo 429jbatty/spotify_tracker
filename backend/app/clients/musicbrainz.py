@@ -1,10 +1,13 @@
 """MusicBrainz and Cover Art Archive requests, pacing, and retries."""
 
+from dataclasses import dataclass
 import socket
 import threading
 import time
+from uuid import UUID
 
 import musicbrainzngs
+import requests
 import structlog
 
 musicbrainzngs.set_useragent(
@@ -18,6 +21,7 @@ RATE_LIMIT = 1.1
 MAX_RETRIES = 5
 RETRY_DELAY = 3
 REQUEST_TIMEOUT_SECONDS = 20
+USER_AGENT = "AlbumTracker/1.0 (https://github.com/429jbatty/spotify_tracker)"
 
 # This SDK uses the default socket timeout and can retry inside one wrapper attempt.
 socket.setdefaulttimeout(REQUEST_TIMEOUT_SECONDS)
@@ -108,6 +112,7 @@ def get_release_by_id(release_id: str):
         release_id,
         includes=[
             "recordings",  # tracklist info
+            "release-groups",  # release-group identity, distinct from relationship includes
             "labels",  # label info
             "tags",  # genre/tags
             "artist-credits",  # main artist(s)
@@ -173,3 +178,188 @@ def search_release_by_spotify_url(spotify_url: str):
     )
     releases = result.get("release-list", [])
     return releases[0] if releases else None
+
+
+class MetadataUnavailable(RuntimeError):
+    """An unavailable or malformed provider response cannot establish a miss."""
+
+class InconsistentPage(MetadataUnavailable):
+    """A paginated response no longer agrees with its offset and count."""
+
+
+@dataclass(frozen=True)
+class Page:
+    """A bounded provider response with its completeness made explicit."""
+
+    items: tuple[dict, ...]
+    complete: bool
+    total: int | None = None
+
+
+# Listening work retries durably. One request per budget slot avoids the SDK's
+# internal eight-attempt retries holding up an entire scheduled pass.
+LISTENING_TIMEOUT_SECONDS = 8
+
+
+def _listening_request(entity, *, mbid=None, **params):
+    """Read one paced MusicBrainz response using the existing XML parser.
+
+    Args:
+        entity: MusicBrainz entity namespace used in the response envelope.
+        mbid: Optional canonical MusicBrainz entity identifier.
+        params: Provider query parameters, including requested relationships or format.
+    """
+    _rate_limited_request()
+    path = f"{entity}/{mbid}" if mbid else entity
+    try:
+        response = requests.get(
+            f"https://musicbrainz.org/ws/2/{path}", params=params,
+            headers={"User-Agent": USER_AGENT}, timeout=LISTENING_TIMEOUT_SECONDS,
+            allow_redirects=False,
+        )
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise MetadataUnavailable("MusicBrainz request failed")
+        if params.get("fmt") == "json":
+            return response.json()
+        return musicbrainzngs.mb_parser_xml(response.content)
+    except (requests.RequestException, musicbrainzngs.MusicBrainzError, ValueError):
+        raise MetadataUnavailable("MusicBrainz response unavailable") from None
+
+
+def _music_entity_id(value):
+    return isinstance(value, str) and str(UUID(value)) == value
+
+
+def _identified_row(row, entity):
+    """Reject search rows lacking usable identity, title or artist credits.
+
+    Args:
+        row: Provider or persisted record being projected.
+        entity: MusicBrainz entity namespace used in the response envelope.
+    """
+    try:
+        if (not isinstance(row, dict) or not _music_entity_id(row.get("id"))
+                or not isinstance(row.get("title"), str) or not row["title"].strip()):
+            return False
+    except ValueError:
+        return False
+    if entity == "release":
+        return True
+    phrase = row.get("artist-credit-phrase")
+    if isinstance(phrase, str) and phrase.strip():
+        return True
+    return any(isinstance(credit, dict) and (credit.get("name") or (credit.get("artist") or {}).get("name"))
+               for credit in row.get("artist-credit") or [])
+
+
+def _page(result, entity, limit, offset=0):
+    """Require the MusicBrainz count and list to agree before counting a miss.
+
+    Args:
+        result: Parsed MusicBrainz envelope with a list and authoritative total count.
+        entity: MusicBrainz entity namespace used in the response envelope.
+        limit: Maximum number of results accepted for this bounded request.
+        offset: Number of summaries already consumed in this browse.
+    """
+    if not isinstance(result, dict):
+        raise MetadataUnavailable("Missing MusicBrainz search response")
+    count = result.get(f"{entity}-count")
+    rows = result.get(f"{entity}-list", [] if count == 0 else None)
+    if type(count) is not int or not isinstance(rows, list) or any(not _identified_row(row, entity) for row in rows):
+        raise MetadataUnavailable("Malformed MusicBrainz search response")
+    if offset + len(rows) > count or len(rows) > limit:
+        raise InconsistentPage("Inconsistent MusicBrainz search count")
+    return Page(tuple(rows), count == offset + len(rows), count)
+
+
+def find_album_groups(artist, title, *, broad=False, limit=25):
+    """Search using Albumary's fielded and broadened title forms.
+
+    Args:
+        artist: Optional artist text for exact, unambiguous operator selection.
+        title: Submitted album title used for bounded public candidate selection.
+        broad: Use the broader title phrase query after a fielded search misses.
+        limit: Maximum number of results accepted for this bounded request.
+    """
+    phrase = _escape_lucene_phrase(title)
+    title_query = f'"{phrase}"' if broad else f'releasegroup:"{phrase}"'
+    artist_query = f' AND artist:"{_escape_lucene_phrase(artist)}"' if artist else ""
+    return _page(_listening_request("release-group", query=title_query + artist_query, limit=limit),
+                 "release-group", limit)
+
+
+def find_recordings(artist, title, *, limit=25):
+    """Return a bounded recording search for exact local validation.
+
+    Args:
+        artist: Optional artist text for exact, unambiguous operator selection.
+        title: Submitted album title used for bounded public candidate selection.
+        limit: Maximum number of results accepted for this bounded request.
+    """
+    query = f'recording:"{_escape_lucene_phrase(title)}" AND artist:"{_escape_lucene_phrase(artist)}"'
+    return _page(_listening_request("recording", query=query, limit=limit), "recording", limit)
+
+
+def album_group(mbid):
+    """Look up one release group; None means a verified 404.
+
+    Args:
+        mbid: Optional canonical MusicBrainz entity identifier.
+    """
+    result = _listening_request("release-group", mbid=mbid, inc="artist-credits+aliases+tags+url-rels")
+    return _entity(result, "release-group", mbid)
+
+
+def album_releases(mbid, *, limit=100, offset=0):
+    """Browse official release summaries within one verified group.
+
+    Args:
+        mbid: Optional canonical MusicBrainz entity identifier.
+        limit: Maximum number of results accepted for this bounded request.
+        offset: Number of summaries already consumed in this browse.
+    """
+    result = _listening_request("release", **{"release-group": mbid}, inc="artist-credits+media",
+                                status="official", limit=limit, **({"offset": offset} if offset else {}))
+    return _page(result, "release", limit, offset)
+
+
+def album_release(mbid):
+    """Fetch MusicBrainz media, recordings and actual release-group membership.
+
+    Args:
+        mbid: Optional canonical MusicBrainz entity identifier.
+    """
+    result = _listening_request(
+        "release", mbid=mbid,
+        inc="release-groups+recordings+labels+artist-credits+artist-rels+work-rels+work-level-rels+recording-level-rels+url-rels",
+    )
+    return _entity(result, "release", mbid)
+
+
+def _entity(result, kind, expected_mbid):
+    if result is None:
+        return None
+    row = result.get(kind) if isinstance(result, dict) else None
+    if not isinstance(row, dict) or row.get("id") != expected_mbid:
+        raise MetadataUnavailable("MusicBrainz entity does not match lookup")
+    return row
+
+
+def spotify_album_links(spotify_url, *, limit=8):
+    """Read exact URL relationships to releases and groups, with a bounded result.
+
+    Args:
+        spotify_url: Optional Spotify album URL to verify within the same release group.
+        limit: Maximum number of results accepted for this bounded request.
+    """
+    payload = _listening_request("url", resource=spotify_url, inc="release-rels+release-group-rels", fmt="json")
+    if payload is None:
+        return Page((), True)
+    if (not isinstance(payload, dict) or payload.get("resource") != spotify_url
+            or not isinstance(payload.get("relations"), list)
+            or any(not isinstance(row, dict) for row in payload["relations"])):
+        raise MetadataUnavailable("MusicBrainz URL relationship response mismatched")
+    links = [row for row in payload["relations"] if row.get("target-type") in {"release", "release_group", "release-group"}]
+    return Page(tuple(links[:limit]), len(links) <= limit)

@@ -17,7 +17,8 @@ from backend.app.services.imports.spotify_archive import (
     iter_spotify_history_events_with_provenance, spotify_history_entries_from_zip, spotify_zip_member_count,
 )
 from backend.app.services.imports.spotify_source import file_sha256
-from backend.app.services.listening.ingestion import AcquisitionBatch, stage_acquisition
+from backend.app.services.listening.resolution import DUE_BATCH_SIZE
+from backend.app.services.listening.ingestion import AcquisitionBatch, StagedAcquisition, stage_acquisition
 from backend.app.services.listening.plays import PlayCandidate, RecheckOriginal, iso_time, utc_us, validate_play
 from backend.app.services.listening.adapters.spotify import ParsedZipPlay, prepare_zip_play
 
@@ -152,13 +153,14 @@ class SpotifyZipImport:
             snapshot: Source state captured by the dispatcher.
 
         Returns:
-            Source snapshot with the acquired marker committed.
+            Staged acquisition with the committed source snapshot and bounded current event IDs.
         """
         session = self.session
         settings = get_settings()
         artifact = Path(receipt["artifact_path"])
         with listening_write(session):
             snapshot = change_progress(session, snapshot, now_us=utc_us(), phase="storing")
+        work_ids, counts = set(), {}
         try:
             if file_sha256(artifact) != receipt["file_sha256"]:
                 raise ValueError("Uploaded archive has changed.")
@@ -171,7 +173,10 @@ class SpotifyZipImport:
             with closing(self.reader(artifact, entries)) as rows:
                 remaining = (entry for entry in rows if entry[0] > resume_after.coordinates)
                 while items := list(islice(remaining, ZIP_BATCH_ROWS)):
-                    snapshot = self._store_batch(snapshot, items, member_count)
+                    staged = self._store_batch(snapshot, items, member_count)
+                    snapshot, counts = staged.snapshot, staged.counts
+                    work_ids.update(staged.current_event_ids)
+                    work_ids = set(sorted(work_ids)[-DUE_BATCH_SIZE:])
         except SpotifyCatalogUnavailable:
             # Keep the artifact and last committed position for startup recovery.
             # Store only an application-controlled diagnostic code.
@@ -192,7 +197,8 @@ class SpotifyZipImport:
             raise
 
         with listening_write(session):
-            return change_progress(session, snapshot, now_us=utc_us(), phase="acquired", zip_member_count=member_count)
+            snapshot = change_progress(session, snapshot, now_us=utc_us(), phase="acquired", zip_member_count=member_count)
+        return StagedAcquisition(snapshot, frozenset(work_ids), counts)
 
     def _store_batch(self, snapshot, items, member_count):
         """Commit one bounded batch, re-preparing if a replay vanished off-lock.
@@ -203,7 +209,7 @@ class SpotifyZipImport:
             member_count: Number of members in the validated archive.
 
         Returns:
-            Source snapshot carrying the committed archive position.
+            Current event IDs and source snapshot carrying the committed archive position.
 
         Raises:
             ReplayRecheckRequired: Replay evidence also disappeared on retry.
@@ -218,7 +224,7 @@ class SpotifyZipImport:
                         checkpoint=ArchivePosition(items[-1][0]).checkpoint(),
                         progress={"phase": "storing", "zip_member_count": member_count},
                     )
-                    return staged.snapshot
+                    return staged
             except ReplayRecheckRequired:
                 if attempt:
                     raise

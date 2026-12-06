@@ -5,7 +5,7 @@ from copy import deepcopy
 from sqlalchemy import delete, select
 
 from backend.app.database.listening_validation import integer, nonblank, track_positions, uuid_text
-from backend.app.database.models.listening import AlbumAttempt, AttemptEvent
+from backend.app.database.models.listening import AlbumAttempt, AttemptEvent, ListeningAlbum
 from .listening.progress import album_attempt_progress
 from .listening.transaction import require_write
 from .listening_catalog_repository import ListeningCatalogRepository
@@ -44,24 +44,42 @@ class AlbumAttemptRepository:
             raise KeyError("Attempt not found for profile")
         return row
 
-    def create(self, album_id, *, start_us, now_us, rule_version, reference=None):
-        """Create an unpublished attempt with an immutable completion reference.
+    def working_references(self, group_mbid, listened_at_us):
+        """Read working windows that can contain or be reanchored by this event.
+
+        Args:
+            group_mbid: Candidate shared release group.
+            listened_at_us: Event time rather than the worker's current clock.
+
+        Returns:
+            A bounded list of unpublished attempts. Two are enough to show ambiguity.
+        """
+        return list(self.session.scalars(select(AlbumAttempt).join(
+            ListeningAlbum, ListeningAlbum.id == AlbumAttempt.album_id,
+        ).where(
+            AlbumAttempt.user_id == self.user_id,
+            ListeningAlbum.release_group_mbid == group_mbid,
+            AlbumAttempt.published_at_us.is_(None),
+            AlbumAttempt.window_start_us <= listened_at_us + WINDOW_US,
+            AlbumAttempt.window_end_us >= listened_at_us,
+        ).order_by(AlbumAttempt.window_start_us, AlbumAttempt.id).limit(2)))
+
+    def create(self, album_id, *, start_us, now_us, rule_version):
+        """Create an unpublished attempt pinned to the current standard reference.
 
         Requires listening_write; the caller commits the surrounding unit of work.
-        An alternative must identify the same release group and carry verified evidence.
 
         Args:
             album_id: Accessible, identified Album release-group row.
             start_us: First credited play time in UTC epoch microseconds.
             now_us: Creation time in UTC epoch microseconds.
             rule_version: Version of the completion rules used for this attempt.
-            reference: Trusted verified-alternative selection, or None for the catalog default.
 
         Returns:
             The flushed attempt with a pinned release and copied tracklist.
 
         Raises:
-            ValueError: The album or supplied completion reference is invalid.
+            ValueError: The album or its standard completion reference is invalid.
             KeyError: The album is not accessible to this profile.
             RuntimeError: No listening_write transaction is active.
         """
@@ -70,12 +88,7 @@ class AlbumAttemptRepository:
         album = ListeningCatalogRepository(self.session).get(album_id, user_id=self.user_id)
         if album.release_group_mbid is None or str(album.metadata_json.get("primary_type", "")).lower() != "album":
             raise ValueError("Automatic attempt requires a verified Album group")
-        if reference is None:
-            release, tracklist = album.release_mbid, album.tracklist_json
-        else:
-            if reference.get("release_group_mbid") != album.release_group_mbid or reference.get("basis") != "verified_alternative":
-                raise ValueError("Alternative reference needs verified same-group evidence")
-            release, tracklist = reference["release_mbid"], reference["tracklist_json"]
+        release, tracklist = album.release_mbid, album.tracklist_json
         uuid_text(release); track_positions(tracklist)
         row = AlbumAttempt(user_id=self.user_id, album_id=album_id, release_mbid=release,
             tracklist_json=deepcopy(tracklist), rule_version=rule_version, window_start_us=start_us,

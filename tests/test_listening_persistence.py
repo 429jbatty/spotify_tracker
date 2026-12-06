@@ -157,7 +157,7 @@ class ListeningPersistenceTests(ListeningPersistenceFixture):
         with self.assertRaises(ValueError), self.sessions() as s, listening_write(s):
             ListeningLibraryRepository(s, 1).publish_automatic(attempt_id, now_us=NOW + 50_000_000)
 
-    def test_snapshot_alternative_and_same_name_album_ids_are_independent(self):
+    def test_attempts_pin_current_standard_and_same_name_album_ids_are_independent(self):
         attempt_id, ids = self.ready_attempt()
         with self.sessions() as s, listening_write(s):
             catalog = ListeningCatalogRepository(s)
@@ -165,10 +165,11 @@ class ListeningPersistenceTests(ListeningPersistenceFixture):
             old = AlbumAttemptRepository(s, 1).require(attempt_id)
             self.assertEqual(old.release_mbid, RELEASE)
             self.assertEqual(len(old.tracklist_json["media"][0]["tracks"]), 10)
-            alternative = AlbumAttemptRepository(s, 1).create(self.album_id, start_us=NOW + WINDOW_US + 1, now_us=NOW,
-                rule_version="v1", reference={"release_group_mbid": GROUP, "release_mbid": RELEASE,
-                                            "tracklist_json": reference(), "basis": "verified_alternative"})
-            self.assertEqual(alternative.release_mbid, RELEASE)
+            current = AlbumAttemptRepository(s, 1).create(
+                self.album_id, start_us=NOW + WINDOW_US + 1, now_us=NOW, rule_version="v1",
+            )
+            self.assertEqual(current.release_mbid, OTHER_RELEASE)
+            self.assertEqual(len(current.tracklist_json["media"][0]["tracks"]), 11)
             other = catalog.create(artist="Artist", name="Album", album_key="Artist - Album", release_group_mbid=str(UUID(int=200)))
             library = ListeningLibraryRepository(s, 1)
             library.manual_listen(self.album_id, listened_at_us=NOW, now_us=NOW)

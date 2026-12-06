@@ -8,6 +8,7 @@ from backend.app.database.repositories.ingestion_source_repository import Ingest
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.job_database import job_session_factory
 from backend.app.persistence_logging import database_error_fields
+from backend.app.services.listening.resolution import run_due_resolution
 from backend.app.services.tracking.models import OpenSession, PollHandler, PollOutcome, ScheduledPollTarget
 from backend.app.services.tracking.spotify import spotify_poll
 
@@ -37,10 +38,10 @@ def poll_connections(*, open_session: OpenSession, user_slug: str | None = None)
             for row in rows
         ]
 
-    results = []
+    results, preferred_ids = [], set()
     for target in targets:
         try:
-            counts = POLL_HANDLERS[target.provider](open_session).poll(target)
+            acquired = POLL_HANDLERS[target.provider](open_session).poll(target)
         except Exception as exc:
             logger.info(
                 "poll_source_failed", user_id=target.user_id, source_id=target.source_id,
@@ -48,7 +49,10 @@ def poll_connections(*, open_session: OpenSession, user_slug: str | None = None)
             )
             results.append(PollOutcome(target.user_id, target.source_id, target.provider, failure="poll_failed"))
         else:
-            results.append(PollOutcome(target.user_id, target.source_id, target.provider, counts=counts))
+            results.append(PollOutcome(target.user_id, target.source_id, target.provider, counts=acquired.counts))
+            preferred_ids.update(acquired.event_ids)
+    with open_session() as session:
+        run_due_resolution(session, user_id=user_id, preferred_ids=preferred_ids)
     return results
 
 

@@ -4,7 +4,7 @@ from sqlalchemy import delete, select, update
 
 from backend.app.database.listening_validation import integer, object_json, track_positions
 from backend.app.database.models.listening import (
-    AlbumAttempt, AttemptEvent, IngestionSource, ListeningAlbumListen, ListeningUserAlbum, SongEvent, SubmittedMetadata,
+    AlbumAttempt, AttemptEvent, IngestionSource, ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum, SongEvent, SubmittedMetadata,
 )
 from .listening.legacy_guard import check_legacy_guard
 from .listening.transaction import require_write
@@ -35,6 +35,25 @@ class ListeningLibraryRepository:
         """
         return self.session.scalar(select(ListeningUserAlbum).where(ListeningUserAlbum.user_id == self.user_id,
                                                                    ListeningUserAlbum.album_id == album_id))
+
+    def require_member(self, album_id):
+        """Read the owned membership and its accessible catalog album together."""
+        membership = self.membership(album_id)
+        if membership is None:
+            raise KeyError("Album not found in profile library")
+        return ListeningCatalogRepository(self.session).get(album_id, user_id=self.user_id), membership
+
+    def member_albums(self):
+        """List catalog albums already in this profile's library."""
+        return list(self.session.scalars(select(ListeningAlbum).join(
+            ListeningUserAlbum, ListeningUserAlbum.album_id == ListeningAlbum.id,
+        ).where(ListeningUserAlbum.user_id == self.user_id).order_by(ListeningAlbum.id)))
+
+    def listens_for(self, album_id):
+        """Return owned listens in chronological order for the album response."""
+        return list(self.session.scalars(select(ListeningAlbumListen).where(
+            ListeningAlbumListen.user_id == self.user_id, ListeningAlbumListen.album_id == album_id,
+        ).order_by(ListeningAlbumListen.listened_at_us, ListeningAlbumListen.id)))
 
     def ensure(self, album_id, *, now_us, origin):
         """Create a membership once without replacing its initial provenance.

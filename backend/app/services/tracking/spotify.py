@@ -24,7 +24,8 @@ from backend.app.services.listening.ingestion import AcquisitionBatch, stage_acq
 from backend.app.services.listening.plays import AcceptedPlay, PlayCandidate, iso_time, utc_us, validate_play
 from backend.app.services.listening.adapters.spotify import parse_recent_play
 from backend.app.services.spotify_access_service import SpotifySyncAccessUnavailable, require_spotify_sync_access
-from backend.app.services.tracking.models import OpenSession, PollCounts, ScheduledPollTarget
+from backend.app.services.listening.resolution import run_due_resolution
+from backend.app.services.tracking.models import OpenSession, PollAcquisition, PollCounts, ScheduledPollTarget
 
 
 logger = structlog.get_logger(__name__)
@@ -176,7 +177,7 @@ class SpotifyPoll:
         self.parse = parse
         self.writer = writer
 
-    def poll(self, target: ScheduledPollTarget) -> PollCounts:
+    def poll(self, target: ScheduledPollTarget) -> PollAcquisition:
         """Acquire one page for the exact connection selected by the scheduler.
 
         Args:
@@ -200,9 +201,12 @@ class SpotifyPoll:
         """
         if not isinstance(profile, AuthorizedProfile):
             raise TypeError("Manual Spotify sync requires an authorized profile.")
-        return self._sync(profile)
+        acquired = self._sync(profile)
+        with self.open_session() as session:
+            run_due_resolution(session, user_id=profile.profile_id, preferred_ids=acquired.event_ids)
+        return acquired.counts
 
-    def _sync(self, target: AuthorizedProfile | ScheduledPollTarget) -> PollCounts:
+    def _sync(self, target: AuthorizedProfile | ScheduledPollTarget) -> PollAcquisition:
         """Log a Spotify run and sanitize unexpected failures.
 
         Args:
@@ -229,10 +233,10 @@ class SpotifyPoll:
             except Exception as exc:
                 _log_unexpected_failure(started, exc)
                 raise TrackingFailed() from None
-            logger.info("spotify_sync_completed", duration_ms=_duration_ms(started), **result)
+            logger.info("spotify_sync_completed", duration_ms=_duration_ms(started), **result.counts)
             return result
 
-    def _acquire(self, target: AuthorizedProfile | ScheduledPollTarget) -> PollCounts:
+    def _acquire(self, target: AuthorizedProfile | ScheduledPollTarget) -> PollAcquisition:
         """Read and fetch outside the fresh transaction that commits acquisition.
 
         Args:
@@ -288,8 +292,11 @@ class SpotifyPoll:
 
         with open_session() as session:
             pending = SongEventRepository(session).due(now_us=now_us, user_id=snapshot.source.user_id, preferred_ids=staged.current_event_ids)
-        return {"tracks_fetched": len(prepared), "accepted_plays": counts.get("accepted", 0),
-                "duplicate_plays": counts.get("duplicate", 0), "pending_batch_count": len(pending)}
+        return PollAcquisition(
+            {"tracks_fetched": len(prepared), "accepted_plays": counts.get("accepted", 0),
+             "duplicate_plays": counts.get("duplicate", 0), "pending_batch_count": len(pending)},
+            staged.current_event_ids,
+        )
 
 
 def spotify_poll(open_session: OpenSession) -> SpotifyPoll:

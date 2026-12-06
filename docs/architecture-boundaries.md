@@ -91,6 +91,16 @@ I/O-free source conversion lives in `services/listening/adapters/`.
 hydration evidence. `listening/ingestion.py` stages accepted plays, skip
 counts and checkpoint updates in the caller's write unit.
 
+`listening/resolution.py` coordinates short reads, off-lock provider work and
+fenced writes. `resolution_inputs.py` detaches immutable facts and records their
+dependencies; SQL remains in repositories. `metadata/` owns recording, group,
+standard reference and position policy; clients own HTTP and parsing. Before application,
+the workflow reloads database values beneath the write lock and validates all
+plans before writing any of them. Album-derived recording results retain their
+own plan's dependencies and are not reused as independent batch evidence.
+The application returns affected profile/album IDs for Phase 5 to rebuild and
+publish within that same write unit.
+
 ## Transactions and sessions
 
 - The API app or standalone job owns the engine; each request, worker or job

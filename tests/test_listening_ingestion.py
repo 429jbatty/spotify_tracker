@@ -37,7 +37,7 @@ from backend.app.clients import lastfm as lastfm_client
 from backend.app.clients.lastfm import LastfmFetchResult, _lastfm_from_timestamp
 from backend.app.services.listening.plays import iso_time, utc_us, validate_play
 from backend.app.services.listening.adapters.spotify import prepare_zip_play
-from backend.app.services.tracking import spotify as workflow
+from backend.app.services.tracking import entrypoints as poll_jobs, spotify as workflow
 from backend.app.services.tracking.entrypoints import poll_connections
 from backend.app.services.tracking.spotify import sync_owned_spotify
 from backend.app.services.tracking.spotify import TrackingConflict, TrackingFailed
@@ -71,6 +71,8 @@ def poll_play(name, spotify_id="abc123", when=STAMP):
 
 
 class ListeningIngestionFixture(ListeningPersistenceFixture):
+    mock_resolution = True
+
     def setUp(self):
         super().setUp()
         with self.engine.begin() as connection:
@@ -86,6 +88,9 @@ class ListeningIngestionFixture(ListeningPersistenceFixture):
         self.profile = self.owned(1)
         self.addCleanup(patch.stopall)
         patch.object(lastfm, "lastfm_api_key", return_value="fixture-token").start()
+        if self.mock_resolution:
+            for entrypoint in (entrypoints, workflow, poll_jobs):
+                patch.object(entrypoint, "run_due_resolution").start()
 
     @staticmethod
     def owned(profile_id):

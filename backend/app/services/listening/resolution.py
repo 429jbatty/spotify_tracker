@@ -1,0 +1,403 @@
+"""Prepare due listening matches off-lock and commit fenced resolution evidence."""
+
+from dataclasses import dataclass, replace
+
+import structlog
+
+from backend.app.clients import musicbrainz as mb
+from backend.app.database.repositories.album_records import album_display_key
+from backend.app.database.repositories.listening.transaction import listening_write, require_write
+from backend.app.database.repositories.listening_catalog_repository import CacheResult, ListeningCatalogRepository
+from backend.app.database.repositories.recording_mapping_repository import DAY_US, RecordingMappingRepository
+from backend.app.database.repositories.song_event_repository import SongEventRepository
+from backend.app.database.transactions import begin_read
+from backend.app.persistence_logging import database_error_fields
+from backend.app.services.metadata.listening_lookup import AlbumSelection, BatchBudget, IdentityConflict, ListeningAlbumLookup, LookupDeferred
+from backend.app.services.metadata.recording_lookup import RecordingResult, find_recording, upstream_recordings
+from backend.app.services.metadata.records import listening_album_description, listening_cover_url
+from backend.app.services.metadata.reference import Reference
+
+from .plays import utc_us
+from .resolution_inputs import CatalogFacts, EventInput, reported_context
+
+logger = structlog.get_logger(__name__)
+DUE_BATCH_SIZE = 100
+# Busy passes yield briefly. Transport errors receive ten minutes before rechecking;
+# complete misses use the adopted one-to-32-day schedule.
+BUDGET_RETRY_US = 60_000_000
+TRANSIENT_RETRY_US = 600_000_000
+CANDIDATE_TTL_US = 7 * DAY_US
+
+
+@dataclass(frozen=True)
+class EventResolution:
+    """One prepared event decision with all inputs needed for a guarded commit."""
+
+    event: EventInput
+    dependencies: tuple
+    selection: AlbumSelection | None
+    status: str
+    explanation: dict
+    next_check_us: int | None
+    recording: RecordingResult | None
+    cache_writes: tuple
+
+
+@dataclass(frozen=True)
+class ResolutionBatch:
+    """Bounded resolution results that Phase 5 can rebuild in the same write."""
+
+    selected: int
+    applied: int
+    affected: frozenset[tuple[int, int]]
+
+
+def _needs_recording(event, supplied, now_us):
+    state = event.mapping
+    return not (supplied or state.own or state.automatic) and (
+        state.next_check_us is None or state.next_check_us <= now_us
+    )
+
+
+def _search_album(lookup, context, song, writes, event):
+    """Identify album context and classify unresolved or conflicting evidence.
+
+    Args:
+        lookup: Album lookup composed with detached catalog reads and a shared request budget.
+        context: Reported album context and validated identifier claims.
+        song: Reported song evidence with the currently selected recording identity.
+        writes: Output list of prepared public cache writes; no database writes occur here.
+        event: Detached play evidence, profile identity and current mapping state.
+    """
+    try:
+        selection = lookup.lookup(context, song, writes, working_scope=(event.user_id, event.listened_at_us))
+    except mb.MetadataUnavailable:
+        return None, "pending", "provider_unavailable"
+    except LookupDeferred as exc:
+        return None, "pending", str(exc)
+    except IdentityConflict as exc:
+        return None, "conflict", str(exc)
+    if not selection:
+        return None, "no_match", "album_not_found"
+    if selection.unavailable_reason:
+        return selection, "pending", selection.unavailable_reason
+    if selection.group.get("primary-type") and selection.group["primary-type"] != "Album":
+        return selection, "resolved", "non_album_group"
+    if not selection.group.get("primary-type"):
+        return selection, "pending", "album_type_unavailable"
+    if selection.position:
+        return selection, "resolved", "matched_position"
+    if selection.known_bonus:
+        return selection, "resolved", "bonus_track"
+    return selection, "pending", "position_not_established"
+
+
+def _explanation(selection, song, recording_basis, reason):
+    """Retain sufficient evidence to match the event against a pinned reference.
+
+    Args:
+        selection: Verified album group and its current or pinned standard reference.
+        song: Reported song evidence with the currently selected recording identity.
+        recording_basis: Provenance of the selected recording identity.
+        reason: Stable explanation code for the prepared result.
+    """
+    explanation = {"version": 1, "reason": reason, "recording_mbid": song.recording_mbid,
+                   "recording_basis": recording_basis, "reported_position": song.reported_position}
+    if not selection:
+        return explanation
+    reference, position = selection.reference, selection.position
+    explanation.update({
+        "group_mbid": selection.group["id"],
+        "primary_type": selection.group.get("primary-type"),
+        "album_basis": selection.basis,
+        "verified_release_mbid": selection.source_release_mbid,
+        "reference_release_mbid": reference.release_mbid if reference else None,
+        "reference_basis": ("pinned_attempt" if selection.working else "representative_default") if reference else None,
+        "pinned_attempt_id": selection.working.attempt_id if selection.working else None,
+        "matched_position": position.position if position else None,
+        "position_method": position.method if position else None,
+        "reference_recording_mbid": position.recording_mbid if position else None,
+        "source_recording_mbid": position.source_recording_mbid if position else None,
+        "cross_release_correspondence": bool(position and position.cross_release),
+    })
+    if position and not song.recording_mbid:
+        played = position.source_recording_mbid if position.cross_release else position.recording_mbid
+        if played:
+            explanation.update(recording_mbid=played, recording_basis="matched_track")
+    return explanation
+
+
+def _retry_time(event, status, reason, now_us):
+    """Choose durable backoff independently of the recording-mapping schedule.
+
+    Args:
+        event: Detached play evidence, profile identity and current mapping state.
+        status: Prepared resolution status.
+        reason: Stable explanation code for the prepared result.
+        now_us: Fixed operation time in UTC epoch microseconds.
+    """
+    if status in {"conflict", "resolved"}:
+        return None, None
+    if reason in {"batch_budget", "reference_candidates_truncated"}:
+        return now_us + BUDGET_RETRY_US, None
+    if reason == "provider_unavailable":
+        return now_us + TRANSIENT_RETRY_US, None
+    prior = event.explanation or {}
+    count = prior.get("retry_count", 0) if prior.get("reason") == reason else 0
+    count = min(count + 1, 6)
+    return now_us + 2 ** (count - 1) * DAY_US, count
+
+
+def _plan_event(event, report, lookup, recording_results, upstream, now_us):
+    """Resolve an event without carrying its profile-specific inputs into shared caches.
+
+    Args:
+        event: Detached play evidence, profile identity and current mapping state.
+        report: Projected album context, song evidence and supplied recording identity.
+        lookup: Album lookup composed with detached catalog reads and a shared request budget.
+        recording_results: Per-pass memo containing only album-independent recording lookups.
+        upstream: Validated positive recording results from optional ListenBrainz lookup.
+        now_us: Fixed operation time in UTC epoch microseconds.
+    """
+    context, raw_song, supplied = report
+    prior_scan = (event.explanation or {}).get("reference_scan")
+    lookup.reference_scan = prior_scan if isinstance(prior_scan, dict) else {}
+    writes = []
+    album_inferred = False
+    automatic = recording_results.get(event.submitted_id)
+    if _needs_recording(event, supplied, now_us) and not automatic:
+        automatic = upstream.get(event.query)
+    recording, basis = event.mapping.selected(supplied, automatic=automatic.mbid if automatic else None)
+    song = replace(raw_song, recording_mbid=recording)
+    selection, status, reason = _search_album(lookup, context, song, writes, event)
+
+    if _needs_recording(event, supplied, now_us) and automatic is None and status != "conflict":
+        position = selection.position if selection else None
+        if (position and position.method == "title" and not position.cross_release and position.recording_mbid
+                and selection.basis == "album_text" and not recording):
+            automatic = RecordingResult(position.recording_mbid, "exact_match")
+            # Album-derived evidence belongs to this plan and its catalog fences.
+            # Sharing it would let another plan commit it after these fences fail.
+            album_inferred = True
+        elif not position and reason != "bonus_track" and event.submitted_id not in recording_results:
+            try:
+                automatic = find_recording(lookup.budget, event.query, event.duration_ms)
+            except (LookupDeferred, mb.MetadataUnavailable):
+                # A provider outage leaves the recording search due. Album evidence
+                # prepared independently above can still be committed.
+                automatic = None
+        if automatic and automatic.mbid and automatic.mbid != recording:
+            recording, basis = event.mapping.selected(supplied, automatic=automatic.mbid)
+            song = replace(raw_song, recording_mbid=recording)
+            if status != "resolved":
+                writes.clear()
+                selection, status, reason = _search_album(lookup, context, song, writes, event)
+    if _needs_recording(event, supplied, now_us):
+        if not album_inferred:
+            recording_results[event.submitted_id] = automatic
+    else:
+        automatic = None
+
+    next_check, retry_count = _retry_time(event, status, reason, now_us)
+    explanation = _explanation(selection, song, basis, reason)
+    if retry_count is not None:
+        explanation["retry_count"] = retry_count
+    if status == "pending" and lookup.reference_scan:
+        explanation["reference_scan"] = lookup.reference_scan
+    public_writes = tuple(write for write in writes if write.status != "verified"
+                          or selection and status != "conflict")
+    return EventResolution(event, lookup.catalog.dependencies(), selection, status, explanation, next_check,
+                           automatic, public_writes)
+
+
+def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, preferred_ids=()):
+    """Read due evidence, then prepare provider-backed decisions outside SQLite transactions.
+
+    Args:
+        session: Idle worker session.
+        now_us: Fixed due-work selection time.
+        user_id: Optional authorized profile scope.
+        source_id: Optional import origin for fallback work from that receipt.
+        preferred_ids: Current acquisition IDs considered before retained backlog.
+
+    Returns:
+        Event decisions, with their profile, event, matching and catalog fences.
+    """
+    # A caller can retain ORM rows across commits (expire_on_commit=False).
+    # Read fresh evidence rather than reusing those earlier in-memory values.
+    if session.in_transaction():
+        raise RuntimeError("Resolution preparation requires an idle session")
+    session.expire_all()
+    events = SongEventRepository(session)
+    with session.begin():
+        begin_read(session)
+        pending = events.due(now_us=now_us, user_id=user_id, source_id=source_id,
+                             preferred_ids=preferred_ids, limit=DUE_BATCH_SIZE)
+        inputs = [EventInput.capture(events, event) for event in pending]
+    if not inputs:
+        return []
+
+    reports, conflicts = {}, {}
+    for event in inputs:
+        if event is None:
+            continue
+        if (event.explanation or {}).get("album_basis") == "manual":
+            continue
+        if event.album_id:
+            # The application can set a private association explicitly; it must
+            # not be replaced by automatic identity or promoted to the public cache.
+            with session.begin():
+                album = ListeningCatalogRepository(session).get(event.album_id, user_id=event.user_id)
+                if album.owner_user_id is not None:
+                    continue
+        try:
+            reports[event.event_id] = reported_context(event)
+        except IdentityConflict as exc:
+            conflicts[event.event_id] = str(exc)
+
+    catalog = CatalogFacts(session)
+    lookup = ListeningAlbumLookup(catalog, BatchBudget(), now_us)
+    upstream = upstream_recordings(event.query for event in inputs if event and event.event_id in reports
+                                  and _needs_recording(event, reports[event.event_id][2], now_us))
+    recording_results, results = {}, []
+    for event in inputs:
+        if not event:
+            continue
+        if event.event_id in conflicts:
+            results.append(EventResolution(event, (), None, "conflict",
+                                           {"version": 1, "reason": conflicts[event.event_id]}, None, None, ()))
+        elif event.event_id in reports:
+            results.append(_plan_event(event, reports[event.event_id], lookup, recording_results, upstream, now_us))
+    return results
+
+
+def _persist_album(catalog, selection, now_us):
+    """Create or enrich the shared group without replacing a usable default reference.
+
+    Args:
+        catalog: Repository for verified shared album metadata.
+        selection: Verified album group and its current or pinned standard reference.
+        now_us: Fixed operation time in UTC epoch microseconds.
+    """
+    row = catalog.shared_group(selection.group["id"])
+    description = listening_album_description(selection.group, selection.default_release)
+    if row is None:
+        row = catalog.create(artist=description["artist"], name=description["name"],
+                             album_key=album_display_key(description["artist"], description["name"]),
+                             release_group_mbid=description["release_group_mbid"])
+    if (selection.default_release or not row.metadata_json.get("primary_type") or row.metadata_updated_at_us is None):
+        catalog.update_description(row, description=description, image_url=listening_cover_url(selection.default_release),
+                                   now_us=now_us)
+    if selection.default and not Reference.saved(row.release_mbid, row.tracklist_json):
+        catalog.set_reference(row.id, user_id=None, release_mbid=selection.default.release_mbid,
+                              tracklist=selection.default.tracklist, now_us=now_us)
+    return row.id
+
+
+def apply_resolution_batch(session, plans, *, now_us):
+    """Apply revalidated results in the calling write unit.
+
+    Args:
+        session: Session with an active listening_write.
+        plans: Off-lock prepared results from prepare_resolution_batch.
+        now_us: Commit timestamp.
+
+    Returns:
+        ResolutionBatch with the affected profile/album windows for in-transaction rebuilding.
+    """
+    require_write(session)
+    # Flush legitimate caller mutations, then reload every fence beneath the
+    # SQLite write lock, even when the caller retains strong ORM references.
+    session.flush()
+    session.expire_all()
+    events = SongEventRepository(session)
+    facts, ready = {}, []
+    for plan in plans:
+        try:
+            row = events.get(plan.event.user_id, plan.event.event_id)
+        except KeyError:
+            continue
+        current = EventInput.capture(events, row)
+        if not current or not plan.event.matches(current):
+            continue
+        valid = True
+        for key, expected in plan.dependencies:
+            if key not in facts:
+                facts[key] = CatalogFacts.read(session, key)
+            if facts[key] != expected:
+                valid = False
+                break
+        if valid:
+            ready.append(plan)
+
+    catalog = ListeningCatalogRepository(session)
+    mappings = RecordingMappingRepository(session)
+    albums, recorded, cached, affected = {}, set(), set(), set()
+    for plan in ready:
+        event, selection = plan.event, plan.selection
+        album_id = None
+        if selection:
+            group_mbid = selection.group["id"]
+            # An earlier plan may have supplied only descriptive metadata.
+            if group_mbid not in albums or selection.default_release:
+                albums[group_mbid] = _persist_album(catalog, selection, now_us)
+            album_id = albums[group_mbid]
+            affected.add((event.user_id, album_id))
+        if event.album_id:
+            affected.add((event.user_id, event.album_id))
+        if plan.recording and event.submitted_id not in recorded:
+            mappings.record_auto(event.submitted_id, recording_mbid=plan.recording.mbid,
+                                 match_type=plan.recording.match_type, now_us=now_us)
+            recorded.add(event.submitted_id)
+        for write in plan.cache_writes:
+            cache_id = write.kind, write.key
+            if cache_id in cached:
+                continue
+            retry = None if write.status == "verified" else now_us + (
+                DAY_US if write.status == "no_match" else CANDIDATE_TTL_US
+            )
+            catalog.cache(kind=write.kind, query_key=write.key, status=write.status,
+                          result=CacheResult(write.candidates), now_us=now_us,
+                          album_id=album_id if write.status == "verified" else None,
+                          release_mbid=write.release_mbid, next_check_us=retry)
+            cached.add(cache_id)
+        events.resolve(event.user_id, event.event_id, album_id=album_id, status=plan.status,
+                       explanation=plan.explanation, next_check_us=plan.next_check_us)
+    return ResolutionBatch(len(plans), len(ready), frozenset(affected))
+
+
+def resolve_due_events(session, *, user_id=None, source_id=None, preferred_ids=(), now_us=None):
+    """Run one bounded due-work pass independently of connection and receipt status.
+
+    Args:
+        session: Caller-owned SQLAlchemy session for the stated read or write unit.
+        user_id: Optional profile scope for due-work selection.
+        source_id: Optional import origin used to prioritize receipt backlog.
+        preferred_ids: Current acquisition event IDs considered before older due work.
+        now_us: Fixed operation time in UTC epoch microseconds.
+    """
+    if now_us is None:
+        now_us = utc_us()
+    plans = prepare_resolution_batch(session, user_id=user_id, source_id=source_id,
+                                     preferred_ids=preferred_ids, now_us=now_us)
+    if not plans:
+        return ResolutionBatch(0, 0, frozenset())
+    with listening_write(session):
+        return apply_resolution_batch(session, plans, now_us=now_us)
+
+
+def run_due_resolution(session, **scope):
+    """Keep optional matching failures independent of an already committed acquisition.
+
+    Args:
+        session: Caller-owned SQLAlchemy session for the stated read or write unit.
+        scope: Keyword selection arguments forwarded to resolve_due_events.
+    """
+    try:
+        result = resolve_due_events(session, **scope)
+    except Exception as exc:
+        logger.warning("listening_resolution_failed", error_type=type(exc).__name__, **database_error_fields(exc))
+        return None
+    if result.selected:
+        logger.info("listening_resolution_completed", selected=result.selected, applied=result.applied)
+    return result

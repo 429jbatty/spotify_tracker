@@ -71,6 +71,15 @@ which takes the SQLite write lock and owns commit/rollback. Keep related event a
 checkpoint writes in the same transaction; finish network calls beforehand.
 Repositories flush changes but do not independently commit them.
 
+Matching reads remain repository-owned: `SongEventRepository.resolution_inputs`
+returns the event's submitted identity and active profile;
+`RecordingMappingRepository.state` snapshots personal, automatic and community
+inputs; `ListeningCatalogRepository.shared_group/shared_title/cached` expose
+public candidates; `AlbumAttemptRepository.working_references` reads the current
+profile and time window's pinned standard reference. `ListeningLibraryRepository` supplies
+owned membership/history selection for explicit refresh. Services detach and
+revalidate those facts; repositories perform no provider lookup.
+
 The supporting [progress query](../backend/app/database/repositories/listening/progress.py)
 derives coverage and expiration with an explicit `as_of_us`;
 [legacy overlap checks](../backend/app/database/repositories/listening/legacy_guard.py)

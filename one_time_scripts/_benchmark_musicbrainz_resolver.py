@@ -370,11 +370,7 @@ def _current_resolve(case: BenchmarkCase):
         patch.object(mb, "get_release_by_id", fixture.get_release_by_id),
         patch.object(mb, "get_cover_art_url", fixture.get_cover_art_url),
     ):
-        candidate = lookup.resolve_musicbrainz_candidate(
-            case.artist,
-            case.album,
-            lookup_intent="canonical",
-        )
+        candidate = lookup.resolve_musicbrainz_candidate(case.artist, case.album)
 
     elapsed_ms = (time.perf_counter() - start) * 1000
     confidence = candidate.confidence if candidate else None
@@ -844,7 +840,7 @@ def print_report(rows):
     print("Notes:")
     print("- Fixture API calls count wrapper calls, not wall-clock MusicBrainz latency.")
     print("- The current resolver intentionally spends more calls on ambiguous cases to avoid bad metadata writes.")
-    print("- `auto` reflects the current canonical refresh threshold, not whether lookup returned a best guess.")
+    print("- `auto` reports whether confidence meets the manual enrichment threshold.")
 
 
 def main():

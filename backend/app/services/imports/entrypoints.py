@@ -18,7 +18,9 @@ from backend.app.services.imports.history import import_history, import_session_
 from backend.app.services.imports.lastfm import commit_import, lastfm_import, preview_import
 from backend.app.services.imports.spotify import spotify_zip_import
 from backend.app.services.imports.spotify_source import create_spotify_import_session
+from backend.app.services.listening.ingestion import StagedAcquisition
 from backend.app.services.listening.plays import iso_time, utc_us
+from backend.app.services.listening.resolution import run_due_resolution
 
 
 __all__ = [
@@ -31,7 +33,7 @@ logger = structlog.get_logger(__name__)
 class ImportHandler(Protocol):
     """Finite acquisition and idempotent resource cleanup for one receipt."""
 
-    def acquire(self, receipt: dict, snapshot: SourceSnapshot) -> SourceSnapshot:
+    def acquire(self, receipt: dict, snapshot: SourceSnapshot) -> StagedAcquisition:
         """Commit the acquisition.
 
         Args:
@@ -39,7 +41,7 @@ class ImportHandler(Protocol):
             snapshot: Source identity and state before acquisition.
 
         Returns:
-            Source snapshot after the acquired marker commits.
+            Source snapshot and current events after the acquired marker commits.
         """
 
     def release_artifact(self, receipt: dict) -> None:
@@ -99,7 +101,6 @@ def _finish_acquisition(session, snapshot):
         sources.log_import(row.id, timestamp=iso_time(now_us), level="info", phase="acquired",
                            message="Source acquisition completed.", metadata=row.progress_json.get("counts"))
         result = receipt_summary(row)
-    # The resolution batch is deliberately still due until phase 4 saves results.
     logger.info("import_acquired", source=result.source, new_source_rows=result.summary.new_event_rows,
                 duplicate_source_rows=result.summary.duplicate_rows, pending_batch_count=pending_batch_count)
     return result
@@ -128,10 +129,12 @@ def run_import_session(session: Session, import_session_id: int) -> ImportSessio
         logger.info("import_started", source=provider)
         try:
             handler = factory(session)
+            preferred_ids = ()
             if phase != "acquired":
-                snapshot = handler.acquire(receipt, snapshot)
+                staged = handler.acquire(receipt, snapshot)
+                snapshot, preferred_ids = staged.snapshot, staged.current_event_ids
             handler.release_artifact(receipt)
-            return _finish_acquisition(session, snapshot)
+            result = _finish_acquisition(session, snapshot)
         except SourceConflict:
             # Another worker already advanced or invalidated this source.
             with session.begin():
@@ -141,6 +144,9 @@ def run_import_session(session: Session, import_session_id: int) -> ImportSessio
                          duration_ms=round((time.perf_counter() - started) * 1000, 3), **database_error_fields(exc))
             exc._albumary_import_logged = True
             raise
+
+        run_due_resolution(session, user_id=snapshot.user_id, source_id=import_session_id, preferred_ids=preferred_ids)
+        return result
 
 
 def resumable_import_session_ids(session: Session) -> list[int]:

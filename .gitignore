@@ -11,3 +11,6 @@ data/
 *.sqlite3
 .DS_Store
 *.migration.lock
+
+# Generated local review contains selected personal listening history.
+docs/review/listening-phase4.html

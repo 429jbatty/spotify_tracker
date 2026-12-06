@@ -32,17 +32,25 @@ class PollCounts(TypedDict):
     pending_batch_count: int
 
 
+@dataclass(frozen=True, slots=True)
+class PollAcquisition:
+    """Committed poll counts and current event IDs for the common matcher."""
+
+    counts: PollCounts
+    event_ids: frozenset[int]
+
+
 class PollHandler(Protocol):
     """One ongoing provider poll for a selected connection."""
 
-    def poll(self, target: ScheduledPollTarget) -> PollCounts:
+    def poll(self, target: ScheduledPollTarget) -> PollAcquisition:
         """Acquire one provider page.
 
         Args:
             target: Exact connected source selected for this scheduled run.
 
         Returns:
-            Counts for the committed poll.
+            Counts and current events from the committed poll.
         """
 
 

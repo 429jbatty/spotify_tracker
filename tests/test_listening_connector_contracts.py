@@ -16,7 +16,7 @@ from backend.app.clients.lastfm import LastfmFetchResult
 from backend.app.services.listening.plays import utc_us
 from backend.app.services.tracking import entrypoints as poll_jobs, spotify as workflow
 from backend.app.services.tracking.entrypoints import poll_connections
-from backend.app.services.tracking.models import ScheduledPollTarget
+from backend.app.services.tracking.models import PollAcquisition, ScheduledPollTarget
 from backend.app.services.tracking.spotify import TrackingConflict
 from tests.test_listening_ingestion import Interrupted, ListeningIngestionFixture, poll_play, scrobble, zip_play
 
@@ -152,7 +152,7 @@ class ListeningConnectorContractTests(ListeningIngestionFixture):
         outcome_counts = {"tracks_fetched": 0, "accepted_plays": 0, "duplicate_plays": 0, "pending_batch_count": 0}
         handlers = [Mock(), Mock()]
         for handler in handlers:
-            handler.poll.return_value = outcome_counts
+            handler.poll.return_value = PollAcquisition(outcome_counts, frozenset())
         factory = Mock(side_effect=handlers)
         with (
             patch.dict(poll_jobs.POLL_HANDLERS, {"fixture": factory}),

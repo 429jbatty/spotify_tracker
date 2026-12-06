@@ -87,9 +87,9 @@ selected album ID and warning count. A failed lookup or update emits
 sanitized database diagnostics when available. Maintenance commands log to
 stderr and write reports to stdout or their documented output files.
 
-Shared lookup emits `metadata_lookup_completed` at info level for canonical
-lookups and debug for import matching. It records the source, intent, outcome,
-and confidence when a match is returned. The MusicBrainz client emits one
+Manual album lookup emits `metadata_lookup_completed` at info level. It records
+the source, canonical intent, outcome, and confidence when a match is returned.
+The MusicBrainz client emits one
 `musicbrainz_request_failed` warning when a wrapper exhausts its network retries.
 An exhausted Spotify URL lookup emits `musicbrainz_lookup_fallback` as it moves
 to title search. These warnings omit the original query and provider payload.

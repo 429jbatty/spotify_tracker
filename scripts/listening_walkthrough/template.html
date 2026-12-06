@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Albumary · Phase 4 code walkthrough</title>
+<style>
+:root{color-scheme:light;--ink:#23352e;--muted:#65716b;--line:#dce2da;--paper:#f7f7f2;--code:#f0f3ed;--accent:#27654d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.db-changes pre{max-height:340px;overflow:auto}.db-changes h4{font-size:12px;margin:12px 0 6px}.db-changes{border-left:3px solid #b1c4b7;padding-left:12px;margin:12px 0}.trace-call{border-top:1px dashed var(--line);padding-top:14px;margin-top:12px}.trace-call h4{font-size:13px;margin:0 0 8px}.decision{font-size:12px;color:var(--accent);margin-bottom:12px}
+main{max-width:1150px;margin:auto;padding:32px 25px 50px}h1{font-size:29px;letter-spacing:-1px;margin:0 0 7px}h2{font-size:19px;margin:0 0 8px}h3{font-size:14px;margin:15px 0 8px}p{margin:0 0 12px}
+section{border-top:1px solid var(--line);padding-top:21px;margin-top:25px}.columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px}.columns>div{min-width:0}
+pre,code{font:12px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--code);padding:14px;border:1px solid var(--line);border-radius:6px;margin:0 0 12px}.pseudocode{background:#ecf2ed;border-left:3px solid var(--accent)}
+.caption,.note{font-size:12px;color:var(--muted);margin:0 0 8px}.path{font-size:11px;color:var(--muted);overflow-wrap:anywhere;margin-top:5px}.key{font-size:12px;color:var(--muted);margin:10px 0 0}a,summary{color:var(--accent)}summary{cursor:pointer;font-size:12px}summary:focus-visible,a:focus-visible{outline:3px solid #80a790;outline-offset:3px}details{border-top:1px solid var(--line);padding-top:13px;margin-top:28px}.evidence{margin-top:15px}.evidence pre{max-width:700px}#source-hash{overflow-wrap:anywhere}
+@media(max-width:780px){main{padding:22px 15px 35px}.columns{grid-template-columns:1fr;gap:7px}h1{font-size:25px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <h1>Phase 4, through the code</h1>
+ <p class="note">Read top to bottom. Pseudocode on the left; selected real input/output on the right. Each behavior uses a separate captured run, so row IDs can repeat. Database changes show selected INSERT columns and changed UPDATE columns with before → after values. Unchanged rows are omitted; complete rows remain in the evidence download.</p>
+</header>
+<section>
+ <h2>1. Follow Nude: raw event → MusicBrainz calls → saved match</h2>
+ <p class="caption">Raw stored song_events row · selected columns and original-payload excerpt</p>
+ <pre id="single-raw"></pre>
+ <div class="columns">
+  <div>
+   <p class="caption">Code · actual functions, setup/arguments shortened</p>
+   <pre class="pseudocode"># ZIP adapter + plays.py validate report → batch.
+with listening_write(session):
+    stage_acquisition(
+        session, source, batch,
+        now_us=now, checkpoint=cursor
+    )
+# Raw event is committed before metadata lookup.</pre>
+   <p class="path"><code>listening/ingestion.py</code></p>
+  </div>
+  <div><p class="caption">Acquisition writes · receipt setup/finalization shown separately</p><div id="single-acquisition" class="db-changes"></div></div>
+ </div>
+ <div>
+  <pre class="pseudocode">plans = prepare_resolution_batch(
+    session, user_id=1, now_us=now
+)
+# Read database + fetch MusicBrainz metadata.
+# NO database rows are written here.
+# This report has a Spotify TRACK URI,
+# but no album ID or MusicBrainz IDs.</pre>
+ </div>
+ <h3>The actual calls and what came back</h3>
+ <p class="caption">Left: real client function + HTTP request. Right: actual response decoded by the app's XML parser, with irrelevant fields omitted.</p>
+ <div id="metadata-trace"></div>
+ <h3>Match the returned track and save</h3>
+ <div class="columns">
+  <div>
+   <pre class="pseudocode"># reference.py matches Nude to disc 1, track 3.
+# The tracklist also supplies its recording MBID.
+with listening_write(session):
+    apply_resolution_batch(session, plans, now_us=now)
+# Recheck inputs; save the event's derived match.
+# Original report remains unchanged.</pre>
+   <p class="caption">Actual saved song and description rows · repeated IDs show the join</p><pre id="single-result"></pre>
+  </div>
+  <div>
+   <p class="caption">Rows written by apply_resolution_batch</p><div id="single-save" class="db-changes"></div>
+   <p class="caption">Saved album / recording mapping join</p><pre id="single-metadata"></pre>
+   <p class="key"><code>submitted_id</code> = submitted description<br><code>recording_mbid</code> = MusicBrainz recording<br><code>release_group_mbid</code> = album identity<br><code>release_mbid</code> = edition supplying the standard list</p>
+  </div>
+ </div>
+</section>
+<section>
+ <h2>2. A whole session reuses the album metadata</h2>
+ <div class="columns">
+  <div>
+   <p class="caption">Code</p>
+   <pre class="pseudocode"># Your ten real In Rainbows reports, one batch.
+with listening_write(session):
+    stage_acquisition(
+        session, source, batch_of_10_plays,
+        now_us=now, checkpoint=cursor
+    )
+resolve_due_events(session, user_id=1)
+
+# Reuse one albums row + standard list.
+# Retain all ten individual song_events.
+# Phase 5 will group windows and publish completion.</pre>
+   <p class="path"><code>listening/ingestion.py</code> + <code>listening/resolution.py</code></p>
+  </div>
+  <div><p class="caption">Counts and positions derived from actual stored rows</p><pre id="session-result"></pre><div id="session-writes" class="db-changes"></div></div>
+ </div>
+</section>
+<section>
+ <h2>3. Real matching boundaries</h2>
+ <h3>Album vs Single: American Idiot — Deluxe</h3>
+ <div class="columns">
+  <div>
+   <p class="caption">Current code</p>
+   <pre class="pseudocode">title = base_album_title("American Idiot - Deluxe")
+# → "American Idiot"
+candidates = _text_candidates(...)
+# Real search returns an Album AND a Single.
+
+candidates = _prefer_plain_album(candidates)
+# Confirmed matching Album takes precedence over Single.
+# The standard tracklist must still corroborate the song.
+# Shoplifter is not automatically declared a bonus.</pre>
+   <p class="path"><code>listening_lookup.py::_text_lookup</code></p>
+  </div>
+  <div><p class="caption">Actual candidate types and saved results · selected values</p><pre id="deluxe-result"></pre><div id="deluxe-writes" class="db-changes"></div></div>
+ </div>
+ <h3>Two releases, one recording: Electric Relaxation</h3>
+ <div class="columns">
+  <div>
+   <p class="caption">Current code</p>
+   <pre class="pseudocode"># Actual Spotify live report → verified album URL.
+group_id, release_id = provider_claim(context, ...)
+# _select() reuses or fetches the shared standard.
+position, known_bonus = standard_position(...)
+
+# Correct album: Midnight Marauders.
+# The verified 2003 digital edition and the original 1993 US CD
+# share the recording MBID for track 8. The CD supplies the
+# standard position [1, 8].</pre>
+   <p class="path"><code>listening_lookup.py::provider_claim</code> → <code>reference.py::standard_position</code></p>
+  </div>
+  <div><p class="caption">Actual live input, catalog IDs and saved result · projection</p><pre id="live-result"></pre><div id="live-writes" class="db-changes"></div></div>
+ </div>
+ <p class="note">The nine-track digital edition of <em>American Idiot</em> combines four pairs of songs. “Holiday / Boulevard of Broken Dreams” is one play on that edition and two positions on the standard CD. Paired plays remain pending against the CD, as do individual halves against a combined reference.</p>
+</section>
+<section>
+ <h2>4. An outage preserves the play; a later job retries</h2>
+ <div class="columns">
+  <div>
+   <p class="caption">Code</p>
+   <pre class="pseudocode"># Import already committed the original report.
+plans = prepare_resolution_batch(...)
+# Replay an observed real MusicBrainz HTTP 503.
+# Save pending + next_check_us, not a cached miss.
+with listening_write(session):
+    apply_resolution_batch(...)
+
+# When next_check_us is due:
+poll_connections(open_session=sessions)
+# Due metadata work runs even with no connections.
+# Same event + original report; now resolved.</pre>
+   <p class="path"><code>resolution.py::_retry_time</code> + <code>tracking/entrypoints.py::poll_connections</code></p>
+  </div>
+  <div><p class="caption">Actual saved rows before/after retry, plus comparison assertions</p><pre id="outage-result"></pre><div id="outage-writes" class="db-changes"></div></div>
+ </div>
+ <p class="note">The review advances the scheduler clock to the stored retry time. Original listening dates are unchanged.</p>
+</section>
+<section>
+ <h2>5. Explicit refresh and a late-arriving play</h2>
+ <div class="columns">
+  <div>
+   <p class="caption">Code</p>
+   <pre class="pseudocode"># Explicit setup for this example only:
+attempt = AlbumAttemptRepository(...).create(...)
+# Copies the real standard into tracklist_json.
+
+refresh_owned_album(profile, sessions, album_id)
+# Same captured real catalog; no change is invented.
+# Existing attempt keeps its saved list.
+
+# Import your older Reckoner report afterward.
+resolve_due_events(session, user_id=1)
+# Its PLAY TIME fits that existing attempt.
+# Match against the attempt's saved standard.</pre>
+   <p class="path"><code>metadata/refresh.py</code> + <code>album_attempt_repository.py::working_references</code> + <code>resolution.py</code></p>
+  </div>
+  <div><p class="caption">Actual reference/attempt fields and late-play result · selected values</p><pre id="refresh-result"></pre><div id="refresh-writes" class="db-changes"></div></div>
+ </div>
+ <p class="note">The existing attempt is deliberately seeded through the real repository; Phase 4 does not create it automatically. The real capture contains no tracklist change, so this is not proof of a changed-catalog scenario.</p>
+</section>
+<details>
+ <summary>Full evidence, provenance and rebuilding</summary>
+ <div class="evidence">
+  <p class="note">All behaviors above come from real-code executions on disposable SQLite. Real reports and MusicBrainz HTTP statuses/bodies are replayed; matching decisions are not mocked. JSON snippets select or join real fields; summary counts/comparisons are display projections, not extra database columns.</p>
+  <p><a id="download" download="albumary-phase4-captured-runs.json">Download the complete recorded JSON</a></p>
+  <p class="caption">Nude report provenance</p><pre id="provenance"></pre>
+  <pre>python -m scripts.listening_walkthrough
+python -m scripts.listening_walkthrough --check</pre>
+  <p class="note">Repo root, project virtual environment active. Default rebuilding is offline. Captures remain in ignored <code>data/review/phase4</code>; this page contains selected actual listening history with private fields omitted.</p>
+  <p class="note" id="generated"></p><p class="note">Source fingerprint: <code id="source-hash"></code></p>
+  <p class="caption">Capture limits</p><pre id="limits"></pre>
+ </div>
+</details>
+</main>
+<script id="run-data" type="application/json">__RUN_DATA__</script>
+<script>
+'use strict';
+const RUN=JSON.parse(document.getElementById('run-data').textContent);
+const pick=(row,keys)=>Object.fromEntries(keys.filter(key=>key in row).map(key=>[key,row[key]]));
+const json=(id,value)=>{document.getElementById(id).textContent=JSON.stringify(value,null,2).replace(/\[\s*(\d+),\s*(\d+)\s*\]/g,'[$1, $2]');};
+const example=id=>RUN.examples.find(item=>item.id===id);
+const last=id=>example(id).steps.at(-1).tables;
+const eventView=row=>({...pick(row,['id','album_id','resolution_status']),resolution_json:pick(row.resolution_json||{},['reason','matched_position'])});
+const titleOf=(tables,event)=>tables.submitted_metadata.find(row=>row.id===event.submitted_id).title;
+const basic=example('spotify'),saved=last('spotify'),event=saved.song_events[0];
+const submitted=saved.submitted_metadata.find(row=>row.id===event.submitted_id);
+const mapping=saved.recording_auto_mapping.find(row=>row.submitted_id===event.submitted_id);
+const album=saved.albums.find(row=>row.id===event.album_id);
+const raw=basic.steps.find(step=>step.stage==='acquired').tables.song_events[0];
+json('single-raw',{
+ ...pick(raw,['id','ingestion_source_id','submitted_id','listened_at_us','album_id','resolution_status']),
+ original_report_json:{source_payload:pick(raw.original_report_json.source_payload,['ts','master_metadata_track_name','master_metadata_album_artist_name','master_metadata_album_album_name','spotify_track_uri','ms_played']),supplied_ids:raw.original_report_json.supplied_ids}
+});
+const traceRoot=document.getElementById('metadata-trace');
+for(const call of RUN.nude_trace){
+ const article=document.createElement('article');article.className='trace-call';
+ const heading=document.createElement('h4');heading.textContent=call.label;article.append(heading);
+ const columns=document.createElement('div');columns.className='columns';
+ const left=document.createElement('div'),right=document.createElement('div');
+ const request=document.createElement('pre');request.className='pseudocode';
+ request.textContent=call.function_call+'\n\nGET '+call.request.url+'\n'+JSON.stringify(call.request.params,null,2);
+ left.append(request);
+ const response=document.createElement('pre');response.textContent=JSON.stringify(call.response,null,2);
+ const status=document.createElement('p');status.className='caption';status.textContent='HTTP '+call.status+' · decoded response excerpt · no database writes';
+ right.append(status);right.append(response);
+ if(call.excerpt_note){const note=document.createElement('p');note.className='note';note.textContent=call.excerpt_note;right.append(note);}
+ columns.append(left);columns.append(right);article.append(columns);
+ const decision=document.createElement('p');decision.className='decision';decision.textContent=call.decision;article.append(decision);
+ traceRoot.append(article);
+}
+
+json('single-result',{
+ submitted_metadata:pick(submitted,['id','title','artist','release_name']),
+ song_events:{...pick(event,['id','submitted_id','album_id','resolution_status']),resolution_json:pick(event.resolution_json,['matched_position','position_method'])}
+});
+json('single-metadata',{
+ albums:pick(album,['id','name','release_group_mbid','release_mbid']),
+ recording_auto_mapping:pick(mapping,['submitted_id','recording_mbid','match_type'])
+});
+const session=last('session');
+json('session-result',{
+ song_events:session.song_events.length,
+ albums:session.albums.length,
+ musicbrainz_requests:example('session').steps.at(-1).requests.length,
+ title_to_standard_position:Object.fromEntries(session.song_events.map(row=>[titleOf(session,row),row.resolution_json.matched_position])),
+ album_attempts:session.album_attempts.length,
+ album_listens:session.album_listens.length
+});
+const deluxe=last('deluxe');
+const candidateIDs=new Set(deluxe.album_lookup_cache.flatMap(row=>(row.result_json?.candidates||[]).map(candidate=>candidate.group_mbid)));
+json('deluxe-result',{
+ reported_album:example('deluxe').inputs[0].payload.master_metadata_album_album_name,
+ candidates:[...candidateIDs].map(id=>pick(RUN.provider_catalog.groups[id],['title','primary-type'])),
+ saved:deluxe.song_events.map(row=>({title:titleOf(deluxe,row),...pick(row,['resolution_status']),reason:row.resolution_json.reason,group_mbid:deluxe.albums.find(album=>album.id===row.album_id)?.release_group_mbid,reference_release_mbid:row.resolution_json.reference_release_mbid,matched_position:row.resolution_json.matched_position}))
+});
+const live=last('live'),liveEvent=live.song_events[0],liveTitle=titleOf(live,liveEvent),liveExplain=liveEvent.resolution_json;
+const sourceRelease=RUN.provider_catalog.releases[liveExplain.verified_release_mbid];
+const sourceTrack=sourceRelease['medium-list'].flatMap(medium=>medium['track-list']||[]).find(track=>(track.title||track.recording?.title)===liveTitle);
+const liveAlbum=live.albums.find(row=>row.id===liveEvent.album_id);
+const standardTrack=liveAlbum.tracklist_json.media.flatMap(medium=>medium.tracks).find(track=>track.title===liveTitle);
+json('live-result',{
+ input:{name:liveTitle,album:example('live').inputs[0].payload.track.album.name},
+ source_recording_mbid:sourceTrack.recording.id,
+ standard_recording_mbid:standardTrack.recording_mbid,
+ saved:{...eventView(liveEvent),resolution_json:pick(liveExplain,['reason','matched_position','recording_mbid','source_recording_mbid','reference_recording_mbid','cross_release_correspondence'])},
+ recording_auto_mapping:live.recording_auto_mapping
+});
+const outage=example('outage');
+const beforeRetry=outage.steps.find(step=>step.tables.song_events[0]?.resolution_json?.reason==='provider_unavailable').tables;
+const afterRetry=last('outage');
+json('outage-result',{
+ captured_http_status:outage.steps.flatMap(step=>step.requests).find(request=>request.status===503).status,
+ before_retry:{...eventView(beforeRetry.song_events[0]),next_check_us:beforeRetry.song_events[0].next_check_us},
+ after_retry:eventView(afterRetry.song_events[0]),
+ original_report_unchanged:JSON.stringify(beforeRetry.song_events[0].original_report_json)===JSON.stringify(afterRetry.song_events[0].original_report_json),
+ spotify_connections:afterRetry.ingestion_sources.filter(row=>row.kind==='connection').length
+});
+const refresh=example('refresh'),seeded=refresh.steps.find(step=>step.tables.album_attempts.length),refreshed=refresh.steps.find(step=>step.title==='You explicitly refresh metadata');
+const finalRefresh=last('refresh'),attempt=finalRefresh.album_attempts[0],late=finalRefresh.song_events.at(-1);
+json('refresh-result',{
+ album_standard_before:seeded.tables.albums[0].release_mbid,
+ album_standard_after:refreshed.tables.albums[0].release_mbid,
+ attempt_tracklist_unchanged:JSON.stringify(seeded.tables.album_attempts[0].tracklist_json)===JSON.stringify(attempt.tracklist_json),
+ late_play:{title:titleOf(finalRefresh,late),within_saved_window:late.listened_at_us>=attempt.window_start_us&&late.listened_at_us<=attempt.window_end_us,
+           resolution_json:pick(late.resolution_json,['reference_basis','pinned_attempt_id','reference_release_mbid','matched_position'])}
+});
+// These diffs come from observed transactions, not inferred function behavior.
+const insertColumns={
+ song_events:['id','user_id','ingestion_source_id','submitted_id','listened_at_us','album_id','resolution_status','next_check_us'],
+ submitted_metadata:['id','title','artist','release_name','track_number','duration_ms'],
+ albums:['id','name','artist','release_group_mbid','release_mbid'],
+ ingestion_sources:['id','user_id','kind','provider','import_status','connection_state','checkpoint_json','progress_json'],
+ recording_auto_mapping:['submitted_id','recording_mbid','match_type','status'],
+ album_lookup_cache:['kind','query_key','status','result_json','next_check_us'],
+ album_attempts:['id','user_id','album_id','window_start_us','window_end_us','reference_release_mbid','status'],
+ user_albums:['id','user_id','album_id','origin_json'],
+ import_session_logs:['id','import_session_id','level','stage','message']
+};
+function showWrites(id,steps){
+ const root=document.getElementById(id);
+ for(const step of steps){
+  for(const operation of step.operations){
+   const heading=document.createElement('h4');heading.textContent=(step.title==='Matching saved'?'apply_resolution_batch(...) · ':'')+operation.label;root.append(heading);
+   if(!Object.keys(operation.changes).length){
+    const note=document.createElement('p');note.className='note';note.textContent='No database rows changed.';root.append(note);continue;
+   }
+   const view=Object.fromEntries(Object.entries(operation.changes).map(([table,actions])=>[table,
+    Object.fromEntries(Object.entries(actions).map(([action,rows])=>[action,
+     action==='inserted'&&insertColumns[table]?rows.map(row=>pick(row,insertColumns[table])):rows
+    ]))
+   ]));
+   const output=document.createElement('pre');output.textContent=JSON.stringify(view,null,2);root.append(output);
+  }
+ }
+}
+showWrites('single-acquisition',basic.steps.filter(step=>step.stage==='acquired'));
+showWrites('single-save',basic.steps.filter(step=>step.stage==='saved'));
+for(const id of ['session','deluxe','live','outage','refresh']){
+ const steps=example(id).steps;
+ // Refresh section continues after its initial Nude match shown in section 1.
+ showWrites(id+'-writes',steps.filter((step,index)=>
+  (step.stage==='acquired'||step.stage==='saved')&&(id!=='refresh'||index>=4)));
+}
+json('provenance',basic.inputs[0].provenance);json('limits',RUN.capture_limits);
+document.getElementById('generated').textContent='Generated: '+RUN.generated_at;
+document.getElementById('source-hash').textContent=RUN.source.digest;
+document.getElementById('download').href=URL.createObjectURL(new Blob([JSON.stringify(RUN,null,2)],{type:'application/json'}));
+</script>
+</body>
+</html>

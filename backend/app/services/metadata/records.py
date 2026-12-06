@@ -141,3 +141,47 @@ def metadata_match_confidence(record: dict | None) -> int:
         return int(match.get("confidence") or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def listening_album_description(group, release=None):
+    """Project stable descriptive fields independently of a usable reference.
+
+    Args:
+        group: Verified MusicBrainz release group.
+        release: MusicBrainz release data being checked or projected.
+    """
+    from .reference import credit_name, credit_names, positive_number, public_mbid
+
+    release = release or {}
+    credit = next((item for item in group.get("artist-credit", []) if isinstance(item, dict)), {})
+    date = (group.get("first-release-date") or "").split("-")
+    date += [None] * (3 - len(date))
+    labels = release.get("label-info-list") or []
+    return {
+        "artist": credit_name(group),
+        "name": group["title"],
+        "release_group_mbid": group["id"],
+        "artist_mbid": public_mbid((credit.get("artist") or {}).get("id")),
+        "artist_credit_names": credit_names(group),
+        "primary_type": group.get("primary-type"),
+        "secondary_types": group.get("secondary-type-list", []),
+        "release_year": positive_number(date[0]),
+        "release_month": positive_number(date[1]),
+        "release_day": positive_number(date[2]),
+        "label": (labels[0].get("label") or {}).get("name") if labels else None,
+        "genres": [genre["name"] for genre in group.get("genre-list", []) if genre.get("name")],
+        "tags": [tag["name"] for tag in group.get("tag-list", []) if tag.get("name")],
+        "aliases": [alias["alias"] for alias in group.get("alias-list", []) if alias.get("alias")],
+    }
+
+
+def listening_cover_url(release):
+    """Use the selected release's known front cover, if MusicBrainz advertises one.
+
+    Args:
+        release: MusicBrainz release data being checked or projected.
+    """
+    cover = (release or {}).get("cover-art-archive") or {}
+    if cover.get("front") in (True, "true"):
+        return f"https://coverartarchive.org/release/{release['id']}/front-500"
+    return None

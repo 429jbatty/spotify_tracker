@@ -24,11 +24,10 @@ Build phases, migration gates and validation live in the
 - **No import undo.** Import history is provenance; removing an uploaded artifact or
   hiding a receipt must not subtract plays or completed history. Retain referenced
   receipt/account identities. Users can remove albums/listens explicitly.
-- MusicBrainz supplies completion tracklists for every source. Provider IDs are
-  identification evidence, not a provider-tracklist completion denominator.
-- Keep one current default release and ordered tracklist on an album. A listening
-  attempt pins that reference or a verified alternative edition once. No separate edition catalog,
-  tracklist versions, media rows or track-position rows are required.
+- Each MusicBrainz release group has one standard completion tracklist for all
+  sources. An attempt pins that reference once. Deluxe plays can fill positions
+  on that list, and verified bonus tracks remain in song history without credit.
+  Provider IDs can verify album identity or support a position match.
 - Derive cumulative distinct coverage from event matches inside an inclusive
   48-hour window; qualify at 90%. Never increment a stored progress counter. A restart before completion does not reset accumulated coverage.
 - Once completed, keep the listen and its attempt's final matches and reference. Metadata refresh
@@ -114,7 +113,7 @@ flowchart TD
     C -->|No| E["Save song event<br/>Original report + first origin"]
     E --> F["Reuse or resolve recording and album identity"]
     F -->|Unresolved| G["Keep event pending"]
-    F -->|Album and MusicBrainz tracklist found| H["Group unpublished listening windows<br/>Pin default or verified alternate tracklist once"]
+    F -->|Album and MusicBrainz tracklist found| H["Group unpublished listening windows<br/>Pin the standard tracklist once"]
     H --> I{"90% cumulative coverage within 48 hours?"}
     I -->|No| J["Append matched event links<br/>Progress query derives coverage"]
     I -->|Yes| K["Save completed listen<br/>Reference the completed attempt"]
@@ -318,9 +317,9 @@ Compute local grouping and publication under the same SQLite write lock after
 revalidating any off-lock metadata input. Unpublished work is rebuilt from raw events;
 no historical revision graph is needed. Publication atomically installs matches,
 `published_at_us`, membership provenance and listen with crossing as listening time.
-A unique attempt reference prevents a duplicate listen. A later metadata fetch does
-not rebase any existing reference snapshot. Future attempts use the current default
-unless a verified alternative edition applies.
+A unique attempt reference prevents a duplicate listen. Each new attempt pins
+the currently saved standard. A requested metadata refresh leaves existing
+snapshots intact.
 
 Tracklist JSON is ordered media with positions, titles and available recording
 MBIDs/lengths/credits; preserve edition track title when it differs from recording
@@ -345,59 +344,73 @@ attempts require a shared MusicBrainz album and a usable reference release/list.
 ## Album identification and metadata refresh
 
 Identify the **release group** (which album) before choosing a **release** (the
-edition supplying the completion tracklist). Reuse Albumary's album-aware search,
-title/artist/variant matching and bounded MusicBrainz client. Reuse ListenBrainz's
-submitted-song identification, recording mappings and cache lifecycle. Its
-preferred release for a recording is candidate evidence, not proof of the album
-played. Albumary's current combined group/edition score must not let artwork or
-credit richness decide album identity or the completion denominator.
+standard release supplying the completion tracklist). Reuse Albumary's
+album-aware search, title/artist/variant matching and bounded MusicBrainz client.
+Reuse ListenBrainz's submitted-song identification, recording mappings and cache
+lifecycle. Its preferred release for a recording can suggest a candidate album.
+Choose the standard independently of artwork, credit richness and attained
+coverage.
+
+The Phase 4 implementation composes Albumary's album-aware policy with the
+upstream recording API contract rather than installing the ListenBrainz server.
+At the pinned upstream revision, the internal matcher depends on PostgreSQL,
+Typesense and Flask; the public batch endpoint's empty rows are inconclusive.
+`ALBUMARY_LISTENBRAINZ_LOOKUP_TOKEN` enables optional positive recording lookup;
+without it, independently verified MusicBrainz lookup remains available.
+Provider input/response association, recording precedence, miss lifecycle and
+public-only cache rules remain mandatory. See the
+[implementation checkpoint](listening-data-model-implementation-plan.md#phase-4-implementation-checkpoint)
+for the current module map and bounded-work limits.
 
 ### Selection order
 
-1. **Use validated identity evidence first.** Check consistent supplied release/group
-   MBIDs and verified provider-album associations. A release must belong to the
-   accepted group. For a Spotify album URL lookup, inspect a bounded set of results
-   and verify the actual URL relationship and plausible reported metadata; do not
-   treat the first search hit as automatically certain. Several editions may
-   establish one group without identifying an exact edition. Conflicting strong
-   claims stay unresolved. Provider track IDs and recording MBIDs identify songs,
-   not their album context.
-2. **Fall back to album-aware text matching.** Check local candidates, then reuse
-   Albumary's fielded search, broader fallback and artist/title/type ranking.
-   Preserve edition wording alongside normalized base titles. Prefer a unique
-   exact title/alias and album-artist match with compatible song evidence. Fuzzy
-   candidates must meet the existing strong shortlist gates and have corroborating
-   track evidence; a top score alone does not resolve credible competitors.
-   Compilation album artists can differ from individual track artists. Defer
-   ambiguity rather than select another album merely because it has a tracklist.
-3. **Choose a reference independently of coverage.** Keep an existing attempt's
-   pinned reference. For a new attempt without verified different-edition evidence,
-   reuse the group's saved usable default. If absent, prefer an official release
-   with a complete, ordered MusicBrainz tracklist representing the standard album
-   program. For generic reports, deprioritize clearly expanded/bonus editions and
-   bundles repeating the album across formats. Preserve legitimate original
-   multi-disc programs; do not equate standard with shortest. Within that preference,
-   use earliest known release date, then deterministic format/country/MBID
-   tie-breakers. Try the next same-group candidate if a list is unusable. This is
-   a representative reference, not a claim to know the listener's exact edition.
-   Artwork, credit density and whichever list makes the plays reach 90% must not
-   determine this choice.
-4. **Honor verified alternative editions.** Fetch an explicitly identified or
-   verified provider-linked same-group release directly. Reuse the default only
-   when the same eligible program and unambiguous one-to-one position alignment
-   are established. Otherwise a genuinely new eligible attempt pins the alternative
-   release/list, leaving the shared default and all existing attempts unchanged.
-   Apply the normal time/restart rules: do not create competing overlapping attempts
-   or change a pinned list to make coverage qualify. Unavailable or conflicting
-   edition evidence remains pending/conflicted. Mere title hints such as "deluxe"
-   must not be silently stripped to force the standard edition.
-5. **Match plays to the pinned positions.** Use validated edition-aligned disc/track
-   positions, then unique recording MBIDs, then unambiguous normalized track titles
-   with compatible artist and catalog duration when supplied. Provider positions
-   require demonstrated alignment; their tracklist is never the denominator.
-   Duplicate recording/title positions need distinct, confidently placed plays.
-   Elapsed playback duration is not catalog duration. Apply the 90%/48-hour rule
-   only after selecting the reference.
+1. **Use validated identity evidence first.** Check supplied release/group MBIDs
+   and verify bounded MusicBrainz relationships for any Spotify album URL.
+   Multiple releases can establish one group. Claims for different groups remain
+   unresolved. Recording IDs supply song evidence.
+2. **Fall back to album-aware text matching.** Check local candidates, then use
+   fielded search, broader fallback and artist/title/type ranking. Prefer the
+   complete title or an alias. If that yields no exact match, a recognized
+   marketing suffix such as `(Deluxe)` can be removed for a second search.
+   Preserve live, remix and rerecorded titles and all original source text.
+   Fuzzy matches must meet the strongest shortlist gates. A text match requires
+   a unique plausible group and a corroborating track. Within the winning text
+   evidence tier, freshly verified plain Album and plain Single groups with the
+   same canonical title, full credit and artist IDs resolve to the Album.
+   Distinct Albums, unknown types and variants remain contenders; supplied and
+   verified identities are unaffected. Compilation album artists can differ
+   from individual track artists.
+3. **Select the standard independently of coverage.** Use an applicable
+   attempt's pinned reference or the group's saved standard. If neither is
+   available, choose an official release with a complete, ordered audio
+   tracklist. Skip clearly expanded releases and bundles that repeat the album
+   across formats. Exclude video recordings and ambiguous packages such as an
+   audio CD with a generic DVD. Explicit DVD-Audio and original multi-disc
+   audio programs remain eligible. Browse every official
+   summary before ranking. Compare release dates by the last possible calendar
+   day of the supplied year or month, with unknown dates last. At equal endpoints
+   prefer the more precise date, then ListenBrainz medium format priority,
+   country and release MBID. This gives an original digital or vinyl issue
+   precedence over a later CD reissue. Only the reported date is stored.
+   Fetch candidates in that order until a full tracklist passes validation. An album with only identified expanded
+   releases waits for a usable standard.
+4. **Match an eligible standard position.** A reported disc and track number
+   needs a uniquely verified source release and corroborating song evidence.
+   Use a proved position on the same reference, a unique recording MBID, or
+   an unambiguous track title with compatible artist and catalog duration.
+   A number from a different release can help identify the source recording.
+   Different non-null recording IDs can correspond only when source and standard
+   are verified in the same group and their actual tracks have matching full
+   titles, compatible credits, known catalog lengths within three seconds, and
+   unique plausible counterparts in both lists. Alternate performance or edit
+   qualifiers and medleys remain pending. Repeated positions need evidence that
+   identifies a particular position. On the nine-track digital *American Idiot*,
+   “Holiday / Boulevard of Broken Dreams” spans two of the 13 CD positions.
+   A play of the pair stays pending against that CD, as does a play of one half
+   against a pinned combined position. Neither case establishes a whole position.
+   A corroborated source track with no plausible position on the standard
+   resolves as a bonus with no coverage credit. Unknown or ambiguous tracks
+   remain due for resolution. Apply the 90%/48-hour rule to the standard.
 
 A known group without a usable tracklist can be displayed but cannot establish
 automatic completion. A known non-Album group remains in song history without
@@ -405,26 +418,28 @@ qualifying as an automatic album listen.
 
 ### Storage, reuse and lookup limits
 
-`albums.release_mbid`/`tracklist_json` hold one shared default. An attempt's existing
-release/list columns can hold a verified alternative; no edition table is added.
-Record the selected group/release, representative-versus-verified basis and reasons
-in event `resolution_json`. A verified provider cache entry may retain the provider's
-release MBID without replacing the album default. Text cache entries remain candidates
-until accepted with the current evidence. Provider associations are shared only
-after verification, never from private overrides.
+`albums.release_mbid`/`tracklist_json` hold the shared standard. Attempts copy
+those fields when created. Record the selected reference, any verified source
+release ID, any matched position and the reason in event `resolution_json`.
+Source and reference recording IDs remain separate evidence in that JSON;
+correspondence does not assert recording identity or create a shared recording
+mapping. Source track evidence is used during lookup. A verified provider cache entry may
+retain a uniquely associated source release MBID. Text entries remain candidates
+until accepted with current evidence. Only verified public associations can
+populate shared provider caches.
 
 Coalesce lookups by provider album ID or versioned text query and by release MBID.
-Reuse saved references and caches; retain bounded candidate/fetch budgets, counting
-attempted fetches even when they return no usable payload. Stop when a reference is
-accepted or ambiguity cannot be resolved within budget. A network failure or truncated
-search is not a cached no-match. Fetch artwork after selection, outside write
-transactions, and revalidate accepted inputs at commit. No per-play lookup or
-continuous successful-mapping recheck is required.
+Reuse saved references and caches. Bound candidate and fetch attempts, including
+failed fetches. An unfinished reference browse keeps its next offset, seen
+release IDs and candidate sort keys in event resolution JSON. Rejected full
+releases are skipped when validation resumes. Truncated searches and unusable provider responses stay pending
+when they cannot establish a match. Fetch outside write transactions and
+revalidate inputs at commit. Requested refresh is the way to revisit a usable
+stored standard.
 
-For *In Rainbows*, generic reports reuse its standard reference; a verified
-same-program reissue can reuse that list after alignment. A verified expanded
-edition with extra tracks pins its own list for a new attempt. Shared songs alone
-do not justify substituting the shorter list for an identified expanded edition.
+For *In Rainbows*, tracks shared by the ordinary album and an expanded release
+can fill the same standard positions. Verified expanded-release tracks outside
+the standard remain available in song history without changing coverage.
 
 Implementation starting points: [Albumary search and selection](../backend/app/services/metadata/lookup.py),
 [existing scoring](../backend/app/services/metadata/scoring.py),
@@ -433,27 +448,23 @@ and [preferred-release ordering](https://github.com/metabrainz/listenbrainz-serv
 
 ### Association and refresh behavior
 
-Store the current album association and explanation on each event's resolution
-fields. Compatible events from different feeds can form one attempt, independent
-of receipt IDs, when they fit the same reference edition/list. A verified alternative
-may establish a new attempt as above; evidence incompatible with an existing pinned
-list stays pending/review rather than being forced into it. Shared text lookup returns candidates; private overrides cannot
-install shared provider associations. Additional source evidence from a duplicate
-report is intentionally ignored, so the first report may remain unresolved until
-normal metadata lookup or an explicit correction supplies enough information.
+Store the current album association and explanation on each event. Compatible
+events from different feeds or releases can form one attempt using the same
+standard reference. A duplicate report keeps the original source evidence.
+Shared text lookup returns candidates, and private overrides stay profile-scoped.
 
-No continuous MusicBrainz checking. On a requested or necessary fetch, update
-usable descriptive metadata and current tracklist on `albums`. Do not silently
-switch to a different MusicBrainz entity, overwrite usable data with a failed
-lookup, or update snapshots already copied into attempts. A new attempt uses the
-current default or its verified alternative. Discovering an alternative for a listen
-does not replace the shared default; an accepted requested refresh may update that
-default for future attempts. Completed listens remain recorded regardless of
-later metadata edits. Full historical recalculation/repair and immutable chains
-proving every former matching decision are outside this initial design.
+A requested or necessary fetch can update usable descriptive metadata and the
+current reference on `albums`. A Spotify URL supplied for refresh must verify
+the same release group. A successful refresh can change the standard for future
+attempts. A refresh without a usable standard preserves the saved reference.
+Existing snapshots and completed history remain intact. Full historical
+recalculation/repair and immutable chains proving every former matching decision
+are outside this initial design.
 
 ## Completion, repeat windows and owner removal
 
+Only events matched to eligible standard positions can seed attempts or earn
+coverage. Resolved bonus tracks remain in song history with no matched position.
 Cumulative distinct credited positions must reach 90% inside the inclusive 48 hours
 from the first eligible matched event. Use an integer threshold test, not rounded
 percentages. Before qualification, `1–8, 1, 2, 9` on a ten-position list qualifies;
@@ -643,10 +654,9 @@ promote old text-cache entries into verified provider associations.
   remains pending; exact duplicates cannot quietly replace original claims.
 - Metadata refresh changes the album's current JSON only; open/completed attempts
   keep their own snapshot. Same MBID with changed content does not change history.
-- Generic album reports reuse the saved reference; verified different programs can
-  pin an alternative on a new eligible attempt without changing the default or old
-  attempts. Artwork, credits and completion percentage do not choose album identity
-  or its reference list. Conflicting album/edition evidence remains unresolved.
+- Standard and deluxe reports share the saved standard reference and eligible
+  positions. Verified bonus tracks earn zero coverage. Distinct release-group
+  claims and ambiguous standard positions remain unresolved.
 - Owner removal suppresses the same identifiable events on replay while later
   performances remain eligible. Duplicate imports cannot resurrect the removed
   listen. Profile purge and album removal respect foreign keys and user scoping.
@@ -677,8 +687,8 @@ unified initial library origin, derived progress, revisable unpublished windows,
 unified ingestion, retained-event exclusion, deferred recording catalog, typed album
 cache consolidation, separate automatic/manual recording mappings and inherited
 qualitative match types are all encoded above. No review-list item is waiting on
-another design investigation. The album/release selection order, verified-alternative
-handling and reuse rules are encoded above. Schema and migration implementation are
+another design investigation. The standard reference selection and reuse rules
+are encoded above. Schema and migration implementation are
 complete for Phase 2; application integration remains in the subsequent phases.
 
-Runtime cache writes accept typed public candidate identities only (canonical group and optional release UUIDs), serialized by the repository. Migrated legacy candidate JSON has a different shape and must be verified by the Phase 4 resolver; reads do not automatically trust it. Native replay equality sorts object keys and distinguishes JSON booleans and numbers, including integer versus floating-point representations.
+Runtime cache writes accept typed public candidate identities only (canonical group and optional release UUIDs), serialized by the repository. Migrated legacy candidate JSON has a different shape and is reverified by the matching workflow; reads do not automatically trust it. Native replay equality sorts object keys and distinguishes JSON booleans and numbers, including integer versus floating-point representations.

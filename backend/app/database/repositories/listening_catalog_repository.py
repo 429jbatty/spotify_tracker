@@ -2,11 +2,12 @@
 
 from dataclasses import dataclass
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.sqlite import insert
 
 from backend.app.database.listening_validation import integer, nonblank, object_json, track_positions, uuid_text
 from backend.app.database.models.listening import AlbumLookupCache, ListeningAlbum
+from .album_records import album_display_key
 from .listening.transaction import require_write
 
 
@@ -195,3 +196,52 @@ class ListeningCatalogRepository:
             Migrated legacy JSON has a different shape and must be verified by the resolver.
         """
         return self.session.get(AlbumLookupCache, (kind, query_key))
+
+    def shared_group(self, group_mbid):
+        """Find the single shared album for a verified release group.
+
+        Args:
+            group_mbid: Canonical public MusicBrainz release-group identifier.
+        """
+        return self.session.scalar(select(ListeningAlbum).where(ListeningAlbum.release_group_mbid == group_mbid))
+
+    def shared_title(self, title, *, limit):
+        """Find shared title candidates only, keeping private rows out of identification.
+
+        Args:
+            title: Submitted album title used for bounded public candidate selection.
+            limit: Maximum number of results accepted for this bounded request.
+        """
+        return list(self.session.scalars(select(ListeningAlbum).where(
+            ListeningAlbum.owner_user_id.is_(None), func.lower(ListeningAlbum.name) == title.lower(),
+        ).order_by(ListeningAlbum.id).limit(limit)))
+
+    def update_description(self, row, *, description, image_url=None, now_us, canonical_names=False):
+        """Apply usable descriptive fields to one verified album.
+
+        Args:
+            row: Shared album already checked by the caller against the fetched group.
+            description: Public descriptive album fields projected from MusicBrainz.
+            image_url: Optional canonical remote front cover.
+            now_us: Update timestamp in UTC epoch microseconds.
+            canonical_names: Allow an explicit refresh to update names within the same group.
+        """
+        require_write(self.session)
+        if row.release_group_mbid != description["release_group_mbid"]:
+            raise ValueError("Description belongs to a different release group")
+        if canonical_names:
+            row.artist, row.name = description["artist"], description["name"]
+            row.album_key = album_display_key(row.artist, row.name)
+        for field in ("artist_mbid", "release_year", "release_month", "release_day", "label"):
+            if description.get(field) is not None:
+                setattr(row, field, description[field])
+        info = dict(row.metadata_json)
+        for field in ("primary_type", "secondary_types", "genres", "tags", "aliases", "artist_credit_names"):
+            if description.get(field):
+                info[field] = description[field]
+        row.metadata_json = info
+        if image_url:
+            row.image_url = image_url
+            row.remote_image_url = image_url
+        row.metadata_updated_at_us = integer(now_us)
+        self.session.flush()

@@ -1,4 +1,4 @@
-"""Resolve album metadata through MusicBrainz for catalog and import callers."""
+"""Resolve full MusicBrainz metadata for manual album creation."""
 
 from dataclasses import dataclass, replace
 
@@ -21,7 +21,6 @@ metadata_logger = structlog.get_logger(__name__)
 
 MATCH_ALGORITHM_VERSION = "musicbrainz-resolver-v2"
 CANONICAL_AUTO_APPLY_CONFIDENCE = 70
-IMPORT_MATCH_CONFIDENCE = 80
 RELEASE_GROUP_SEARCH_LIMIT = 25
 MAX_RELEASE_GROUPS_TO_EVALUATE = 6
 MAX_FULL_RELEASES_TO_LOAD = 18
@@ -72,9 +71,14 @@ def _safe_cover_art_url(release_mbid: str, release_group_mbid: str | None = None
 def _select_release_candidates(
     release_group_score: ReleaseGroupCandidate,
     *,
-    lookup_intent: str,
     remaining_full_release_budget: int,
 ) -> list[ReleaseCandidate]:
+    """Load and score releases from one ranked group within the lookup budget.
+
+    Args:
+        release_group_score: The group's identity and artist/title match scores.
+        remaining_full_release_budget: Number of additional full releases allowed.
+    """
     release_group = release_group_score.release_group
     release_summaries = mb.get_releases_for_group(release_group["id"])
 
@@ -95,11 +99,7 @@ def _select_release_candidates(
         full_release = mb.get_release_by_id(summary["id"])
         if not full_release:
             continue
-        image_url = (
-            _safe_cover_art_url(full_release["id"], release_group["id"])
-            if lookup_intent == "canonical"
-            else None
-        )
+        image_url = _safe_cover_art_url(full_release["id"], release_group["id"])
         release_score, release_reasons, release_warnings = score_full_release(
             full_release,
             summary,
@@ -128,18 +128,19 @@ def _select_release_candidates(
     return candidates
 
 
-def resolve_musicbrainz_candidate(
-    artist: str,
-    album: str,
-    *,
-    lookup_intent: str,
-) -> ReleaseCandidate | None:
+def resolve_musicbrainz_candidate(artist: str, album: str) -> ReleaseCandidate | None:
+    """Find the best release candidate through bounded artist/title search.
+
+    Args:
+        artist: Album artist supplied by the caller.
+        album: Album title supplied by the caller.
+    """
     candidates = mb.search_release_groups(
         artist,
         album,
         limit=RELEASE_GROUP_SEARCH_LIMIT,
     )
-    ranked_groups = rank_release_groups(candidates, artist, album, lookup_intent)
+    ranked_groups = rank_release_groups(candidates, artist, album)
     if not has_strong_release_group_candidate(ranked_groups):
         fallback_candidates = mb.search_release_groups_by_title(
             artist,
@@ -148,7 +149,7 @@ def resolve_musicbrainz_candidate(
         )
         if fallback_candidates:
             candidates = _merge_release_groups(candidates, fallback_candidates)
-            ranked_groups = rank_release_groups(candidates, artist, album, lookup_intent)
+            ranked_groups = rank_release_groups(candidates, artist, album)
     release_candidates: list[ReleaseCandidate] = []
     full_releases_loaded = 0
     for release_group_score in ranked_groups[:MAX_RELEASE_GROUPS_TO_EVALUATE]:
@@ -162,7 +163,6 @@ def resolve_musicbrainz_candidate(
         refreshed_group_score = replace(release_group_score, release_group=best_release_group)
         group_release_candidates = _select_release_candidates(
             refreshed_group_score,
-            lookup_intent=lookup_intent,
             remaining_full_release_budget=remaining,
         )
         full_releases_loaded += len(group_release_candidates)
@@ -212,10 +212,15 @@ def resolve_spotify_candidate(spotify_url: str) -> ReleaseCandidate | None:
     )
 
 
-def match_diagnostics(candidate: ReleaseCandidate, lookup_intent: str) -> dict:
+def match_diagnostics(candidate: ReleaseCandidate) -> dict:
+    """Describe the selected release and why it ranked highest.
+
+    Args:
+        candidate: The selected MusicBrainz release and its match evidence.
+    """
     return {
         "algorithm_version": MATCH_ALGORITHM_VERSION,
-        "lookup_intent": lookup_intent,
+        "lookup_intent": "canonical",
         "confidence": candidate.confidence,
         "release_group_score": round(candidate.release_group_score.score, 2),
         "release_score": round(candidate.release_score, 2),
@@ -225,33 +230,35 @@ def match_diagnostics(candidate: ReleaseCandidate, lookup_intent: str) -> dict:
         "warnings": list(dict.fromkeys(candidate.warnings))[:8],
     }
 
+
 def get_album_metadata(artist: str, album: str, spotify_url: str | None = None) -> dict:
-    return _lookup(artist, album, lookup_intent="canonical", spotify_url=spotify_url)
+    """Build a full album record from a Spotify URL match or artist/title search.
 
+    Args:
+        artist: Album artist supplied by the caller.
+        album: Album title supplied by the caller.
+        spotify_url: Optional Spotify album URL used for direct MusicBrainz lookup.
 
-def get_album_metadata_for_import_matching(artist: str, album: str) -> dict:
-    return _lookup(artist, album, lookup_intent="import_matching")
-
-
-def _lookup(artist: str, album: str, *, lookup_intent: str, spotify_url: str | None = None) -> dict:
+    Returns:
+        The album record with match diagnostics, or an empty dict on a miss.
+    """
     candidate = resolve_spotify_candidate(spotify_url) if spotify_url else None
     source = "spotify_url" if candidate is not None else "musicbrainz_search"
     if candidate is None:
-        candidate = resolve_musicbrainz_candidate(artist, album, lookup_intent=lookup_intent)
+        candidate = resolve_musicbrainz_candidate(artist, album)
 
     record = {}
     details = {
         "source": source,
         "outcome": "no_match" if candidate is None else "matched",
-        "intent": lookup_intent,
+        "intent": "canonical",
         "album_artist": artist,
         "album_title": album,
     }
     if candidate is not None:
         record = build_album_record(candidate.release_group, candidate.release, candidate.image_url)
-        record["_musicbrainz_match"] = match_diagnostics(candidate, lookup_intent)
+        record["_musicbrainz_match"] = match_diagnostics(candidate)
         details["confidence"] = candidate.confidence
 
-    log = metadata_logger.info if lookup_intent == "canonical" else metadata_logger.debug
-    log("metadata_lookup_completed", **details)
+    metadata_logger.info("metadata_lookup_completed", **details)
     return record

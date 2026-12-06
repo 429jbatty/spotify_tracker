@@ -183,7 +183,7 @@ class LastfmImport:
             snapshot: Source state captured by the dispatcher.
 
         Returns:
-            Source snapshot with the acquired marker committed.
+            Current event IDs and source snapshot with the acquired marker committed.
         """
         session = self.session
         username = receipt["username"]
@@ -209,7 +209,7 @@ class LastfmImport:
                 checkpoint=LastfmRange(high).checkpoint(),
                 progress={"phase": "acquired", "source_rows_reported": result.total_available}, import_status="running",
             )
-            return staged.snapshot
+            return staged
 
     def release_artifact(self, receipt):
         """Complete the cleanup step for a receipt with no local artifact.

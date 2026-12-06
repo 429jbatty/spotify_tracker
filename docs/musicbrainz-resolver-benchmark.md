@@ -1,8 +1,7 @@
 # MusicBrainz Resolver Benchmark
 
-Use this benchmark when you want to see whether the current bounded
-MusicBrainz resolver is selecting better metadata than the previous one-shot
-lookup.
+Use this benchmark to compare the bounded MusicBrainz resolver used by
+manual album creation with the previous one-shot lookup.
 
 Run it from the repo root:
 
@@ -32,7 +31,7 @@ It reports:
 - selected release-group MBID
 - expected release-group MBID
 - current resolver confidence
-- whether the current result would auto-apply at the canonical refresh threshold
+- whether the current result would auto-apply at the manual enrichment threshold
 - wrapper-call counts for search, release-group lookup, release browsing, full
   release loading, and cover art lookup
 - aggregate selection accuracy and safe auto-apply decisions

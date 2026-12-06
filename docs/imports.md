@@ -18,9 +18,14 @@ receipt. [Listening data model](listening-data-model-design.md#process)
   `GET /api/users/{user_slug}/imports/{id}/logs` reads the receipt lifecycle log.
 - `POST /api/users/{user_slug}/spotify/sync`, `make track` and `make track-all`
   use the Spotify connection workflow.
-- Phase 4 adds matching and phase 5 adds review and diagnostic routes backed by
+- Phase 4 matches retained events after acquisition; Phase 5 adds review and diagnostic routes backed by
   the new model. The previous review, diagnostic and import-undo endpoints have
   been removed.
+
+Matching runs after the receipt's acquisition commit and can retry independently
+of receipt or connection state. `listening/resolution.py` coordinates due work;
+`metadata/listening_lookup.py`, `recording_lookup.py` and `reference.py` share
+matching rules across sources. See [matching and retries](musicbrainz.md#listening-matching-phase-4).
 
 ## Backend module map
 

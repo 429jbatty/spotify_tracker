@@ -341,17 +341,90 @@ preflight owns an idle-session short read and returns hints only. Shared cache
 writes accept typed public identities; Phase 4 must verify migrated legacy cache
 JSON before using it instead of assuming the new runtime shape.
 
-## 4. Resolve recordings, albums, editions and positions
+## 4. Resolve recordings, albums and standard track positions
 
-Extend `services/metadata/lookup.py`, `scoring.py`, `refresh.py` and `clients/musicbrainz.py`. Keep recording mapping precedence and miss backoff separate from album identification. Verify upstream batch-response association and distinguish genuine misses from unavailable or truncated responses. Implement the design's [selection order](listening-data-model-design.md#selection-order): verify the release group, select the standard MusicBrainz reference independently of artwork, credits and attained coverage, then align events to eligible disc/track positions. A verified different program in the same group may supply a new attempt's pinned list. It does not replace the default or an existing snapshot.
+Use the design's [selection order](listening-data-model-design.md#selection-order).
+Verify the release group and use its standard MusicBrainz tracklist for all
+source editions. Match standard and deluxe plays to eligible disc/track positions
+and resolve verified bonus tracks without assigning a position. Keep recording
+mapping precedence and miss backoff separate from album identification. Verify
+upstream batch responses and distinguish complete misses from unavailable or
+truncated evidence.
 
 Reuse local references and typed provider/text caches. Bound candidate and fetch attempts, fetch outside transactions and revalidate at commit. Keep private corrections profile-scoped. Extend the existing scheduled job with a bounded due-work pass independent of Spotify credentials, connection state and receipt status; select unresolved events by status and `next_check_us`. Save resolution, affected-window rebuild and publication atomically after rechecking inputs. A crash before commit leaves work due; resolved trailing plays do not retry indefinitely. Requested refresh remains explicit, with no continuous metadata checking.
 
-**Exit:** fixture lookups cover conflicting claims, compilations, repeated recordings, expanded editions, transient failures and cache reuse across profiles without private leakage. Exercise a completed Last.fm import without Spotify through a metadata outage, restart and successful retry, including a crash before publication and late evidence for an expired unpublished attempt. A requested refresh can change future defaults while earlier snapshots remain byte-for-byte stable.
+**Exit:** fixture lookups cover different-group conflicts, compilations, repeated recordings, shared standard coverage, bonus tracks, transient failures and cache reuse across profiles without private leakage. Exercise a completed Last.fm import without Spotify through a metadata outage, restart and successful retry, including a crash before publication and late evidence for an expired unpublished attempt. A requested refresh can change future defaults while earlier snapshots remain byte-for-byte stable.
+
+### Phase 4 implementation checkpoint
+
+Implemented in `listening/resolution.py` and `resolution_inputs.py`, composed
+with `metadata/listening_lookup.py`, `recording_lookup.py`, `reference.py`,
+`refresh.py`, and the MusicBrainz/optional ListenBrainz clients.
+
+- All three sources invoke matching after their raw checkpoint. Scheduled due
+  work runs without a Spotify connection and prioritizes new acquisition IDs.
+- Short read snapshots → off-lock provider work → locked input/dependency
+  revalidation. Strongly retained ORM objects are reloaded before validation.
+  Album-derived recording evidence stays attached to its own plan's fences.
+- Group identification precedes selection of the standard reference and
+  track-position matching. Full titles and aliases take priority over marketing
+  suffix normalization. Same-group release IDs can support matches on the
+  standard, and corroborated bonus tracks resolve without credit. Ambiguous
+  positions remain pending. Late events reuse the profile's pinned standard
+  after a refresh.
+- Per pass: 100 due events, 24 MusicBrainz calls including failures, optional one
+  ListenBrainz batch of 50 public music-text queries. Up to six new standard
+  reference candidates per event. Unresolved scans retain compact candidate sort keys, browse offsets and rejected IDs
+  for continuation; a complete browse precedes selection. Date precedes the
+  published ListenBrainz format priority; partial dates compare at their latest
+  possible day. Combined/split tracks remain pending in both directions.
+  Empty optional LB responses do not create negative mappings. Its internal
+  server matcher is infrastructure-dependent; the ordinary MB fallback needs
+  no new token or service.
+- Explicit same-group refresh preserves history, profile data, usable omitted
+  fields and existing snapshots. No continuous metadata checking or album merge.
+
+**Phase boundary:** `prepare_resolution_batch` / `apply_resolution_batch` save
+matched evidence and return affected `(user_id, album_id)` pairs. Phase 5 must
+rebuild and publish them in the *same* caller-owned `listening_write`, then switch
+remaining library/API consumers and startup to `0005`. This checkpoint does not
+publish completed listens or make the whole application ready for deployment.
+
+**Validation:** The latest focused resolution and provider-boundary suite passes
+58 tests with outbound networking blocked. The full `make test` run exercises
+448 tests with 2 failures, 33 error reports and 1 skip; all 35 named failures and
+errors match the existing baseline. They exercise old-schema startup/API paths
+and legacy refresh/operator fixtures that still expect the replaced refresh
+helper, old schema or album merging; convert them with Phase 5. Target-schema
+refresh tests cover history/feedback preservation, failed lookups,
+ownership/reference changes and pinned snapshots. Independent Sol and Astra
+reviews informed the final matching and reference-selection rules; the parent
+reviewed the implementations and verified the real-data walkthrough. Combined
+track coverage remains explicitly deferred, with no partial or bonus credit.
+
+### Real-data review findings
+
+The code-generated walkthrough now replays actual Spotify export and live-poll
+reports plus captured MusicBrainz HTTP responses. It exposes these matching
+outcomes without manufacturing successful examples:
+
+- *American Idiot* matches a plain Album and Single by Green Day. Confirmed
+  matching canonical identity now selects the Album; the title track matches
+  position 1 on the real standard release. *Shoplifter* remains pending because
+  the export provides no release identity and its track is not corroborated.
+  Four paired tracks on the nine-track digital edition span eight CD positions.
+  Split/combined coverage is deferred because each event credits one whole
+  position. These plays stay pending against the incompatible reference.
+- *Electric Relaxation* matches track 8 of the original 14-track US CD by
+  recording MBID. The previously selected 15-track vinyl can still be pinned
+  on an older attempt. There the verified correspondence uses disc 2, track 1
+  while retaining the different source and reference recording IDs.
+
+Last.fm capture was blocked by the configured key's provider-side Pro requirement.
 
 ## 5. Publish completion and convert existing user flows
 
-Implement the [window and removal rules](listening-data-model-design.md#completion-repeat-windows-and-owner-removal) in the common workflow. Rebuild affected unpublished windows from time-ordered eligible events under lock. Derive distinct coverage from credited links and the pinned list. At first crossing, publish links, attempt, listen and initial membership provenance atomically. Keep the published prefix sealed. Test inclusive 48-hour boundaries, integer 90% crossing, late events, restarts, ties, independent repeats and mixed-source coverage.
+Implement the [window and removal rules](listening-data-model-design.md#completion-repeat-windows-and-owner-removal) in the common workflow. Rebuild affected unpublished windows under lock from time-ordered events matched to eligible positions on the pinned standard. A resolved bonus event has no standard position and supplies no attempt start or coverage. Derive distinct coverage from credited links and the pinned list. At first crossing, publish links, attempt, listen and initial membership provenance atomically. Keep the published prefix sealed. Test inclusive 48-hour boundaries, integer 90% crossing, late events, restarts, ties, independent repeats and mixed-source coverage.
 
 Switch tracking and both imports to this single completion writer. Adapt `services/library/`, import review/history, public activity and profile queries, route schemas, `frontend/src/services/albumApi.js` and `albumNormalizer.jsx` together. Preserve current progress, manual entry, review, edit, history and totals under the agreed semantics, including removal of import undo. Address listens by ID where timestamp-only delete/edit would be ambiguous. Check profile authorization and private-album visibility in public, catalog and credit consumers. Receipt cleanup and disconnect retain listening history. Explicit owner removal suppresses contributing events, marks the attempt removed and deletes the listen atomically. Legacy and manual listens have no attempt or contributing events to suppress. Album removal and profile purge respect ownership and dependency order.
 
