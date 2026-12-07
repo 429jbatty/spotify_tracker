@@ -4,6 +4,84 @@ The repo includes native Debian/Ubuntu LXC deployment templates under
 `deploy/`. The deployment runs FastAPI with systemd, runs tracking through a
 systemd timer, serves the built frontend, and uses Caddy as the web server.
 
+## Start here: the listening-model production upgrade
+
+This section is the handoff for a human or a new AI session. Read the detailed
+[cutover commands](#listening-model-cutover-to-0005) in this same file before
+running them. The implementation history is not needed to perform the upgrade.
+
+**Current state:** implementation and isolated rehearsals passed; production has
+not been upgraded. Merge the reviewed PR into `main` first. There is no automatic
+deployment on merge. Production is expected at Alembic `0001`; verify this rather
+than assuming the old backup's revision. That backup was unversioned and needed
+separate adoption. Do not stamp an unknown database.
+
+**Scope:** a planned outage is acceptable, along with restarting incomplete album
+progress and a small listening-data gap if recovery is needed. Existing completed
+history must survive. Aim for a quiet window; allow extra time beyond 20 minutes
+for backups, builds and disk I/O. Do not run parallel old/new applications.
+
+| Order | Action | Check before continuing |
+| --- | --- | --- |
+| 1 | Identify the application server, configured database/media paths, old code commit, and reviewed new full commit ID. | The app was last located in NUC container `105`, at `/opt/spotify_tracker`. Verify this; do not run app service commands on the Proxmox host. Freeze `main` during cutover because `prepare` pulls its upstream. |
+| 2 | Stop the API and tracking timer, wait for the worker to drain, and stop standalone writers. Keep public/direct write ingress closed until completion. | Worker is inactive/failed with no queued job. The site is offline. |
+| 3 | Create the complete private recovery bundle below, before changing code or schema. | Backup opens, integrity/FK checks pass, archives can be read, and there is enough disk for artwork plus multiple database copies. |
+| 4 | Check out the reviewed new release using the bootstrap commands below. | Exact commit and upstream match; working tree is clean. **Never invoke the old deployment script**, even with `prepare`. |
+| 5 | Run `sudo ./deploy/deploy.sh prepare`. | It finishes at `0005`, records `prepared`, and leaves services stopped. |
+| 6 | Run `sudo ./deploy/deploy.sh verify`. | Preservation/integrity checks pass and checkpoint records `verified`. Review the private results. Do not change code, configuration or database afterward. |
+| 7 | Run `sudo ./deploy/deploy.sh resume`. | API health passes, timer starts, checkpoint records `resumed`. Then reopen ingress and inspect representative profile history and import state. |
+
+### What to save in the recovery bundle
+
+Use a new private directory outside the checkout on a volume with enough space.
+Record its absolute path. Create the bundle while **all writers are stopped**:
+
+- A consistent SQLite backup made through SQLite's backup API or `.backup`, not
+  a bare copy of a potentially WAL-backed file. Record the source path/revision;
+  open the backup and check integrity and foreign keys.
+- The old full Git commit ID and a code archive; preserve the old frontend build
+  and Python environment as well, so rollback does not depend on rebuilding them.
+- A complete copy/archive of configured `MEDIA_DIR`, including artwork. Check
+  extracted file counts/checksums. A single restored image has been rehearsed;
+  a complete media restore still needs verification.
+- Protected configuration, including `.env`, and any pre-existing checkpoint
+  directory. Keep permissions private; never paste credentials into chat/Git.
+- A short manifest: paths, code revision, archive checksums and validation results.
+  Add the new `data/listening-cutover` evidence after prepare/verify, labeled as
+  evidence for the new attempt rather than state belonging to the old database.
+
+### If interrupted, or continuing in a new AI session
+
+First inspect service status, database revision and the private checkpoint's
+`stage`; do not blindly repeat commands or edit `state.json`.
+
+| Observed state | Next action |
+| --- | --- |
+| No checkpoint; original database still `0001` | Confirm writers stopped and recovery bundle complete; follow bootstrap/prepare. |
+| `backed_up`, or any interrupted/failed prepare | Keep services stopped. Preserve evidence, inspect the failure and restore the matching old database/code before attempting a fresh prepare. Do not rerun prepare over partial state. |
+| `prepared`, database `0005` | Run `verify`; proceed only if it passes. |
+| `verified` | Run `resume`; it rechecks bindings and refuses changed inputs. |
+| `resumed` | Do not run cutover again. Check health/history/timer; subsequent routine deployments use the ordinary deployment command. |
+| State, revision or service status disagree | Keep writers stopped and investigate or restore. Do not manufacture a success marker. |
+
+For rollback: stop API/timer/worker and standalone writers again, retain the
+failed database/checkpoint for diagnosis, restore the old SQLite backup **through
+SQLite**, and restore its matching code, environment, frontend and media. The
+[recovery commands](#recover-a-failed-deployment) below show database restoration.
+Keep failed-attempt evidence separate; never pair its verified marker with the
+restored old database. Check integrity, foreign keys and representative reads
+before restarting the old services. Before retrying cutover, preserve and move
+the failed checkpoint directory aside so a fresh prepare can create its own state.
+Restoring the old backup discards later writes; the owner accepts a small gap. Do not attempt an Alembic downgrade as a
+replacement for restoring the bundle.
+
+The rehearsals covered the full backup migration, real Spotify ingestion/replay,
+cached-data completion, queued-import recovery, API/browser history checks,
+representative restoration, and the actual script with simulated services.
+Private evidence is on the NUC under
+`/mnt/proxmox-usb-backup/albumary-phase6-rehearsal-20261206/`.
+No full-history MusicBrainz run is required to deploy.
+
 ## Layout
 
 Recommended server checkout:
