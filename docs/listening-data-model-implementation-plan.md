@@ -2,7 +2,7 @@
 
 The [design](listening-data-model-design.md) defines the behavior and constraints. The six phases build **one feature on this branch**, not six independently deployable releases. The app may be temporarily broken between phases. Do not maintain parallel legacy/new behavior, dual writes, compatibility adapters or extra tests solely to keep intermediate checkpoints runnable. Replace old paths directly as integration progresses.
 
-Preserve existing production data through the migration, and release the completed migrations, API, import workers and tracking jobs together after rehearsal. Production remains untouched during development. Phase 2's opt-in migration and `0004` startup pin describe temporary scaffolding already present, not an architectural requirement: remove or replace them when useful during integration, without waiting for every phase to finish.
+Preserve existing production data through the migration, and release the completed migrations, API, import workers and tracking jobs together after rehearsal. Production remains untouched during development. Phase 5 replaces the temporary startup pin with the `0005` runtime. The application initializer and current Alembic environment acknowledge the supported frozen migration.
 
 | Phase | Depends on | Result |
 | --- | --- | --- |
@@ -123,10 +123,9 @@ it records hashes of every frozen migration source. No production upgrade occurr
 Implementation: opt-in revision `0005` and frozen `migrations/listening_v1/`;
 target ORM registry `models/listening/`; source/event/attempt, catalog/library and
 recording-mapping repositories. `listening_write` owns the SQLite lock/transaction.
-At this checkpoint, startup is pinned to `0004` and ordinary `upgrade head`
-refuses the staged revision. These are temporary guards, not required legacy
-support. Later phases can remove them and switch directly to the target registry
-as needed; keeping intermediate application startup working is not an exit criterion.
+The Phase 2 checkpoint pinned application startup to `0004`. Phase 5 uses
+the target registry for startup and the current Alembic environment supports
+ordinary upgrades through `0005`.
 
 Existing migration tests retain their engine/rollback assertions against supported
 `0004` or isolated synthetic revisions. New target tests exercise `0005` explicitly,
@@ -210,8 +209,8 @@ not a deployable end-to-end application: phases 3–5 still wire workflows/API/U
 ## 3. Route the three acquisition paths through one contract
 
 **Status: implemented on the target schema.** The three public acquisition
-paths write first-origin song events. The complete application remains pinned
-to `0004` while the album and review flows await phases 4 and 5.
+paths write first-origin song events. The Phase 5 checkpoint below records the
+integration with matching and completion.
 
 The manual Spotify route uses `SpotifyPoll` through `sync_owned_spotify`.
 The generic scheduler in `services/tracking/entrypoints.py` selects exact
@@ -304,7 +303,7 @@ native names do not require catalog access.
 The acquisition package shrank from 22 Python files to eight, including the
 package marker. The retired candidate engine, Spotify-denominator completion,
 review/diagnostic handlers and old import repositories were removed. Phase 5
-will restore review and diagnostics using the new event and attempt model.
+restores actionable review from retained events and receipt data.
 The retained Spotify archive parser and credentials support the new acquisition
 entry points. Last.fm transport lives in `clients/lastfm.py`; I/O-free provider
 conversions live in `services/listening/adapters/`. Repositories own SQLite-sized
@@ -424,30 +423,85 @@ Last.fm capture was blocked by the configured key's provider-side Pro requiremen
 
 ## 5. Publish completion and convert existing user flows
 
-Implement the [window and removal rules](listening-data-model-design.md#completion-repeat-windows-and-owner-removal) in the common workflow. Rebuild affected unpublished windows under lock from time-ordered events matched to eligible positions on the pinned standard. A resolved bonus event has no standard position and supplies no attempt start or coverage. Derive distinct coverage from credited links and the pinned list. At first crossing, publish links, attempt, listen and initial membership provenance atomically. Keep the published prefix sealed. Test inclusive 48-hour boundaries, integer 90% crossing, late events, restarts, ties, independent repeats and mixed-source coverage.
+**Status: complete on the development branch.** Runtime integration, focused
+review and local validation passed. Production rehearsal and deployment belong
+to Phase 6.
 
-Switch tracking and both imports to this single completion writer. Adapt `services/library/`, import review/history, public activity and profile queries, route schemas, `frontend/src/services/albumApi.js` and `albumNormalizer.jsx` together. Preserve current progress, manual entry, review, edit, history and totals under the agreed semantics, including removal of import undo. Address listens by ID where timestamp-only delete/edit would be ambiguous. Check profile authorization and private-album visibility in public, catalog and credit consumers. Receipt cleanup and disconnect retain listening history. Explicit owner removal suppresses contributing events, marks the attempt removed and deletes the listen atomically. Legacy and manual listens have no attempt or contributing events to suppress. Album removal and profile purge respect ownership and dependency order.
+`services/listening/completion.py` implements the
+[window and removal rules](listening-data-model-design.md#completion-repeat-windows-and-owner-removal).
+Live Spotify polling, Spotify ZIP imports, Last.fm imports and the scheduled
+due-event pass use the same caller-owned `listening_write` to apply revalidated
+resolution, rebuild affected unpublished windows and publish qualifying history.
+The shared pure `backend/app/listening_rules.py` owns runtime coverage, window
+and repeat policy. The attempt repository queries eligible evidence and derived
+coverage. The library repository validates persisted publication invariants and seals the credited prefix and creates its listen and first
+membership origin in that transaction. Published and removed attempts retain
+their evidence. Late evidence can update expired unpublished windows. Normal
+owner progress reads only current windows.
 
-Keep the album-state/export dictionary shape but key records by album ID. Convert
-recent-listen references, frontend links/editor selection and exact operator lookups
-together; ambiguous name searches require selection. Validate that two distinct
-same-name albums both survive API serialization, export and independent UI actions.
+Resolution chooses the earliest compatible pinned attempt when windows
+overlap. Saved position evidence identifies the exact reference snapshot so a
+MusicBrainz correction under the same release MBID cannot reuse a stale slot.
+The migration replay guard considers credited events' original Spotify album
+IDs and submitted names. A held import prefix remains actionable in receipt review.
+A later first-position restart can still qualify when its own evidence clears
+the guard.
 
-Do not implement album merging in the MVP, even for manual/legacy listens. Remove
-the conditional merge UI and reject backend merge requests; disable implicit merge
-in `AlbumLibrary.replace_metadata()` and prevent the dedupe maintenance path from
-invoking it. Enforce the policy at the common repository operation as well as the
-HTTP boundary so alternate callers cannot bypass it. Identity collisions from edits
-or refreshes return a conflict without changing the original album or history.
-Test rejection through API, refresh and maintenance paths, plus continued support
-for same-identity metadata edits. Phase 1's reviewed migration crosswalk is separate
-from runtime merge behavior.
+The API, worker and operator paths use one `0005` registry. Profile state and
+export keep their dictionary shape with album ID keys. Recent references and
+operator targets use those IDs. History entries carry listen IDs and precision.
+Owners can edit manual and legacy dates, with original legacy provenance
+retained. Automatic timestamps stay fixed to their qualifying crossings.
+Removal by listen ID suppresses its automatic evidence and seals the removal.
+Membership changes and profile purge preserve other owners and shared catalog
+identity. Unresolved private albums appear in owner views and exports.
 
-**Exit:** exercise these flows end to end, including concurrent publication, removal followed by replay, and fresh distinct listening. Inspect failure paths and re-read persisted state. Run `make test` and, from `frontend/`, `npm run build` and `npm run lint`. Evaluate existing assertions against the design and explain material replacements. Update the existing backend, import and deployment guides where runtime behavior changes.
+Import history derives pending work, conflicts and published contribution from
+retained evidence. Receipt review exposes current conflicts and actionable
+migrated candidates under scoped IDs with original dates and diagnostics.
+Dismissal retains the original report and any sealed history. Receipt artifact
+cleanup and Spotify disconnect preserve listening data.
+
+Removed the conditional merge UI, timestamp-addressed listen mutations,
+aggregate tracking reads, old catalog and library persistence, the former
+metadata selector and its unused provider wrappers and edition-scoring helpers,
+and merge/remediation commands that used the retired model.
+Merge requests receive a conflict at the API and repository boundaries. A
+metadata edit or refresh that would reuse another album identity fails without
+moving history. Exact selection for maintenance uses album IDs, with ambiguity
+reported for name searches.
+
+### Validation
+
+- Network-blocked `make test` passed all 382 backend tests. Coverage includes
+  inclusive 48-hour windows, integer 90-percent qualification, mixed sources,
+  reanchoring, competing pinned references, corrected tracklists, replay,
+  atomic resolution/publication rollback and concurrent publication. Additional
+  cases exercise trailing plays, close restarts, late completion, window splitting
+  and exact threshold/end boundaries.
+- Frontend tests passed all 110 cases. Build and lint passed. The build
+  reported the existing chunk-size advisory. API and frontend coverage exercises
+  same-name albums, duplicate listen dates, historical date precision, scoped
+  review, owner actions and private visibility.
+- A fresh temporary database passed ordinary `alembic upgrade head`, repeated
+  upgrade, `alembic check` and SQLite integrity and foreign-key checks. Populated
+  upgrade and rollback are covered by the migration fixtures.
+- The local walkthrough regenerated six examples and 31 steps from retained
+  captures with zero live MusicBrainz requests. Its private output remains in
+  the local review directory.
+
+The suite dropped retired fallback resolver, merge, globally unique display
+key and aggregate-table scenarios. Their retained business coverage moved to
+the current source workflows, pinned-reference and completion tests, ID-scoped
+library and refresh tests, review fixtures, and schema/migration coverage.
+Artwork, contributor, public activity, authorization and logging tests now
+use the current registry. The obsolete Spotify URL fallback logging test was
+removed with that unused SDK wrapper; current provider-failure and retry-log
+coverage remains.
 
 ## 6. Rehearse and deploy one compatible release
 
-Follow the [deployment procedure](deployment.md) on an isolated copy of a verified production backup. Disable real provider calls and credentials for rehearsal. Run preflight, upgrade with `./.venv/bin/python -m alembic upgrade head` against the copy, rerun initialization and compare phase 1's inventory. Require `PRAGMA integrity_check` to return `ok` and `PRAGMA foreign_key_check` to return no rows. Rehearse representative profile reads, preserved reviews, historical replay, new publication and backup restoration. Record runtime, temporary disk requirements, exceptions and recovery time.
+Follow the [deployment procedure](deployment.md) on an isolated copy of a verified production backup. Disable real provider calls and credentials for rehearsal. Run preflight, upgrade the offline copy using `./.venv/bin/python -m alembic upgrade head`, rerun compatible initialization and compare Phase 1's inventory. Require `PRAGMA integrity_check` to return `ok` and `PRAGMA foreign_key_check` to return no rows. Rehearse representative profile reads, preserved reviews, historical replay, new publication and backup restoration. Record runtime, temporary disk requirements, exceptions and recovery time.
 
 At deployment, quiesce API, timer, running worker, imports, artwork maintenance and
 standalone writers; gate public and direct write ingress. Take and verify a fresh

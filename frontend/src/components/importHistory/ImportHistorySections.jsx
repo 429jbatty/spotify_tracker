@@ -4,7 +4,6 @@ import {
   FileArchive,
   History,
   RefreshCcw,
-  Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -228,10 +227,8 @@ export function ActiveImportStatus({ activeImport, pendingCommit }) {
 export function ImportHistoryList({
   history,
   loadingHistory,
-  pendingDeleteImportId,
   expandedLogIds,
   onRefresh,
-  onDelete,
   onToggleAdvanced,
 }) {
   return (
@@ -254,9 +251,7 @@ export function ImportHistoryList({
             <ImportHistoryRow
               key={item.id}
               item={item}
-              pendingDeleteImportId={pendingDeleteImportId}
               expanded={Boolean(expandedLogIds[item.id])}
-              onDelete={onDelete}
               onToggleAdvanced={onToggleAdvanced}
             />
           ))}
@@ -270,9 +265,7 @@ export function ImportHistoryList({
 
 function ImportHistoryRow({
   item,
-  pendingDeleteImportId,
   expanded,
-  onDelete,
   onToggleAdvanced,
 }) {
   const isActive = !["completed", "failed"].includes(item.status);
@@ -297,22 +290,6 @@ function ImportHistoryRow({
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <History className="size-3.5" />
           <span>{formatImportDate(item.completed_at || item.started_at)}</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="size-8 text-muted-foreground hover:text-destructive"
-            disabled={isActive || pendingDeleteImportId === item.id}
-            onClick={() => onDelete(item)}
-            aria-label={
-              isActive
-                ? `Import ${item.session_name || item.source} is still running`
-                : `Delete import ${item.session_name || item.source}`
-            }
-            title={isActive ? "Wait for this import to finish before deleting it." : "Delete import"}
-          >
-            <Trash2 className="size-4" />
-          </Button>
         </div>
       </div>
 
@@ -355,178 +332,51 @@ function ImportHistoryRow({
   );
 }
 
-export function ReviewQueue({
-  reviewItems,
-  resolveMode,
-  setResolveModeById,
-  existingSearchById,
-  setExistingSearchById,
-  selectedExistingAlbumById,
-  setSelectedExistingAlbumById,
-  existingMatches,
-  createForm,
-  updateCreateForm,
-  pendingResolveId,
-  onResolve,
-}) {
-  return (
-    <section className="rounded-xl border border-border/70 bg-card p-5">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium text-foreground">Unresolved sessions</p>
-          <p className="text-xs text-muted-foreground">
-            {reviewItems.length
-              ? `${reviewItems.length.toLocaleString()} need a match before they can be added.`
-              : "No sessions need review."}
-          </p>
-        </div>
-        {reviewItems.length ? <Badge variant="outline">{reviewItems.length}</Badge> : null}
-      </div>
-
-      {reviewItems.length ? (
-        <div className="mt-4 flex flex-col gap-3">
-          {reviewItems.map((item) => (
-            <ReviewQueueItem
-              key={item.id}
-              item={item}
-              resolveMode={resolveMode}
-              setResolveModeById={setResolveModeById}
-              existingSearchById={existingSearchById}
-              setExistingSearchById={setExistingSearchById}
-              selectedExistingAlbumById={selectedExistingAlbumById}
-              setSelectedExistingAlbumById={setSelectedExistingAlbumById}
-              existingMatches={existingMatches}
-              createForm={createForm}
-              updateCreateForm={updateCreateForm}
-              pendingResolveId={pendingResolveId}
-              onResolve={onResolve}
-            />
-          ))}
-        </div>
-      ) : null}
-    </section>
-  );
+function reviewDate(item) {
+  if (!item.listened_at) return null;
+  if (item.review_ref || item.precision !== "timestamp") return item.listened_at;
+  return new Date(item.listened_at).toLocaleString();
 }
 
-function ReviewQueueItem({
-  item,
-  resolveMode,
-  setResolveModeById,
-  existingSearchById,
-  setExistingSearchById,
-  selectedExistingAlbumById,
-  setSelectedExistingAlbumById,
-  existingMatches,
-  createForm,
-  updateCreateForm,
-  pendingResolveId,
-  onResolve,
-}) {
+function reviewReason(item) {
+  if (item.diagnostic) return item.diagnostic;
+  if (item.reason === "legacy_overlap") {
+    return "This event may already be represented in your existing listen history.";
+  }
+  if (item.reason === "legacy_candidate_review") return "This migrated candidate needs review.";
+  return item.reason.replaceAll("_", " ");
+}
+
+export function ReviewQueue({ reviewItems, pendingResolveId, onResolve }) {
   return (
-    <article className="rounded-lg border border-border/70 bg-background p-4">
-      <p className="text-sm font-medium text-foreground">
-        {item.artist}
-        {item.album ? ` - ${item.album}` : item.track ? ` - ${item.track}` : ""}
+    <section className="rounded-xl border border-border/70 bg-card p-5">
+      <p className="text-sm font-medium text-foreground">Listening conflicts</p>
+      <p className="text-xs text-muted-foreground">
+        {reviewItems.length ? `${reviewItems.length.toLocaleString()} items need attention.` : "No conflicts need review."}
       </p>
-      <p className="mt-1 text-xs text-muted-foreground">
-        {item.listened_at} - {sourceLabel(item.source)}
-        {item.source_user_id ? ` - ${item.source_user_id}` : ""}
-      </p>
-      {item.status_detail ? <p className="mt-2 text-xs text-destructive">{item.status_detail}</p> : null}
-
-      <div className="mt-3 flex flex-col gap-3 border-t border-border/70 pt-3">
-        <div className="flex gap-2">
-          {[
-            ["existing", "Match existing"],
-            ["create", "Create album"],
-          ].map(([mode, label]) => (
-            <button
-              key={mode}
-              type="button"
-              onClick={() =>
-                setResolveModeById((current) => ({
-                  ...current,
-                  [item.id]: mode,
-                }))
-              }
-              className={[
-                "rounded-md px-2 py-1 text-xs",
-                resolveMode(item.id) === mode
-                  ? "bg-foreground text-background"
-                  : "border border-border text-muted-foreground",
-              ].join(" ")}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {resolveMode(item.id) === "existing" ? (
-          <div className="flex flex-col gap-2">
-            <Input
-              value={existingSearchById[item.id] || ""}
-              onChange={(event) =>
-                setExistingSearchById((current) => ({
-                  ...current,
-                  [item.id]: event.target.value,
-                }))
-              }
-              placeholder="Search existing albums"
-            />
-            {existingSearchById[item.id]?.trim() ? (
-              <div className="flex flex-col gap-2">
-                {existingMatches(item.id).map((album) => (
-                  <button
-                    key={album.id}
-                    type="button"
-                    onClick={() => {
-                      setExistingSearchById((current) => ({
-                        ...current,
-                        [item.id]: `${album.artist} - ${album.name}`,
-                      }));
-                      setSelectedExistingAlbumById((current) => ({
-                        ...current,
-                        [item.id]: album.id,
-                      }));
-                    }}
-                    className={[
-                      "block w-full rounded-md border px-3 py-2 text-left text-sm hover:bg-muted/40",
-                      String(selectedExistingAlbumById[item.id]) === String(album.id)
-                        ? "border-foreground bg-muted/40"
-                        : "border-border/70",
-                    ].join(" ")}
-                  >
-                    {album.artist} - {album.name}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        ) : (
-          <div className="grid gap-2 sm:grid-cols-2">
-            <Input
-              value={createForm(item).artist}
-              onChange={(event) => updateCreateForm(item.id, "artist", event.target.value)}
-              placeholder="Artist"
-            />
-            <Input
-              value={createForm(item).name}
-              onChange={(event) => updateCreateForm(item.id, "name", event.target.value)}
-              placeholder="Album"
-            />
-            <Input
-              value={createForm(item).listened_at}
-              onChange={(event) => updateCreateForm(item.id, "listened_at", event.target.value)}
-              className="sm:col-span-2"
-              placeholder="Listened at"
-            />
-          </div>
-        )}
-
-        <Button type="button" size="sm" onClick={() => onResolve(item)} disabled={pendingResolveId === item.id}>
-          {pendingResolveId === item.id ? "Resolving..." : "Resolve"}
-        </Button>
-      </div>
-    </article>
+      {reviewItems.map((item) => {
+        const selection = item.review_ref || `event:${item.event_id}`;
+        const date = reviewDate(item);
+        const dismissing = pendingResolveId === selection;
+        return (
+          <article key={`${item.receiptId}:${selection}`} className="mt-3 rounded-lg border border-border/70 bg-background p-4">
+            <p className="text-sm font-medium">{item.artist} - {item.album || item.title}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {item.title}{date && <> · <time dateTime={item.listened_at}>{date}</time></>}
+            </p>
+            <p className="mt-2 text-xs text-muted-foreground">{reviewReason(item)}</p>
+            {item.reason.includes("legacy") && (
+              <p className="mt-2 text-xs text-muted-foreground">If this is an additional album listen, add it manually from your library.</p>
+            )}
+            <Button className="mt-3" type="button" size="sm" variant="outline" onClick={() => onResolve(item)} disabled={dismissing}>
+              {dismissing ? "Dismissing..." : "Dismiss conflict"}
+            </Button>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {item.event_id == null ? "Dismissal excludes associated unpublished events from album completion." : "Dismissal excludes this event from album completion."}
+            </p>
+          </article>
+        );
+      })}
+    </section>
   );
 }

@@ -1,7 +1,8 @@
 # Listening data model design
 
-**Status: schema/repositories implemented in opt-in revision `0005`; application
-integration remains in later phases.** Albumary accepts song reports, reuses
+**Status: application integration uses revision `0005` on this branch.** The
+implementation plan tracks full validation and the separate production rehearsal.
+Albumary accepts song reports, reuses
 ListenBrainz-style identification, finds MusicBrainz album metadata, and records
 completed listens. This is the single working design. The accompanying interactive
 walkthrough is an example, not another specification. This revision incorporates
@@ -85,13 +86,20 @@ passes and recovery paths for eligible pending work under the agreed retry polic
 advancing an acquisition cursor or finishing an import must not make that work
 undiscoverable. No new scheduling platform or continuous metadata monitor is needed.
 Private corrections remain profile-scoped; only verified associations can update
-shared mappings. Preserve current authorization boundaries while adapting the flows.
+shared mappings. Unresolved private albums are visible in the owning profile's
+authenticated library and export. Public profile views, activity, and credit
+queries expose only shared albums.
 
 Album state and export dictionaries use stable album IDs as keys. Recent-listen
 references, frontend selection and exact mutation/operator lookups use IDs too.
 Artist/title keys remain display/search values; ambiguous name searches require
 selection. Ship the API contract and its frontend consumers together so distinct
-same-name albums cannot overwrite each other. Listen-specific operations use listen IDs.
+same-name albums cannot overwrite each other. Profile state and export expose
+structured listen entries with a stable ID, display date or timestamp, precision
+and source. Edit and removal select a listen by ID. Owners can edit dates on
+manual and legacy entries. An automatic listen retains the crossing time of its
+sealed attempt. Legacy entries preserve their original source and display value
+when an owner edits the date.
 
 **Album merging is out of scope for the MVP**, including manual and legacy history.
 Keep entries separate; remove the conditional merge prompt and reject merge requests
@@ -441,7 +449,7 @@ For *In Rainbows*, tracks shared by the ordinary album and an expanded release
 can fill the same standard positions. Verified expanded-release tracks outside
 the standard remain available in song history without changing coverage.
 
-Implementation starting points: [Albumary search and selection](../backend/app/services/metadata/lookup.py),
+Implementation starting points: [Albumary search and selection](../backend/app/services/metadata/listening_lookup.py),
 [existing scoring](../backend/app/services/metadata/scoring.py),
 [ListenBrainz recording lookup](https://github.com/metabrainz/listenbrainz-server/blob/15fb4f9c5612298d56731539d34d098b1e76a917/listenbrainz/mbid_mapping_writer/matcher.py#L205-L243)
 and [preferred-release ordering](https://github.com/metabrainz/listenbrainz-server/blob/15fb4f9c5612298d56731539d34d098b1e76a917/mbid_mapping/mapping/canonical_release.py#L34-L90).
@@ -689,6 +697,6 @@ cache consolidation, separate automatic/manual recording mappings and inherited
 qualitative match types are all encoded above. No review-list item is waiting on
 another design investigation. The standard reference selection and reuse rules
 are encoded above. Schema and migration implementation are
-complete for Phase 2; application integration remains in the subsequent phases.
+complete for Phase 2. Phase 5 integrates the application with the target registry.
 
 Runtime cache writes accept typed public candidate identities only (canonical group and optional release UUIDs), serialized by the repository. Migrated legacy candidate JSON has a different shape and is reverified by the matching workflow; reads do not automatically trust it. Native replay equality sorts object keys and distinguishes JSON booleans and numbers, including integer versus floating-point representations.

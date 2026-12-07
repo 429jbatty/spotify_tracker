@@ -118,6 +118,19 @@ class ListeningResolutionTests(ListeningIngestionFixture):
         with self.sessions() as session:
             return session.scalar(select(func.count()).select_from(entity))
 
+    def test_publication_failure_rolls_back_resolution_and_can_retry(self):
+        with patch.object(imports, "run_due_resolution"):
+            self.import_scrobbles([album_scrobble("Song"), album_scrobble("Second", timestamp="1767355201")])
+        before = [(e.resolution_status, e.resolution_json) for e in self.events()]
+        with patch.object(ListeningLibraryRepository, "publish_automatic", side_effect=Interrupted):
+            with self.assertRaises(Interrupted):
+                self.scheduled()
+        self.assertEqual([(e.resolution_status, e.resolution_json) for e in self.events()], before)
+        self.assertEqual(self.count(AlbumAttempt), 0)
+        self.assertEqual(self.count(ListeningAlbumListen), 0)
+        self.scheduled()
+        self.assertEqual(self.count(ListeningAlbumListen), 1)
+
     def test_completed_lastfm_outage_restart_and_crash_leave_due_events(self):
         def outage(*_args, **_kwargs):
             self.assertEqual(self.count(SongEvent), 1)
@@ -384,9 +397,7 @@ class ListeningResolutionTests(ListeningIngestionFixture):
             library.manual_listen(album.id, listened_at_us=self.now - 5_000, now_us=self.now)
             membership = library.membership(album.id)
             membership.rating, membership.notes = 8, "Profile note"
-            attempt = AlbumAttemptRepository(session, 1).create(
-                album.id, start_us=self.events()[0].listened_at_us, now_us=self.now, rule_version="fixture",
-            )
+            attempt = session.scalar(select(AlbumAttempt).where(AlbumAttempt.user_id == 1, AlbumAttempt.album_id == album.id))
             return album.id, attempt.id
 
     def _attempt_snapshot(self, attempt_id):
@@ -405,7 +416,7 @@ class ListeningResolutionTests(ListeningIngestionFixture):
         self.assertEqual((updated["id"], updated["name"], updated["release_mbid"]), (album_id, "Canonical Record Title", REISSUE))
         self.assertEqual(updated["rating"], 8)
         self.assertEqual(updated["notes"], "Profile note")
-        self.assertEqual(len(updated["listen_history"]), 1)
+        self.assertEqual(len(updated["listens"]), 1)
         self.assertEqual(updated["tracklist"][0]["title"], "Second")
         self.assertEqual(self._attempt_snapshot(attempt_id), prior)
 
@@ -467,7 +478,7 @@ class ListeningResolutionTests(ListeningIngestionFixture):
         with self.sessions() as session:
             attempt = session.get(AlbumAttempt, attempt_id)
             self.assertLess(attempt.window_end_us, self.now)
-            self.assertIsNone(attempt.published_at_us)
+            self.assertIsNotNone(attempt.published_at_us)
 
     def test_worker_counts_failed_fetches_against_a_global_budget(self):
         from backend.app.services.metadata.listening_lookup import BatchBudget
@@ -871,3 +882,31 @@ class ListeningResolutionTests(ListeningIngestionFixture):
         self.assertEqual(event.resolution_json["reference_release_mbid"], STANDARD)
         self.assertEqual(event.resolution_json["matched_position"], [1, 1])
         self.assertIsNone(event.resolution_json["verified_release_mbid"])
+
+    def test_late_evidence_between_two_working_windows_selects_earliest_reference(self):
+        start = 1767355200
+        self.import_scrobbles([album_scrobble(timestamp=str(start))])
+        self.import_scrobbles([album_scrobble(timestamp=str(start + 94 * 3600))])
+        self.import_scrobbles([album_scrobble("Second", timestamp=str(start + 47 * 3600))])
+        late = next(event for event in self.events() if event.listened_at_us == (start + 47 * 3600) * 1_000_000)
+        self.assertEqual(late.resolution_status, "resolved")
+        with self.sessions() as session:
+            attempts = list(session.scalars(select(AlbumAttempt).order_by(AlbumAttempt.window_start_us)))
+            self.assertEqual(len(attempts), 2)
+            self.assertIsNotNone(attempts[0].published_at_us)
+            self.assertIsNone(attempts[1].published_at_us)
+
+    def test_positive_working_position_takes_priority_over_an_earlier_bonus(self):
+        from backend.app.services.metadata.listening_lookup import BatchBudget, ListeningAlbumLookup
+        from backend.app.services.metadata.reference import SongEvidence, WorkingReference, reference_from_release
+
+        earlier = reference_from_release(release(media=[medium(1, track(1, "Song", SONG))]))
+        later = reference_from_release(release(EXPANDED, media=[
+            medium(1, track(1, "Song", SONG), track(2, "Second", SECOND)),
+        ]))
+        candidates = [WorkingReference(1, 0, 48, earlier), WorkingReference(2, 94, 142, later)]
+        lookup = ListeningAlbumLookup(lambda *_: candidates, BatchBudget(), self.now)
+        source = release(REISSUE, media=[medium(1, track(1, "Song", SONG), track(2, "Second", SECOND))])
+        selected = lookup._working(release_group(), (1, 47),
+                                   SongEvidence("Second", "Artist", 60_000, (1, 2), SECOND), source)
+        self.assertEqual(selected.attempt_id, 2)

@@ -77,6 +77,8 @@ export function normalizeAlbum(album) {
   const normalizedAlbum = {
     ...album,
     tracklist,
+    // Analytics consumers use dates only; the API identity remains on listens.
+    listen_history: (album.listens || []).map((listen) => listen.listened_at),
   };
   const album_credits = aggregateAlbumCredits(normalizedAlbum);
 

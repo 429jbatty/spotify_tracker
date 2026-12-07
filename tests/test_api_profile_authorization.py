@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 import os
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -14,7 +15,8 @@ from backend.app.database.engine import get_engine
 from tests.database_helpers import connect_spotify_fixture, create_schema
 from tests.google_account_fixture import create_google_account, stage_google_session
 from backend.app.main import create_app
-from backend.app.database.models import AccountSession, Album, AlbumCreditFact, SpotifyOAuthState, User
+from backend.app.database.models import AccountSession, AlbumCreditFact, SpotifyOAuthState, User
+from backend.app.database.models.listening import ListeningAlbum
 from backend.app.database.repositories.spotify_credentials_repository import SpotifyCredentialsRepository
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services import spotify_oauth_service
@@ -53,8 +55,8 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
 
     def _create_album(self, client, *, slug, headers, artist, name):
         with patch(
-            "backend.app.services.metadata.entrypoints.get_album_metadata",
-            return_value={},
+            "backend.app.services.library.entrypoints.prepare_manual_metadata",
+            return_value=None,
         ):
             response = client.post(
                 f"/api/users/{slug}/albums",
@@ -95,7 +97,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
         session_factory = sessionmaker(bind=create_schema(database_url))
         with session_factory() as session:
             return (
-                session.get(Album, album_id) is not None,
+                session.get(ListeningAlbum, album_id) is not None,
                 session.scalar(
                     select(AlbumCreditFact.id).where(
                         AlbumCreditFact.album_id == album_id
@@ -125,8 +127,8 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                 headers=other_headers,
             )
             with patch(
-                "backend.app.services.metadata.entrypoints.get_album_metadata",
-                return_value={},
+                "backend.app.services.library.entrypoints.prepare_manual_metadata",
+                return_value=None,
             ):
                 created = client.post(
                     "/api/users/owner/albums",
@@ -271,7 +273,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                 owner = UserRepository(session).require_user_by_slug("owner")
                 owner.spotify_sync_enabled = True
                 connect_spotify_fixture(
-                    session, user_id=owner.id, refresh_token="token"
+                    session, user_id=owner.id, refresh_token="token", spotify_user_id="provider"
                 )
             with patch(
                 "backend.app.job_database.initialize_database",
@@ -279,11 +281,12 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             ), patch(
                 "backend.app.services.tracking.spotify.create_user_spotify_client"
             ) as spotify:
-                spotify.return_value.fetch_recent_tracks.return_value = []
+                spotify.return_value.account_id.return_value = "provider"
+                spotify.return_value.fetch_recent_plays.return_value = []
                 response = client.post("/api/users/owner/spotify/sync", headers=headers)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json(), {
-                "tracks_fetched": 0, "completed_albums": 0, "net_album_count_change": 0, "deferred_completions": 0,
+                "tracks_fetched": 0, "accepted_plays": 0, "duplicate_plays": 0, "pending_batch_count": 0,
             })
             with sessions() as session:
                 owner = UserRepository(session).require_user_by_slug("owner")
@@ -307,7 +310,7 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                     session, user_id=owner_id, refresh_token="original", spotify_user_id="provider",
                 )
 
-            def replace_during_fetch(_cursor):
+            def replace_during_fetch():
                 with sessions() as session:
                     connect_spotify_fixture(
                         session, user_id=owner_id, refresh_token="replacement", spotify_user_id="provider",
@@ -315,7 +318,8 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                 return []
 
             with patch("backend.app.services.tracking.spotify.create_user_spotify_client") as spotify:
-                spotify.return_value.fetch_recent_tracks.side_effect = replace_during_fetch
+                spotify.return_value.account_id.return_value = "provider"
+                spotify.return_value.fetch_recent_plays.side_effect = replace_during_fetch
                 endpoint = "/api/users/owner/spotify/sync"
                 self.assertEqual(client.post(endpoint, headers=outsider_headers).status_code, 403)
                 spotify.assert_not_called()
@@ -347,14 +351,16 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                 self.assertEqual(client.delete("/api/users/missing/spotify", headers=headers).status_code, 404)
                 begin_write.assert_not_called()
 
-            begin_write = profiles.begin_write
+            listening_write = spotify_oauth_service.listening_write
 
+            @contextmanager
             def revoke_before_lock(write_session):
-                with sessions() as session, patch.object(profiles, "begin_write", begin_write):
+                with sessions() as session:
                     auth.unbind_profile_owner(session, user_slug="owner")
-                begin_write(write_session)
+                with listening_write(write_session):
+                    yield
 
-            with patch.object(profiles, "begin_write", autospec=True, side_effect=revoke_before_lock):
+            with patch.object(spotify_oauth_service, "listening_write", side_effect=revoke_before_lock):
                 response = client.delete(endpoint, headers=headers)
                 self.assertEqual(response.status_code, 409)
                 self.assertEqual(response.json()["detail"], "The profile or its owner changed. Please try again.")
@@ -455,13 +461,10 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                 name="Bob Album",
             )
 
-            with patch(
-                "backend.app.services.metadata.lookup.get_album_metadata"
-            ) as refresh:
-                refresh_response = client.post(
-                    f"/api/users/alice/albums/{bob_album_id}/refresh-metadata",
-                    headers=alice_headers,
-                )
+            refresh_response = client.post(
+                f"/api/users/alice/albums/{bob_album_id}/refresh-metadata",
+                headers=alice_headers,
+            )
             update_response = client.patch(
                 f"/api/users/alice/albums/{bob_album_id}",
                 json={"name": "Changed by Alice"},
@@ -475,19 +478,14 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             delete_response = client.delete(
                 f"/api/users/alice/albums/{bob_album_id}", headers=alice_headers
             )
-            bob_state = client.get("/api/users/bob/album-state").json()
+            bob_state = client.get("/api/users/bob/album-state", headers=bob_headers).json()
 
-        refresh.assert_not_called()
-        for response in (
-            refresh_response,
-            update_response,
-            merge_response,
-            delete_response,
-        ):
+        for response in (refresh_response, update_response, delete_response):
             self.assertEqual(response.status_code, 404)
-        self.assertIn("Bob Artist - Bob Album", bob_state["completed_albums"])
+        self.assertEqual(merge_response.status_code, 409)
+        self.assertIn(str(bob_album_id), bob_state["completed_albums"])
 
-    def test_delete_and_merge_only_remove_current_profiles_membership(self):
+    def test_delete_is_profile_scoped_and_merge_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)
             alice_headers = self._create_profile(
@@ -541,21 +539,21 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
                 json={"target_album_id": target_id},
                 headers=alice_headers,
             )
-            alice_state = client.get("/api/users/alice/album-state").json()
-            bob_state = client.get("/api/users/bob/album-state").json()
+            alice_state = client.get("/api/users/alice/album-state", headers=alice_headers).json()
+            bob_state = client.get("/api/users/bob/album-state", headers=bob_headers).json()
 
         self.assertEqual(delete_response.status_code, 204)
-        self.assertEqual(merge_response.status_code, 200)
-        self.assertNotIn("Shared Artist - Shared Album", alice_state["completed_albums"])
-        self.assertIn("Shared Artist - Shared Album", bob_state["completed_albums"])
-        self.assertNotIn(
-            "Duplicate Artist - Source Album", alice_state["completed_albums"]
+        self.assertEqual(merge_response.status_code, 409)
+        self.assertNotIn(str(shared_id), alice_state["completed_albums"])
+        self.assertIn("Shared Artist - Shared Album", {a["album_key"] for a in bob_state["completed_albums"].values()})
+        self.assertIn(
+            "Duplicate Artist - Source Album", {a["album_key"] for a in alice_state["completed_albums"].values()}
         )
         self.assertIn(
-            "Duplicate Artist - Source Album", bob_state["completed_albums"]
+            "Duplicate Artist - Source Album", {a["album_key"] for a in bob_state["completed_albums"].values()}
         )
 
-    def test_delete_and_merge_remove_last_membership_with_credit_facts(self):
+    def test_delete_and_rejected_merge_preserve_catalog_and_credit_facts(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             client = self._client(temp_dir)
             headers = self._create_profile(
@@ -597,6 +595,6 @@ class ProfileAuthorizationApiTests(unittest.TestCase):
             merged_state = self._album_and_fact_exist(temp_dir, source_id)
 
         self.assertEqual(delete_response.status_code, 204)
-        self.assertEqual(merge_response.status_code, 200)
-        self.assertEqual(deleted_state, (False, False))
-        self.assertEqual(merged_state, (False, False))
+        self.assertEqual(merge_response.status_code, 409)
+        self.assertEqual(deleted_state, (True, True))
+        self.assertEqual(merged_state, (True, True))

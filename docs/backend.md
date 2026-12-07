@@ -35,7 +35,7 @@ transaction conventions behind this layout.
 | `artwork/` | `artwork/entrypoints.py` | Discover missing cover URLs and cache or optimize local artwork, with guarded catalog updates. See [Artwork workflow](musicbrainz.md#artwork-workflow-design). |
 | `connections/` | `connections/entrypoints.py` | Read a profile's credit evidence, discover contributors, build graphs and find album-to-album paths. See [Connections](credit-intelligence-implementation-plan.md). |
 | `imports/` | `imports/entrypoints.py` | Preview, queue and acquire finite Last.fm and Spotify ZIP histories. Source workflows own their checkpoints and receipt recovery. See [Imports](imports.md#backend-module-map). |
-| `listening/` | `listening/plays.py`, `listening/ingestion.py`, `listening/resolution.py` | Validate and retain counted plays, then prepare/apply fenced due-event matches. Source adapters parse native evidence; `metadata/` owns matching policy. Phase 5 adds completion. |
+| `listening/` | `listening/plays.py`, `listening/ingestion.py`, `listening/resolution.py`, `listening/completion.py` | Validate and retain plays, prepare/apply fenced matches, rebuild unpublished windows and publish qualifying album listens atomically. Source adapters parse native evidence; `metadata/` owns matching policy. |
 | `library/` | `library/entrypoints.py` | Coordinate manual album creation and owner-driven listen, tag, feedback and removal actions; emit activity after committed changes. See [Profile library actions](#profile-library-actions). |
 | `metadata/` | `metadata/entrypoints.py`; composed `listening_lookup.py`, `recording_lookup.py`, `reference.py` | MusicBrainz identity, standard reference and track-position policy; full manual-entry lookup and explicit guarded refresh. Listening workflows own due-work dispatch and transaction checkpoints. See [MusicBrainz](musicbrainz.md#listening-matching-phase-4). |
 | `tracking/` | `tracking/entrypoints.py`, `tracking/spotify.py` | Dispatch scheduled polls for connected sources and run manual Spotify sync through the concrete Spotify workflow. See [Spotify live tracking](#spotify-live-tracking). |
@@ -75,110 +75,66 @@ transaction issues the application session.
 
 ## Profile library actions
 
-The browser starts these operations through
-`frontend/src/services/albumApi.js`. `backend/app/routers/users.py` validates
-the request and establishes profile ownership before calling the operation.
+`routers/users.py` validates requests and establishes profile ownership before
+calling `services/library/entrypoints.py`. The browser uses
+`frontend/src/services/albumApi.js` and `albumNormalizer.jsx`.
+Album-state dictionaries are keyed by album ID, not artist/title. Each listen
+has its own ID; same-name albums and same-time listens remain distinct.
 
-All paths below are relative to `/api/users/{user_slug}/albums`.
+Routes below are relative to `/api/users/{user_slug}/albums`.
 
-| Action and route | Browser caller | Behavior to preserve |
-| --- | --- | --- |
-| Add an album, `POST` on the collection | `AlbumCreateDialog` | Save the album and optional initial listen together. Try metadata in the foreground with a wait limit. The browser offers metadata refresh after a fallback. Return the committed album with HTTP 201. |
-| Add a listen, `POST /{album_id}/listens` | `AlbumCreateDialog` and `AlbumListenEditor` | Accept an existing catalog album, add membership for this profile if needed, and insert only a new timestamp. |
-| Remove a listen, `DELETE /{album_id}/listens` | `AlbumListenEditor` | Remove the exact timestamp for this profile. An absent listen returns 404. Keep the album in the library even when its last listen is removed. |
-| Replace tags, `PUT /{album_id}/your-tags` | `AlbumUserTags` | Require membership and use the existing tag normalization and validation. Return 422 for an unsupported tag on a member album. |
-| Replace feedback, `PUT /{album_id}/your-feedback` | `AlbumUserFeedback` | Require membership. Replace both rating and notes using the existing null and trimming semantics. |
-| Remove an album, `DELETE /{album_id}` | `AlbumDeleteDialog` | Remove this profile's membership and listens. Keep other profiles' data and remove an unreferenced catalog row through the existing cleanup. Return HTTP 204. |
-
-The listen, tags and feedback routes return the same `CompletedAlbum` shape as
-creation. Preserve the existing ownership and HTTP error mappings, including a
-409 when the target or profile changes during lookup. The album editor's
-manual metadata patch and explicit merge remain direct guarded repository
-operations with their existing duplicate resolution response. Provider refresh
-remains in the [metadata workflow](musicbrainz.md#persisted-metadata-refresh-design).
-
-### Service and repository responsibilities
-
-| Module under `backend/app/services/library/` | Responsibility |
+| Action and route | Behavior |
 | --- | --- |
-| `entrypoints.py` | Expose the six browser actions. Coordinate the read, lookup and write phases of creation. For the shorter actions, call the guarded repository and translate committed change facts into the corresponding activity events. |
-| `manual.py` | Prepare the fallback record and attempt canonical metadata within the manual wait and concurrency limits. Accept plain input fields from the entry point. |
-| `activity.py` | Emit the existing structured events from scalar profile identity and `AlbumChange` facts. Give creation and listen addition one shared event builder. |
+| Create, `POST` on the collection | Prepare MusicBrainz metadata outside the write transaction, then save membership and an optional manual listen together. A failed or unavailable lookup can retain private owner-entered metadata. Return HTTP 201. |
+| Add listen, `POST /{album_id}/listens` | Require an owned membership and add an independent manual listen. |
+| Edit listen, `PATCH /{album_id}/listens/{listen_id}` | Edit an owned manual or migrated listen. Automatic timestamps are derived crossing times and cannot be edited. |
+| Remove listen, `DELETE /{album_id}/listens/{listen_id}` | Remove only that owned listen. Automatic removal marks its attempt removed and excludes credited events so replay cannot recreate it. Membership remains. |
+| Replace tags, `PUT /{album_id}/your-tags` | Validate and replace the profile's tags. |
+| Replace feedback, `PUT /{album_id}/your-feedback` | Replace the profile's rating and notes with the existing null/trim semantics. |
+| Edit metadata, `PATCH /{album_id}` | Update permitted metadata through the guarded catalog repository. Identity collisions do not merge albums. |
+| Remove album, `DELETE /{album_id}` | Remove the profile's membership and listens; preserve other profiles and shared catalog evidence. Return HTTP 204. |
 
-The guarded `OwnedAlbumLibrary` dependency already provides a single session
-for the shorter actions. It rechecks authority under the write lock before
-the operation uses the repository. Keep that wiring and have `AlbumLibrary`
-return the committed response plus change facts. `AlbumLibrary` and `AlbumCatalog`
-remain responsible for shared identity, membership, exact timestamp deduplication,
-user-scoped changes, cleanup and credit projection. Import review and candidate
-application historically use the shared repository. Live Spotify acquisition
-uses the listening-model repositories described below.
+All mutations recheck profile authority and membership under `listening_write`.
+Manual creation captures relevant targets before off-lock provider work and
+rechecks them at commit. Lookup workers use their own sessions and bounded
+concurrency/timeouts; they cannot write after a foreground timeout. Identity
+conflicts fail without silently choosing another album. There is no album-merge
+UI; merge requests are rejected by the repository and HTTP boundary.
 
-Use the existing `ManualAlbumCreate` model at the HTTP boundary. Pass its
-non-null album fields and separate optional `listen_date` to creation. Set the
-manual input key once from the original artist and album name and use it for
-both records. It is private metadata used to reuse a prior entry after a
-canonical rename. Override caller-supplied `source` and `entry_source` on the
-fallback with manual markers, while retaining the provider `source` on accepted
-metadata so the UI can distinguish a fallback. The activity helper uses the
-repository's change facts and the profile ID and slug captured before commit.
+| Library module | Responsibility |
+| --- | --- |
+| `entrypoints.py` | Authorized read/lookup/write coordination, owner actions and activity after commit. |
+| `manual.py` | Bounded off-lock preparation with submitted-input fallback when lookup is unavailable. |
+| `activity.py` | Structured activity from scalar profile identity and committed change facts; no private notes, tokens or provider payloads. |
 
-### Manual creation and activity
+`ListeningCatalogRepository` owns shared/private catalog identities, metadata,
+artwork and credit projection. `ListeningLibraryRepository` owns membership,
+annotations and listen commands. `AlbumStateRepository` supplies the ID-keyed
+library, structured chronological listens, recent album IDs and owner-only
+current progress. Migrated history retains original date precision and source;
+it uses these same repositories without an old tracking implementation.
 
-1. Use detached owner authorization. In a short read session, recheck profile
-   identity and capture the entered album's initial target and the profile's
-   scalar member targets. A provider result can reveal a different normalized
-   title or release-group ID. Keep the full scalar snapshot so a member selected
-   only by that result can still be checked. Close the session before scheduling
-   the metadata lookup.
-2. Call the shared canonical lookup with the supplied artist, name and optional
-   Spotify URL. Preserve the two concurrent lookup slots and eight-second wait.
-   Carry the request logging context into the worker. Release an acquired slot
-   on every synchronous submission exception, and register exactly one release
-   callback once a future exists, even if the request times out. A running lookup
-   may finish later and has no access to the database or save path. Fall back
-   to the submitted record when slots are busy, the lookup times out or fails,
-   the provider returns no result, or confidence is below the shared threshold
-   of 70. Treat a `RuntimeError` rejecting executor submission as a lookup
-   failure too, restoring the slot and saving the manual record. Keep provider
-   retry and pacing in the client.
-3. Reopen a write session and use the auth guard to validate the profile ID,
-   UUID and owner under the lock. Recheck the original target and any relevant
-   previously loaded membership against the entered and prepared identities.
-   A stale target returns a conflict and writes nothing. Add the prepared album
-   through the existing repository, keeping its shared record, membership,
-   optional listen and credit facts in one transaction. Preserve current
-   identity and enrichment rules, including manual-key reuse and timestamps.
-4. Emit activity only after the repository returns successfully. Keep event
-   names and fields used by the Grafana activity dashboard, including
-   `action_source=manual`, album and profile fields, timestamps for listen
-   actions and tag deltas. Identical writes emit no new change events. Adding a
-   listen to a shared album can emit both the membership and listen events.
-   A rating change can include its rating and change type, while a note event
-   carries its change type only. Keep raw notes, provider payloads and credentials
-   out of logs. Activity logging failures cannot undo or fail a committed action.
-   The `manual_metadata_fallback` and `manual_metadata_accepted` diagnostics
-   report the fallback reason or accepted confidence.
+## Completion and current progress
 
-### Validation
+All supported acquisition paths dispatch `resolve_due_events`. It prepares
+metadata off-lock, then applies revalidated results and rebuilds affected
+profile/album windows in one write transaction. A window spans an inclusive
+48 hours; distinct eligible positions must meet the integer 90% threshold.
+Publication installs attempt links, listen and initial membership atomically.
+Later plays follow the [repeat and removal rules](listening-data-model-design.md#completion-repeat-windows-and-owner-removal).
 
-- Migrate the existing route and activity tests. Cover fallback on no match,
-  low confidence, busy slots, timeout, lookup exception and rejected scheduling.
-  Mock the shared metadata entry point and preserve request context in the worker.
-- File-backed SQLite tests check that lookup runs after the read session closes,
-  that writes detect profile replacement and membership removal, and that short
-  actions use one session. In the enriched alias case, only the provider's
-  result identifies the former member. The conflict leaves the membership and
-  listen removed.
-- Verify activity after a durable commit, no activity on rejection or rollback,
-  and successful writes when activity logging fails. Preserve duplicate and
-  concurrent no-op behavior, shared album scoping and absence of manual activity
-  during imports. Keep the owner route inventory and run `make test`.
+`listening/completion.py` owns grouping and orchestration. The pure
+`backend/app/listening_rules.py` owns runtime coverage, window, version and repeat
+rules; repository methods own database reads, working-link replacement and final
+publication invariant checks against persisted evidence. An attempt
+pins its MusicBrainz release and tracklist; metadata refresh does not rewrite
+that snapshot. Progress is derived by the bound `as_of_us` query, not a stored
+counter. Normal progress reads omit expired historical partials while keeping
+their events available for late-evidence rebuilds.
 
-The focused album action, manual activity, authorization write boundary, route
-inventory, and diagnostic logging suites passed all 70 tests. A transport guard
-recorded zero unmocked MusicBrainz or Cover Art Archive calls. The full backend
-suite ran 465 tests with the opt-in live test skipped.
+Manual and migrated listens need no fabricated song events. Combined/split
+track correspondence remains deferred; such plays are retained pending and do
+not earn partial coverage or become known bonuses solely because titles differ.
 
 ## Spotify live tracking
 
@@ -206,7 +162,7 @@ protected credentials. Pending resolution remains discoverable without a token.
 
 The Spotify client preserves native recent-play objects. It does not request
 Spotify album track counts. Acquisition selects current due events ahead of
-older backlog; matching and completion are subsequent phases.
+older backlog; matching and completion run after the acquisition checkpoint.
 [Listening data model](listening-data-model-design.md#process)
 
 ## Jobs and Scripts
@@ -222,8 +178,6 @@ older backlog; matching and completion are subsequent phases.
 - `make cache-artwork`: downloads and stores artwork through the artwork cache
   service.
 - `one_time_scripts/_delete_user.py`: deletes a user and dependent data.
-- `one_time_scripts/_dedupe_albums.py`: reports and optionally merges safe
-  duplicate album records.
 
 For Connections maintenance, inspect stored credit coverage for a profile with
 `./.venv/bin/python -m one_time_scripts._audit_credit_facts --user-slug "$PROFILE_SLUG"`.
@@ -237,8 +191,8 @@ The rebuild reads both tuple credits and enriched credit objects.
 - Keep route handlers thin and deterministic.
 - Put business behavior in services and persistence behavior in repositories.
 - Do not call Spotify or MusicBrainz directly from routers.
-- Do not bypass import review behavior when a source session is plausible but
-  below confidence thresholds.
+- Preserve unresolved events and actionable conflicts without turning partial
+  listening into completed album history.
 - Keep schema initialization idempotent because app startup calls it.
 - Use `services/metadata/entrypoints.py` for manual album metadata lookup and persisted
   refresh. `clients/musicbrainz.py` owns MusicBrainz and Cover Art Archive requests.

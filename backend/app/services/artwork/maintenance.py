@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from backend.app.database.repositories.album_catalog import AlbumCatalog
+from backend.app.database.repositories.artwork_repository import ArtworkRepository
 
 from .cache import ArtworkCacheResult, ArtworkCacheService
 
@@ -11,7 +11,7 @@ ARTWORK_CHANGED = "Album artwork or identity changed while this work was in prog
 
 
 def cache_catalog_artwork(
-    catalog: AlbumCatalog, cache: ArtworkCacheService, *, existing_only: bool = False,
+    catalog: ArtworkRepository, cache: ArtworkCacheService, *, existing_only: bool = False,
 ) -> list[ArtworkCacheResult]:
     with catalog.session.begin():
         albums = catalog.artwork_inventory(existing_only=existing_only)
@@ -28,7 +28,7 @@ def cache_catalog_artwork(
 
 
 def apply_artwork(
-    catalog: AlbumCatalog, album: dict, *, remote_url: str | None = None, local_path: str | None = None,
+    catalog: ArtworkRepository, album: dict, *, remote_url: str | None = None, local_path: str | None = None,
 ) -> bool:
     if local_path == album["local_image_path"]:
         local_path = None

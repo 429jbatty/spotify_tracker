@@ -8,11 +8,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
   commitImport: vi.fn(),
-  deleteImportSession: vi.fn(),
   fetchImportHistory: vi.fn(),
   fetchImportReview: vi.fn(),
   previewImport: vi.fn(),
-  resolveImportReview: vi.fn(),
+  dismissImportReview: vi.fn(),
+  dismissLegacyImportReview: vi.fn(),
   uploadSpotifyImportZip: vi.fn(),
 }));
 
@@ -82,6 +82,38 @@ function importFor(id, detail) {
 }
 
 describe("ImportHistoryDialog", () => {
+  it("loads conflicts per receipt and dismisses the selected event", async () => {
+    const receipt = { ...activeSpotifyImport(), status: "completed" };
+    api.fetchImportHistory.mockResolvedValue([receipt]);
+    api.fetchImportReview.mockResolvedValueOnce([{ event_id: 71, listened_at: "2025-10-09T08:53:20+00:00", precision: "timestamp", artist: "Artist", album: "Album", title: "Track", reason: "legacy_overlap" }]).mockResolvedValue([]);
+    api.dismissImportReview.mockResolvedValue(null);
+    const user = userEvent.setup();
+    render(<DialogHarness />);
+    expect(await screen.findByText(/additional album listen/)).toBeInTheDocument();
+    expect(api.fetchImportReview).toHaveBeenCalledWith("jacob", 19);
+    await user.click(screen.getByRole("button", { name: "Dismiss conflict" }));
+    await waitFor(() => expect(api.dismissImportReview).toHaveBeenCalledWith("jacob", 19, 71));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Dismiss conflict" })).not.toBeInTheDocument());
+  });
+
+  it("distinguishes same-album migrated candidates by their retained dates and dismisses the selected reference", async () => {
+    const receipt = { ...activeSpotifyImport(), status: "completed" };
+    api.fetchImportHistory.mockResolvedValue([receipt]);
+    api.fetchImportReview.mockResolvedValueOnce([
+      { event_id: null, review_ref: "legacy:19:41", listened_at: "2024-08-01", precision: "date", artist: "Artist", album: "Album", title: "Track", reason: "legacy_candidate_review" },
+      { event_id: null, review_ref: "legacy:19:42", listened_at: "2024-09", precision: "month", artist: "Artist", album: "Album", title: "Track", reason: "legacy_candidate_review", diagnostic: "Album tracks were unavailable." },
+    ]).mockResolvedValue([]);
+    api.dismissLegacyImportReview.mockResolvedValue(null);
+    const user = userEvent.setup();
+    render(<DialogHarness />);
+    expect(await screen.findByText("2024-08-01")).toBeInTheDocument();
+    expect(screen.getByText("2024-09")).toBeInTheDocument();
+    expect(screen.getByText("Album tracks were unavailable.")).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "Dismiss conflict" })[1]);
+    await waitFor(() => expect(api.dismissLegacyImportReview).toHaveBeenCalledWith("jacob", 19, "42"));
+    expect(api.dismissImportReview).not.toHaveBeenCalled();
+  });
+
   it("shows source-specific instructions, including the Spotify privacy link", async () => {
     api.fetchImportHistory.mockResolvedValue([]);
     api.fetchImportReview.mockResolvedValue([]);

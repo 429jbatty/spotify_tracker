@@ -23,8 +23,8 @@ def begin_write(session: Session) -> None:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
     elif session.info.get(_WRITE_TRANSACTION) is not transaction:
         # Promote an open deferred transaction without dropping staged or
-        # flushed work. This no-op requires the existing user_app_state table.
+        # flushed work. The zero-row update acquires the write lock.
         # SQLite can reject promotion if another writer changed the snapshot.
-        connection.exec_driver_sql("UPDATE user_app_state SET value = value WHERE 0")
+        connection.exec_driver_sql("UPDATE users SET id = id WHERE 0")
     # Reuse the lock only for this transaction. Commit and rollback end it.
     session.info[_WRITE_TRANSACTION] = transaction

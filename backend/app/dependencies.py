@@ -1,3 +1,5 @@
+"""Request-scoped sessions and authenticated profile dependencies."""
+
 from collections.abc import Iterator
 from typing import Annotated
 
@@ -6,7 +8,6 @@ from sqlalchemy.orm import Session
 
 from backend.app.authorization import AuthorizedProfile
 from backend.app.database.engine import SessionFactory
-from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.transactions import begin_read
 from backend.app.services.auth import entrypoints as auth
 
@@ -61,10 +62,3 @@ def detached_owned_profile(
 
 OwnedProfile = Annotated[AuthorizedProfile, Depends(owned_profile)]
 DetachedOwnedProfile = Annotated[AuthorizedProfile, Depends(detached_owned_profile)]
-
-
-def owned_album_library(session: AppSession, profile: OwnedProfile) -> AlbumLibrary:
-    return AlbumLibrary(session, auth.begin_profile_write(session, profile))
-
-
-OwnedAlbumLibrary = Annotated[AlbumLibrary, Depends(owned_album_library)]

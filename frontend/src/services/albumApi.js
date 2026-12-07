@@ -276,17 +276,16 @@ export async function addAlbumListen(userSlug, albumId, listenedAt) {
   });
 }
 
-export async function deleteAlbumListen(userSlug, albumId, listenedAt) {
-  return requestJson(`${profileApiPath(userSlug)}/albums/${albumId}/listens`, {
+export async function deleteAlbumListen(userSlug, albumId, listenId) {
+  return requestJson(`${profileApiPath(userSlug)}/albums/${albumId}/listens/${listenId}`, {
     method: "DELETE",
-    body: JSON.stringify({ listened_at: listenedAt }),
   });
 }
 
-export async function mergeAlbum(userSlug, albumId, targetAlbumId) {
-  return requestJson(`${profileApiPath(userSlug)}/albums/${albumId}/merge`, {
-    method: "POST",
-    body: JSON.stringify({ target_album_id: targetAlbumId }),
+export async function updateAlbumListen(userSlug, albumId, listenId, listenedAt) {
+  return requestJson(`${profileApiPath(userSlug)}/albums/${albumId}/listens/${listenId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ listened_at: listenedAt }),
   });
 }
 
@@ -337,20 +336,18 @@ export async function fetchImportHistory(userSlug) {
   return requestJson(`${profileApiPath(userSlug)}/imports`);
 }
 
-export async function fetchImportReview(userSlug) {
-  if (!userSlug) return [];
-  return requestJson(`${profileApiPath(userSlug)}/imports/review`);
+export async function fetchImportReview(userSlug, receiptId) {
+  return requestJson(`${profileApiPath(userSlug)}/imports/${receiptId}/review`);
 }
 
-export async function deleteImportSession(importSessionId, userSlug) {
-  return requestJson(`${profileApiPath(userSlug)}/imports/${importSessionId}`, {
-    method: "DELETE",
+export async function dismissImportReview(userSlug, receiptId, eventId) {
+  return requestJson(`${profileApiPath(userSlug)}/imports/${receiptId}/review/${eventId}/dismiss`, {
+    method: "POST",
   });
 }
 
-export async function resolveImportReview(reviewItemId, payload, userSlug) {
-  return requestJson(`${profileApiPath(userSlug)}/imports/review/${reviewItemId}/resolve`, {
+export async function dismissLegacyImportReview(userSlug, receiptId, candidateId) {
+  return requestJson(`${profileApiPath(userSlug)}/imports/${receiptId}/review/legacy/${candidateId}/dismiss`, {
     method: "POST",
-    body: JSON.stringify(payload),
   });
 }

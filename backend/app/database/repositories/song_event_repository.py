@@ -216,3 +216,73 @@ class SongEventRepository:
                 backlog.where(SongEvent.id.not_in(preferred_ids)).limit(remaining)
             ))
         return preferred
+
+    def review_conflicts(self, user_id, source_id, *, limit=500):
+        """Read actionable retained conflicts for a single owned source receipt."""
+        return list(self.session.execute(select(SongEvent, SubmittedMetadata).join(
+            SubmittedMetadata, SubmittedMetadata.id == SongEvent.submitted_id,
+        ).where(SongEvent.user_id == user_id, SongEvent.ingestion_source_id == source_id,
+                SongEvent.resolution_status == "conflict", SongEvent.excluded_from_completion == 0)
+            .order_by(SongEvent.listened_at_us, SongEvent.id).limit(limit)))
+
+    def dismiss_conflict(self, user_id, source_id, event_id):
+        """Exclude one owned conflicting report while retaining its original evidence."""
+        require_write(self.session)
+        event = self.get(user_id, event_id)
+        if (event.ingestion_source_id != source_id or event.resolution_status != "conflict"
+                or event.excluded_from_completion):
+            raise KeyError("Review conflict not found for receipt")
+        event.excluded_from_completion = 1
+        self.session.flush()
+
+    def receipt_outcomes(self, user_id, source_id):
+        """Count durable pending, conflicting and published evidence for a receipt."""
+        from sqlalchemy import distinct, func
+        from backend.app.database.models.listening import AttemptEvent, ListeningAlbumListen
+
+        base = (SongEvent.user_id == user_id, SongEvent.ingestion_source_id == source_id,
+                SongEvent.excluded_from_completion == 0)
+        states = dict(self.session.execute(select(SongEvent.resolution_status, func.count()).where(*base)
+                                           .group_by(SongEvent.resolution_status)).all())
+        listens = self.session.scalar(select(func.count(distinct(ListeningAlbumListen.id))).select_from(SongEvent)
+            .join(AttemptEvent, AttemptEvent.event_id == SongEvent.id)
+            .join(ListeningAlbumListen, ListeningAlbumListen.attempt_id == AttemptEvent.attempt_id)
+            .where(*base, ListeningAlbumListen.user_id == user_id))
+        return states, listens or 0
+
+    def resolved_for_album(self, user_id, album_id):
+        """Read eligible resolved reports in deterministic event-time order."""
+        return list(self.session.execute(select(SongEvent, SubmittedMetadata).join(
+            SubmittedMetadata, SubmittedMetadata.id == SongEvent.submitted_id,
+        ).where(SongEvent.user_id == user_id, SongEvent.album_id == album_id,
+                SongEvent.resolution_status == "resolved", SongEvent.excluded_from_completion == 0)
+            .order_by(SongEvent.listened_at_us, SongEvent.replay_key)))
+
+    def legacy_overlap_boundaries(self, user_id, album_id):
+        """Read durable legacy-conflict prefixes, including owner-dismissed reports."""
+        rows = self.session.scalars(select(SongEvent.resolution_json).where(
+            SongEvent.user_id == user_id, SongEvent.album_id == album_id,
+            SongEvent.resolution_status == "conflict"))
+        return {tuple((value["window_start_us"], value["crossing_us"]))
+                for explanation in rows if isinstance(explanation, dict)
+                if isinstance((value := explanation.get("legacy_overlap")), dict)
+                and type(value.get("window_start_us")) is int and type(value.get("crossing_us")) is int}
+
+    def exclude_unpublished(self, user_id, event_ids):
+        """Exclude owned legacy-review evidence without changing sealed history.
+
+        Returns affected profile/album pairs for a same-transaction window rebuild.
+        """
+        from backend.app.database.models.listening import AlbumAttempt, AttemptEvent
+        require_write(self.session)
+        if not event_ids:
+            return set()
+        sealed_ids = select(AttemptEvent.event_id).join(AlbumAttempt, AlbumAttempt.id == AttemptEvent.attempt_id).where(
+            AttemptEvent.user_id == user_id, AlbumAttempt.published_at_us.is_not(None))
+        rows = list(self.session.scalars(select(SongEvent).where(
+            SongEvent.user_id == user_id, SongEvent.id.in_(event_ids), SongEvent.id.not_in(sealed_ids))))
+        pairs = {(user_id, row.album_id) for row in rows if row.album_id is not None}
+        for row in rows:
+            row.excluded_from_completion = 1
+        self.session.flush()
+        return pairs

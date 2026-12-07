@@ -20,8 +20,7 @@ from backend.app.database.engine import sqlite_file_path
 
 # Fail startup rather than wait indefinitely for another migration process.
 LOCK_TIMEOUT_SECONDS = 60
-# Temporary integration boundary: legacy routes/workers cannot read 0005 yet.
-APPLICATION_SCHEMA_REVISION = "0004"
+APPLICATION_SCHEMA_REVISION = "0005"
 _engine_locks: WeakKeyDictionary[Engine, Lock] = WeakKeyDictionary()
 _engine_locks_guard = Lock()
 # Alembic installs process-wide context and operations proxies while it runs.
@@ -122,8 +121,7 @@ def alembic_config() -> Config:
 def upgrade_database(connection: Connection) -> None:
     """Upgrade an existing connection through the current application schema boundary.
 
-    The process-wide guard protects Alembic's global context proxies. The current
-    0004 boundary is temporary integration scaffolding, not dual-schema support.
+    The process-wide guard protects Alembic's global context proxies.
     The caller owns the connection lifetime and outer migration lock.
 
     Args:
@@ -145,7 +143,9 @@ def upgrade_database(connection: Connection) -> None:
             from alembic.util import CommandError
             for revision in current_revisions:
                 scripts.get_revision(revision)
-            raise CommandError("This application build supports schema 0004; the listening schema requires later application integration.")
+            raise CommandError(f"This application build supports schema {APPLICATION_SCHEMA_REVISION}.")
 
         config.attributes["connection"] = connection
+        # The frozen 0005 revision requires an explicit caller acknowledgment.
+        config.attributes["allow_listening_schema"] = True
         command.upgrade(config, APPLICATION_SCHEMA_REVISION)

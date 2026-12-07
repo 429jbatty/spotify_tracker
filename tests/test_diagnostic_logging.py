@@ -20,7 +20,6 @@ from backend.app.clients import musicbrainz as musicbrainz_client
 from backend.app.clients import lastfm as lastfm_import_client
 from backend.app.services.library import manual
 from backend.app.services.metadata import entrypoints as metadata_entrypoints, refresh as metadata_refresh
-from backend.app.services.metadata import lookup as metadata_lookup
 from backend.app.services.auth import entrypoints as auth_operations, profiles
 from backend.app.routers import auth, spotify
 from backend.app.services.artwork.cache import ArtworkCacheService
@@ -29,63 +28,6 @@ from backend.app.services.tracking.spotify import TrackingFailed
 
 
 class DiagnosticLoggingTests(unittest.TestCase):
-    def test_concurrent_manual_lookups_keep_request_context_and_album_identity(self):
-        barrier = threading.Barrier(2)
-        observed = []
-        class Capture:
-            def info(self, event, **fields):
-                observed.append((event, fields, get_contextvars()))
-        def no_candidate(*args, **kwargs):
-            barrier.wait(timeout=5)
-            return None
-        def lookup(request_id, artist):
-            with bound_contextvars(request_id=request_id):
-                manual._lookup_metadata(artist, 'Fixture Album')
-        with patch.object(metadata_lookup, 'resolve_musicbrainz_candidate', side_effect=no_candidate), \
-             patch.object(metadata_lookup, 'metadata_logger', Capture()):
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                futures = [pool.submit(lookup, 'request-a', 'Artist A'), pool.submit(lookup, 'request-b', 'Artist B')]
-                for future in futures:
-                    future.result(timeout=10)
-        self.assertEqual({(fields['album_artist'], context['request_id']) for _, fields, context in observed}, {('Artist A', 'request-a'), ('Artist B', 'request-b')})
-        self.assertTrue(all(fields['album_title'] == 'Fixture Album' for _, fields, _ in observed))
-
-    def test_manual_metadata_reports_no_match_without_user_input(self):
-        with patch.object(manual, '_metadata_slots') as slots, \
-             patch.object(metadata_entrypoints, 'get_album_metadata', return_value={}), \
-             capture_logs() as events:
-            slots.acquire.return_value = True
-            self.assertIsNone(manual._lookup_metadata('Private Artist', 'Private Album'))
-        event = next(e for e in events if e['event'] == 'manual_metadata_fallback')
-        self.assertEqual(event['reason'], 'no_match')
-        self.assertNotIn('Private', repr(event))
-
-    def test_refresh_reports_committed_success_and_classified_failure(self):
-        repository = Mock()
-        album = SimpleNamespace(id=4, album_key="A - B", artist="A", name="B", release_group_mbid=None, local_image_path=None)
-        profile = AuthorizedProfile(1, "profile-uuid", "listener", 5)
-        repository.require_member.return_value = album
-        repository.replace_metadata.return_value = {"id": 4}
-        with (
-            patch.object(metadata_entrypoints, "AlbumLibrary", return_value=repository),
-            patch.object(metadata_refresh, "AlbumLibrary", return_value=repository),
-            patch.object(metadata_entrypoints, "read_profile_snapshot"),
-            patch.object(metadata_refresh, "begin_profile_write"),
-            patch.object(metadata_refresh, "catalog_record", return_value={"artist": "A", "name": "B", "label": "Existing"}),
-            patch("backend.app.services.metadata.lookup.get_album_metadata") as refresh,
-        ):
-            refresh.return_value = {"label": None}
-            with capture_logs() as events:
-                self.assertEqual(metadata_entrypoints.refresh_owned_album(profile, nullcontext, 4), {"id": 4})
-            self.assertEqual([(e["event"], e["warning_count"]) for e in events], [("album_metadata_refreshed", 1)])
-            repository.replace_metadata.side_effect = RuntimeError("secret URL")
-            refresh.return_value = {"artist": "A", "name": "B"}
-            with capture_logs() as events:
-                with self.assertRaises(RuntimeError):
-                    metadata_entrypoints.refresh_owned_album(profile, nullcontext, 4)
-        self.assertEqual(events[0]["event"], "album_metadata_refresh_failed")
-        self.assertNotIn("secret", repr(events))
-
     def test_artwork_download_failure_logs_stage_without_url(self):
         with tempfile.TemporaryDirectory() as directory, capture_logs() as events:
             def fail(url):
@@ -157,22 +99,6 @@ class DiagnosticLoggingTests(unittest.TestCase):
         self.assertEqual(operation.call_count, musicbrainz_client.MAX_RETRIES)
         self.assertEqual([e['event'] for e in events], ['musicbrainz_request_failed'])
         self.assertNotIn('secret', repr(events))
-
-    def test_musicbrainz_spotify_lookup_logs_one_fallback_without_url(self):
-        with (
-            patch.object(musicbrainzngs, 'search_releases', side_effect=musicbrainzngs.NetworkError('secret')) as search,
-            patch.object(musicbrainz_client, '_rate_limited_request') as pace,
-            patch.object(musicbrainz_client.time, 'sleep') as sleep,
-            capture_logs() as events,
-        ):
-            self.assertIsNone(musicbrainz_client.search_release_by_spotify_url('https://example.test/?secret=123'))
-        self.assertEqual(search.call_count, musicbrainz_client.MAX_RETRIES)
-        self.assertEqual(pace.call_count, search.call_count)
-        self.assertEqual(sleep.call_count, search.call_count - 1)
-        search.assert_called_with(query='url:"https://example.test/?secret=123"', limit=1)
-        self.assertEqual([e['event'] for e in events], ['musicbrainz_lookup_fallback'])
-        self.assertNotIn('secret', repr(events))
-
 
 if __name__ == '__main__':
     unittest.main()

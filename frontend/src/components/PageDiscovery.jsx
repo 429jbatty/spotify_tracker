@@ -216,7 +216,7 @@ export default function Discovery({
             <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
               {recentListens.map((album) => (
                 <AlbumCardVertical
-                  key={album.id || album.release_group_mbid}
+                  key={album.id}
                   album={album}
                   className="transition-shadow hover:shadow-md"
                   expandableTracks

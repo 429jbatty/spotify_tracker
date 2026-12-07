@@ -8,7 +8,7 @@ function date(monthIndex, day, hour = 12) {
 }
 
 function listen(listenDate, album) {
-  return { album, listenDate };
+  return { album: { id: album.album_key, ...album }, listenDate };
 }
 
 describe("buildDiscoveryQuality", () => {

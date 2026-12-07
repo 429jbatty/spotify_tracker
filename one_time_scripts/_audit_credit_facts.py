@@ -11,7 +11,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from backend.app.config import get_settings
 from backend.app.job_database import job_session
-from backend.app.database.models import Album, AlbumCreditFact, AlbumListen, User, UserAlbum
+from backend.app.database.models import AlbumCreditFact, User
+from backend.app.database.models.listening import ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum
 
 
 def build_fact_audit(session, user_slug: str) -> dict:
@@ -20,22 +21,22 @@ def build_fact_audit(session, user_slug: str) -> dict:
         raise ValueError(f"Unknown user slug: {user_slug}")
 
     library_album_count = session.scalar(
-        select(func.count(UserAlbum.id)).where(UserAlbum.user_id == user.id)
+        select(func.count(ListeningUserAlbum.id)).where(ListeningUserAlbum.user_id == user.id)
     )
     listened_album_count = session.scalar(
-        select(func.count(func.distinct(AlbumListen.album_id))).where(
-            AlbumListen.user_id == user.id
+        select(func.count(func.distinct(ListeningAlbumListen.album_id))).where(
+            ListeningAlbumListen.user_id == user.id
         )
     )
     total_listen_count = session.scalar(
-        select(func.count(AlbumListen.id)).where(AlbumListen.user_id == user.id)
+        select(func.count(ListeningAlbumListen.id)).where(ListeningAlbumListen.user_id == user.id)
     )
     facts = session.execute(
-        select(AlbumCreditFact, Album.artist, Album.name)
-        .join(Album, Album.id == AlbumCreditFact.album_id)
-        .join(UserAlbum, UserAlbum.album_id == Album.id)
-        .where(UserAlbum.user_id == user.id)
-        .order_by(AlbumCreditFact.person_name, Album.artist, Album.name)
+        select(AlbumCreditFact, ListeningAlbum.artist, ListeningAlbum.name)
+        .join(ListeningAlbum, ListeningAlbum.id == AlbumCreditFact.album_id)
+        .join(ListeningUserAlbum, ListeningUserAlbum.album_id == ListeningAlbum.id)
+        .where(ListeningUserAlbum.user_id == user.id)
+        .order_by(AlbumCreditFact.person_name, ListeningAlbum.artist, ListeningAlbum.name)
     ).all()
 
     album_ids_with_facts = {fact.album_id for fact, _artist, _name in facts}

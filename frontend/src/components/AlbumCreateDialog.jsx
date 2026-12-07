@@ -11,6 +11,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { addAlbumListen, createAlbum } from "../services/albumApi";
+import { parseListenDate } from "./utils/albumHelpers";
 import { useToast } from "@/hooks/use-toast";
 import { Field, StatusMessage } from "./albumEditor/FormBits";
 import { inputClass, textOrUndefined } from "./albumEditor/formUtils";
@@ -48,7 +49,7 @@ function normalize(value) {
 
 function formatDate(value) {
   if (!value) return null;
-  const date = new Date(value);
+  const date = parseListenDate(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleDateString(undefined, {
     year: "numeric",
@@ -90,8 +91,8 @@ function AlbumCreateDialog({
 
   const sortedAlbums = useMemo(() => {
     return [...albums].sort((a, b) => {
-      const aLatest = a.latestListen ? new Date(a.latestListen).getTime() : 0;
-      const bLatest = b.latestListen ? new Date(b.latestListen).getTime() : 0;
+      const aLatest = a.latestListen ? parseListenDate(a.latestListen).getTime() : 0;
+      const bLatest = b.latestListen ? parseListenDate(b.latestListen).getTime() : 0;
       if (aLatest !== bLatest) return bLatest - aLatest;
       return `${a.artist} ${a.name}`.localeCompare(`${b.artist} ${b.name}`);
     });

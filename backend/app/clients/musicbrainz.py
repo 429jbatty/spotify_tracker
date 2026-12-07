@@ -44,7 +44,20 @@ def _rate_limited_request():
         _last_request_time = time.monotonic()
 
 
-def _with_retries(func, *args, spotify_url_lookup: bool = False, **kwargs):
+def _with_retries(func, *args, **kwargs):
+    """Retry Cover Art Archive SDK requests after transient network failures.
+
+    Args:
+        func: SDK operation to invoke after pacing the request.
+        args: Positional arguments passed to the operation.
+        kwargs: Keyword arguments passed to the operation.
+
+    Returns:
+        The successful SDK response.
+
+    Raises:
+        NetworkError: All bounded attempts failed.
+    """
     for attempt in range(MAX_RETRIES):
         try:
             _rate_limited_request()
@@ -53,12 +66,6 @@ def _with_retries(func, *args, spotify_url_lookup: bool = False, **kwargs):
             if attempt < MAX_RETRIES - 1:
                 time.sleep(RETRY_DELAY)
                 continue
-            if spotify_url_lookup:
-                logger.warning(
-                    "musicbrainz_lookup_fallback", reason="network_error",
-                    attempts=MAX_RETRIES, operation="spotify_url_search",
-                )
-                return {}
             logger.warning(
                 "musicbrainz_request_failed", reason="network_error", attempts=MAX_RETRIES,
                 operation=getattr(func, "__name__", "unknown"),
@@ -66,66 +73,8 @@ def _with_retries(func, *args, spotify_url_lookup: bool = False, **kwargs):
             raise
 
 
-def search_release_groups(artist: str, album: str, limit: int = 25):
-    result = _with_retries(
-        musicbrainzngs.search_release_groups,
-        releasegroup=album,
-        artist=artist,
-        limit=limit,
-    )
-    return result.get("release-group-list", [])
-
-
 def _escape_lucene_phrase(value: str) -> str:
     return str(value or "").replace("\\", "\\\\").replace('"', '\\"')
-
-
-def search_release_groups_by_title(artist: str, album: str, limit: int = 25):
-    query = f'artist:"{_escape_lucene_phrase(artist)}" AND {_escape_lucene_phrase(album)}'
-    result = _with_retries(musicbrainzngs.search_release_groups, query=query, limit=limit)
-    return result.get("release-group-list", [])
-
-
-def get_release_group_by_id(release_group_mbid: str):
-    result = _with_retries(
-        musicbrainzngs.get_release_group_by_id,
-        release_group_mbid,
-        includes=["artist-credits", "aliases", "tags", "url-rels"],
-    )
-    return result.get("release-group")
-
-
-def get_releases_for_group(release_group_mbid: str):
-    result = _with_retries(
-        musicbrainzngs.browse_releases,
-        release_group=release_group_mbid,
-        includes=["artist-credits", "labels", "media"],
-        release_status=["official"],
-        limit=100,
-    )
-    return result.get("release-list", [])
-
-
-def get_release_by_id(release_id: str):
-    result = _with_retries(
-        musicbrainzngs.get_release_by_id,
-        release_id,
-        includes=[
-            "recordings",  # tracklist info
-            "release-groups",  # release-group identity, distinct from relationship includes
-            "labels",  # label info
-            "tags",  # genre/tags
-            "artist-credits",  # main artist(s)
-            "artist-rels",  # relationships for artist (optional, useful for credits)
-            "release-rels",  # release-level relationships (e.g., production, mastering)
-            "release-group-rels",
-            "work-rels",  # track-level relationships (composer, producer, etc.)
-            "work-level-rels",
-            "url-rels",  # Wikipedia, Discogs links
-            "recording-level-rels",
-        ],
-    )
-    return result.get("release")
 
 
 def _https_url(url: str | None):
@@ -169,15 +118,6 @@ def get_cover_art_url(release_mbid: str | None, release_group_mbid: str | None =
     if release_group_mbid:
         return _cover_art_url(musicbrainzngs.get_release_group_image_list, release_group_mbid)
     return None
-
-
-def search_release_by_spotify_url(spotify_url: str):
-    """Find a release by Spotify URL. A failed search falls back to title lookup."""
-    result = _with_retries(
-        musicbrainzngs.search_releases, query=f'url:"{spotify_url}"', limit=1, spotify_url_lookup=True,
-    )
-    releases = result.get("release-list", [])
-    return releases[0] if releases else None
 
 
 class MetadataUnavailable(RuntimeError):

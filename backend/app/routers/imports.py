@@ -20,6 +20,7 @@ from backend.app.schemas import (
     ImportSessionSummary,
 )
 from backend.app.services.imports import entrypoints as import_service
+from backend.app.services.imports import review as import_review
 
 
 router = APIRouter(prefix="/users/{user_slug}/imports", tags=["imports"])
@@ -95,6 +96,13 @@ def upload_spotify_import(
     session_factory: AppSessions,
     file: UploadFile = File(...),
 ) -> ImportCommitResponse:
+    """Stage an owned Spotify archive and dispatch processing after queueing.
+
+    Args:
+        profile: Detached owner identity rechecked while creating the receipt.
+        session_factory: Application factory for receipt creation and the worker.
+        file: Multipart Spotify Extended Streaming History ZIP.
+    """
     # A single synchronous request worker owns the file through queueing and dispatch.
     try:
         artifact_path = _store_spotify_zip_upload(file)
@@ -152,6 +160,14 @@ def list_user_import_logs(
 
 
 def _store_spotify_zip_upload(file: UploadFile) -> Path:
+    """Copy a size-limited upload to a unique temporary artifact.
+
+    Args:
+        file: Submitted ZIP upload to validate and copy.
+
+    Returns:
+        The artifact path owned by the caller until the receipt is queued.
+    """
     settings = get_settings()
     filename = file.filename or ""
     if not filename.casefold().endswith(".zip"):
@@ -182,3 +198,34 @@ def _store_spotify_zip_upload(file: UploadFile) -> Path:
         raise
 
     return artifact_path
+
+
+@router.get("/{import_session_id}/review", response_model=list[import_review.ImportConflict])
+def review_user_import(session: AppSession, profile: OwnedProfile, import_session_id: int):
+    """List actionable conflicts in one owned receipt."""
+    try:
+        return import_review.conflicts(session, profile.profile_id, import_session_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/{import_session_id}/review/{event_id}/dismiss", status_code=204)
+def dismiss_user_import_conflict(profile: DetachedOwnedProfile, sessions: AppSessions,
+                                 import_session_id: int, event_id: int):
+    """Retain a conflicting report while excluding it from future completion."""
+    try:
+        with sessions() as session:
+            import_review.dismiss(session, profile, import_session_id, event_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/{import_session_id}/review/legacy/{candidate_id}/dismiss", status_code=204)
+def dismiss_legacy_import_candidate(profile: DetachedOwnedProfile, sessions: AppSessions,
+                                    import_session_id: int, candidate_id: int):
+    """Dismiss one migrated candidate while retaining its original diagnostic."""
+    try:
+        with sessions() as session:
+            import_review.dismiss_legacy(session, profile, import_session_id, candidate_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

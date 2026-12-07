@@ -7,17 +7,20 @@ def sample_album_state():
     return {
         "last_checked": "2026-04-18T16:14:25.872Z",
         "albums_in_progress": {
-            "spotify-album-id": {
+            "12": {
+                "attempt_id": 19,
+                "album_id": 12,
                 "album_name": "Album In Progress",
                 "artist": "Artist",
                 "total_tracks": 10,
-                "played_tracks": ["track-1", "track-2"],
+                "matched_tracks": 2,
                 "first_played": "2026-04-18T15:00:00.000Z",
-                "last_played": "2026-04-18T15:08:00.000Z",
+                "window_end": "2026-04-18T15:08:00.000Z",
             }
         },
         "completed_albums": {
-            "Artist - Finished Album": {
+            "14": {
+                "id": 14,
                 "artist": "Artist",
                 "name": "Finished Album",
                 "artist_mbid": "artist-mbid",
@@ -52,10 +55,11 @@ def sample_album_state():
                 "image_url": "https://example.test/cover.jpg",
                 "source": "musicbrainz",
                 "entry_source": "spotify_sync",
-                "listen_history": ["2026-04-18T15:45:00.000Z"],
+                "listens": [{"id": 7, "listened_at": "2026-04-18T15:45:00.000Z",
+                             "source": "legacy", "precision": "timestamp"}],
             }
         },
-        "most_recently_listened": ["Artist - Finished Album"],
+        "most_recently_listened": ["14"],
     }
 
 
@@ -75,16 +79,16 @@ class AlbumStateContractTests(unittest.TestCase):
 
     def test_in_progress_schema_declares_only_current_progress_fields(self):
         self.assertEqual(set(AlbumInProgress.model_json_schema()["properties"]), {
-            "album_name", "artist", "total_tracks", "played_tracks", "first_played", "last_played",
+            "album_name", "artist", "attempt_id", "album_id", "total_tracks", "matched_tracks", "first_played", "window_end",
         })
 
     def test_completed_album_preserves_frontend_fields(self):
         state = AlbumState.model_validate(sample_album_state())
-        album = state.completed_albums["Artist - Finished Album"]
+        album = state.completed_albums["14"]
 
         self.assertEqual(album.artist, "Artist")
         self.assertEqual(album.name, "Finished Album")
-        self.assertEqual(album.listen_history, ["2026-04-18T15:45:00.000Z"])
+        self.assertEqual([(listen.id, listen.listened_at) for listen in album.listens], [(7, "2026-04-18T15:45:00.000Z")])
         self.assertEqual(album.release_year, 2026)
         self.assertEqual(album.release_month, 4)
         self.assertEqual(album.release_day, 18)

@@ -14,7 +14,7 @@ from sqlalchemy import inspect
 
 from backend.app.database.engine import get_engine
 from backend.app.database.migration_runtime import alembic_config
-from backend.app.database.models.listening import ListeningBase
+from backend.app.database.models import Base
 from backend.app.database.schema import initialize_database
 from tests.listening_persistence_fixture import GROUP, NOW, RELEASE, upgrade
 
@@ -68,13 +68,18 @@ class ListeningMigrationTests(unittest.TestCase):
             names = inspect(c).get_table_names()
             self.assertNotIn("imported_listening_events", names); self.assertNotIn("spotify_streaming_events", names)
         upgrade(self.engine)
-        with self.assertRaisesRegex(CommandError, "supports schema 0004"):
-            initialize_database(self.engine)
+        initialize_database(self.engine)
 
-    def test_explicit_opt_in_and_failed_copy_leave_0004_intact(self):
+    def test_current_alembic_environment_acknowledges_the_supported_schema(self):
         self.populate()
-        with self.assertRaisesRegex(CommandError, "explicit"):
-            upgrade(self.engine, allow=False)
+        upgrade(self.engine, allow=False)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(), "0005")
+            self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM album_listens").scalar(), 2)
+            self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
+
+    def test_failed_copy_leaves_source_revision_and_data_intact(self):
+        self.populate()
         with patch("backend.app.database.migrations.listening_v1.upgrade.convert", side_effect=RuntimeError("injected copy failure")):
             with self.assertRaisesRegex(RuntimeError, "injected"):
                 upgrade(self.engine)
@@ -92,7 +97,7 @@ class ListeningMigrationTests(unittest.TestCase):
         self.assertEqual(status["default"], "'pending'")
         other = get_engine("sqlite://")
         try:
-            ListeningBase.metadata.create_all(other)
+            Base.metadata.create_all(other)
             def signature(engine):
                 i = inspect(engine)
                 return {table: {

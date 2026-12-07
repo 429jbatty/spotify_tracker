@@ -1,23 +1,27 @@
 """Use provider-boundary mutations to exercise authorization after slow work."""
 
 from unittest.mock import patch
+from contextlib import contextmanager
 from uuid import UUID
 
 from sqlalchemy import select
 
-from backend.app.database.models import Album, AlbumListen, User, UserAlbum
-from backend.app.database.repositories.album_library import AlbumLibrary
+from backend.app.database.models.listening import ListeningAlbum, ListeningUserAlbum
+from backend.app.database.repositories.listening.transaction import listening_write
+from backend.app.database.repositories.listening_library_repository import ListeningLibraryRepository
+from backend.app.services.listening.plays import utc_us
+from backend.app.services.library import entrypoints as library_actions
+from backend.app.services.metadata import refresh as metadata_refresh
+from tests.database_helpers import stage_shared_album
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.services.auth import entrypoints as auth
-from backend.app.services.metadata import entrypoints as metadata_entrypoints
-from backend.app.services.metadata import lookup as metadata_lookup
 from tests.database_helpers import connect_spotify_fixture
 from tests.authorization_fixture import AuthorizationFixture
 
 
 class AuthorizationWriteBoundaryTests(AuthorizationFixture):
     def _create_album(self, name="Record"):
-        with patch.object(metadata_entrypoints, "get_album_metadata", return_value={}):
+        with patch.object(library_actions, "prepare_manual_metadata", return_value=None):
             response = self.client.post(
                 "/api/users/listener/albums", headers=self.listener_headers,
                 json={"artist": "Artist", "name": name},
@@ -50,9 +54,9 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
         def lookup(*args, **kwargs):
             self.assertEqual(self.open_request_sessions, 0)
             self.replace_listener()
-            return {}
+            return None
 
-        with patch.object(metadata_entrypoints, "get_album_metadata", side_effect=lookup):
+        with patch.object(library_actions, "prepare_manual_metadata", side_effect=lookup):
             response = self.client.post(
                 "/api/users/listener/albums", headers=self.listener_headers,
                 json={"artist": "Artist", "name": "Record"},
@@ -62,107 +66,77 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
 
     def test_manual_create_cannot_restore_a_membership_removed_during_metadata_lookup(self):
         album_id = self._create_album()
-        with self.sessions() as session:
-            AlbumLibrary(session, session.get(User, self.outside_id)).add_listen(album_id, "2026-01-01")
-
         def lookup(*args, **kwargs):
-            with self.sessions() as session:
-                AlbumLibrary(session, session.get(User, self.listener_id)).remove_album(album_id)
-            return {}
-
-        with patch.object(metadata_entrypoints, "get_album_metadata", side_effect=lookup):
-            response = self.client.post(
-                "/api/users/listener/albums", headers=self.listener_headers,
-                json={"artist": "Artist", "name": "Record", "listen_date": "2026-01-02"},
-            )
+            with self.sessions() as session, listening_write(session):
+                ListeningLibraryRepository(session, self.listener_id).remove_membership(album_id, now_us=utc_us())
+            return None
+        with patch.object(library_actions, "prepare_manual_metadata", side_effect=lookup):
+            response = self.client.post("/api/users/listener/albums", headers=self.listener_headers,
+                json={"artist": "Artist", "name": "Record", "listen_date": "2026-01-02"})
         self.assertEqual(response.status_code, 409, response.text)
         with self.sessions() as session:
-            memberships = session.scalars(select(UserAlbum.user_id).where(UserAlbum.album_id == album_id)).all()
-            self.assertEqual(memberships, [self.outside_id])
+            self.assertIsNone(session.scalar(select(ListeningUserAlbum.id).where(ListeningUserAlbum.album_id == album_id)))
 
     def test_manual_create_cannot_restore_a_membership_identified_only_by_enrichment(self):
-        album_id = self._create_album(name="Canonical Record")
-        entered = {"artist": "Alias Artist", "name": "Entered Title", "listen_date": "2026-01-02"}
-        prepared = {
-            "artist": "Artist", "name": "Canonical Record", "source": "musicbrainz",
-            "_musicbrainz_match": {"confidence": 100},
-        }
-        with self.sessions() as session:
-            AlbumLibrary(session, session.get(User, self.outside_id)).add_listen(album_id, "2026-01-01")
-            library = AlbumLibrary(session, session.get(User, self.listener_id))
-            self.assertIsNone(library.find_album_to_add(entered))
-            self.assertEqual(library.find_album_to_add(prepared).id, album_id)
-
-        def lookup(artist, title, **kwargs):
-            self.assertEqual((artist, title), (entered["artist"], entered["name"]))
-            self.assertEqual(self.open_request_sessions, 0)
-            with self.sessions() as session:
-                AlbumLibrary(session, session.get(User, self.listener_id)).remove_album(album_id)
-            return prepared
-
-        with patch.object(metadata_entrypoints, "get_album_metadata", side_effect=lookup):
-            response = self.client.post("/api/users/listener/albums", headers=self.listener_headers, json=entered)
-
+        with self.sessions() as session, listening_write(session):
+            album = stage_shared_album(session, artist="Artist", name="Canonical Record")
+            session.flush()
+            album_id, group_id = album.id, album.release_group_mbid
+            for user_id in (self.listener_id, self.outside_id):
+                ListeningLibraryRepository(session, user_id).ensure(album_id, now_us=utc_us(), origin={"kind": "manual"})
+        def lookup(*args, **kwargs):
+            with self.sessions() as session, listening_write(session):
+                ListeningLibraryRepository(session, self.listener_id).remove_membership(album_id, now_us=utc_us())
+            return {"id": group_id}, None, None, []
+        with patch.object(library_actions, "prepare_manual_metadata", side_effect=lookup):
+            response = self.client.post("/api/users/listener/albums", headers=self.listener_headers,
+                json={"artist": "Alias Artist", "name": "Entered Title", "listen_date": "2026-01-02"})
         self.assertEqual(response.status_code, 409, response.text)
         with self.sessions() as session:
-            self.assertEqual(session.scalars(select(UserAlbum.user_id).where(UserAlbum.album_id == album_id)).all(), [
-                self.outside_id,
-            ])
-            self.assertEqual(
-                session.execute(select(AlbumListen.user_id, AlbumListen.listened_at).where(
-                    AlbumListen.album_id == album_id,
-                )).all(),
-                [(self.outside_id, "2026-01-01")],
-            )
-            self.assertIsNone(AlbumLibrary(session, session.get(User, self.listener_id)).find_album_to_add(entered))
+            self.assertEqual(session.scalars(select(ListeningUserAlbum.user_id).where(ListeningUserAlbum.album_id == album_id)).all(), [self.outside_id])
 
     def test_refresh_discards_old_result_if_owner_or_album_identity_changes(self):
         for operation in ("rename", "remove membership", "change owner"):
             with self.subTest(operation=operation):
-                album_id = self._create_album(operation)
-                if operation == "remove membership":
-                    with self.sessions() as session:
-                        AlbumLibrary(session, session.get(User, self.outside_id)).add_listen(album_id, "2026-01-01")
-
-                def refresh(artist, title, **kwargs):
-                    self.assertEqual(self.open_request_sessions, 0)
-                    with self.sessions() as session:
-                        library = AlbumLibrary(session, session.get(User, self.listener_id))
-                        if operation == "rename":
-                            library.patch_metadata(album_id, {"name": "New identity"})
-                        elif operation == "remove membership":
-                            library.remove_album(album_id)
-                        elif operation == "change owner":
-                            self.unbind_listener()
-                    return {"artist": artist, "name": title, "label": "Old metadata result"}
-
-                with patch.object(metadata_lookup, "get_album_metadata", side_effect=refresh):
-                    response = self.client.post(
-                        f"/api/users/listener/albums/{album_id}/refresh-metadata", headers=self.listener_headers,
-                    )
+                with self.sessions() as session, listening_write(session):
+                    album = stage_shared_album(session, artist="Artist", name=operation)
+                    session.flush()
+                    album_id, group_id = album.id, album.release_group_mbid
+                    for user_id in (self.listener_id, self.outside_id):
+                        ListeningLibraryRepository(session, user_id).ensure(album_id, now_us=utc_us(), origin={"kind": "manual"})
+                def refresh(*args, **kwargs):
+                    if operation == "change owner":
+                        self.unbind_listener()
+                    else:
+                        with self.sessions() as session, listening_write(session):
+                            if operation == "rename":
+                                session.get(ListeningAlbum, album_id).name = "New identity"
+                            else:
+                                ListeningLibraryRepository(session, self.listener_id).remove_membership(album_id, now_us=utc_us())
+                    return {"id": group_id, "title": operation, "artist-credit-phrase": "Artist"}, None, None, []
+                with patch.object(metadata_refresh, "_replacement", side_effect=refresh):
+                    response = self.client.post(f"/api/users/listener/albums/{album_id}/refresh-metadata", headers=self.listener_headers)
                 self.assertEqual(response.status_code, 409, response.text)
                 with self.sessions() as session:
-                    album = session.get(Album, album_id)
+                    album = session.get(ListeningAlbum, album_id)
                     self.assertIsNone(album.label)
                     if operation == "rename":
                         self.assertEqual(album.name, "New identity")
-                    elif operation == "remove membership":
-                        users = session.scalars(select(UserAlbum.user_id).where(UserAlbum.album_id == album_id)).all()
+                    if operation == "remove membership":
+                        users = session.scalars(select(ListeningUserAlbum.user_id).where(ListeningUserAlbum.album_id == album_id)).all()
                         self.assertEqual(users, [self.outside_id])
 
     def test_database_only_album_write_rechecks_authority_under_lock(self):
         album_id = self._create_album()
-        begin_write = auth.begin_profile_write
-
-        def revoke_before_write(session, profile):
+        listening_write = library_actions.listening_write
+        @contextmanager
+        def revoke_before_write(session):
             self.unbind_listener()
-            return begin_write(session, profile)
-
-        with patch.object(auth, "begin_profile_write", side_effect=revoke_before_write):
-            response = self.client.put(
-                f"/api/users/listener/albums/{album_id}/your-feedback", headers=self.listener_headers,
-                json={"rating": 8},
-            )
+            with listening_write(session):
+                yield
+        with patch.object(library_actions, "listening_write", side_effect=revoke_before_write):
+            response = self.client.put(f"/api/users/listener/albums/{album_id}/your-feedback", headers=self.listener_headers,
+                                       json={"rating": 8})
         self.assertEqual(response.status_code, 409, response.text)
         with self.sessions() as session:
-            self.assertIsNone(session.scalar(select(UserAlbum.rating).where(UserAlbum.album_id == album_id)))
+            self.assertIsNone(session.scalar(select(ListeningUserAlbum.rating).where(ListeningUserAlbum.album_id == album_id)))

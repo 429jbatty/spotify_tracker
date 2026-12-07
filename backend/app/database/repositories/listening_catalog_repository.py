@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.sqlite import insert
 
+from backend.app.album_identity import normalized_artist_title_identity
 from backend.app.database.listening_validation import integer, nonblank, object_json, track_positions, uuid_text
 from backend.app.database.models.listening import AlbumLookupCache, ListeningAlbum
 from .album_records import album_display_key
+from .credit_repository import CreditRepository
 from .listening.transaction import require_write
 
 
@@ -101,10 +103,81 @@ class ListeningCatalogRepository:
         if release_group_mbid is not None:
             uuid_text(release_group_mbid)
         row = ListeningAlbum(artist=artist, name=name, album_key=album_key, owner_user_id=user_id,
-            release_group_mbid=release_group_mbid, source="musicbrainz" if release_group_mbid else "manual",
+            release_group_mbid=release_group_mbid, normalized_identity=normalized_artist_title_identity(artist, name), source="musicbrainz" if release_group_mbid else "manual",
             entry_source="manual", metadata_json=object_json(metadata or {}))
         self.session.add(row); self.session.flush()
         return row
+
+    def private_album(self, user_id, artist, name, *, except_id=None):
+        """Find an unambiguous unresolved album in the requesting profile."""
+        identity = normalized_artist_title_identity(artist, name)
+        rows = self.session.scalars(select(ListeningAlbum).where(
+            ListeningAlbum.owner_user_id == user_id,
+            or_(ListeningAlbum.normalized_identity == identity, ListeningAlbum.normalized_identity.is_(None)),
+        ))
+        matches = [row for row in rows if row.id != except_id and
+                   normalized_artist_title_identity(row.artist, row.name) == identity]
+        if len(matches) > 1:
+            raise ValueError("Multiple private albums match. Select an existing album by ID.")
+        return matches[0] if matches else None
+
+    def create_private(self, user_id, artist, name, fields, *, now_us):
+        """Store an unresolved owner-entered album using only descriptive fields."""
+        album = self.create(artist=artist, name=name, album_key=album_display_key(artist, name), user_id=user_id)
+        return self.edit_description(album, fields, now_us=now_us)
+
+    def edit_description(self, album, fields, *, now_us):
+        """Apply edits without changing album identity or replacing another album.
+
+        Args:
+            album: Album whose visibility and caller membership were established.
+            fields: Accepted descriptive fields from the library action.
+            now_us: Time of the committed metadata change.
+        """
+        require_write(self.session)
+        artist = (fields.get("artist", album.artist) or "").strip()
+        name = (fields.get("name", album.name) or "").strip()
+        nonblank(artist)
+        nonblank(name)
+        old_identity = normalized_artist_title_identity(album.artist, album.name)
+        identity = normalized_artist_title_identity(artist, name)
+        if identity != old_identity and album.owner_user_id is not None:
+            if self.private_album(album.owner_user_id, artist, name, except_id=album.id):
+                raise ValueError("An album with the requested identity already exists in this profile.")
+        album.artist, album.name = artist, name
+        album.album_key, album.normalized_identity = album_display_key(artist, name), identity
+        for field in ("release_year", "release_month", "release_day", "label", "image_url", "remote_image_url"):
+            if field in fields:
+                setattr(album, field, fields[field])
+        metadata = {**album.metadata_json}
+        for field in ("spotify_url", "musicbrainz_url"):
+            if field in fields:
+                if fields[field]:
+                    metadata[field] = fields[field]
+                else:
+                    metadata.pop(field, None)
+        if "image_url" in fields and fields["image_url"] != album.remote_image_url:
+            # An explicitly replaced remote cover must not keep the prior cached cover.
+            album.remote_image_url = fields["image_url"]
+            album.local_image_path = None
+        album.metadata_json = metadata
+        album.metadata_updated_at_us = integer(now_us)
+        self.session.flush()
+        if identity != old_identity:
+            CreditRepository(self.session).stage_changed_album_credits([album.id])
+        return album
+
+    def identify_private(self, album, *, user_id, group_mbid):
+        """Identify the same private row while rejecting existing group ownership."""
+        require_write(self.session)
+        uuid_text(group_mbid)
+        if album.owner_user_id != user_id or album.release_group_mbid is not None:
+            raise ValueError("Only this profile's unresolved album can be identified.")
+        existing = self.shared_group(group_mbid)
+        if existing is not None:
+            raise ValueError("The MusicBrainz group already belongs to another album.")
+        album.owner_user_id, album.release_group_mbid, album.source = None, group_mbid, "musicbrainz"
+        self.session.flush()
 
     def set_reference(self, album_id, *, user_id, release_mbid, tracklist, now_us):
         """Replace the catalog default release and completion tracklist.
@@ -134,6 +207,7 @@ class ListeningCatalogRepository:
         uuid_text(release_mbid); track_positions(tracklist); integer(now_us)
         row.release_mbid, row.tracklist_json, row.metadata_updated_at_us = release_mbid, tracklist, now_us
         self.session.flush()
+        CreditRepository(self.session).stage_changed_album_credits([row.id])
         return row
 
     def cache(self, *, kind, query_key, status, result, now_us, album_id=None, release_mbid=None, next_check_us=None):
@@ -232,6 +306,7 @@ class ListeningCatalogRepository:
         if canonical_names:
             row.artist, row.name = description["artist"], description["name"]
             row.album_key = album_display_key(row.artist, row.name)
+            row.normalized_identity = normalized_artist_title_identity(row.artist, row.name)
         for field in ("artist_mbid", "release_year", "release_month", "release_day", "label"):
             if description.get(field) is not None:
                 setattr(row, field, description[field])

@@ -124,13 +124,11 @@ installs dependencies, builds the frontend, upgrades the database using the
 API service user and the checkout's `.env`, and optimizes existing local
 artwork. It starts the API and checks its health before starting the timer.
 
-The listening-model worktree is not a deployable intermediate release. Its staged
-`0005` revision rejects this script's ordinary `upgrade head`; application startup
-still supports `0004`. These are temporary development guards; remove them as
-integration needs, without maintaining a runnable legacy path between phases.
-Keep unfinished development and database experiments off production until the
-[implementation plan](listening-data-model-implementation-plan.md) completes API,
-worker and UI integration and the planned write-gated cutover.
+Use the [listening-model cutover procedure](#listening-model-cutover-to-0005)
+for the first deployment across revision `0005`. The regular deploy script
+runs Alembic migrations and starts processing after the health check.
+The listening-model cutover requires a separate reconciliation stop before
+API startup and background recovery.
 
 Take a SQLite backup before deploying a release with schema changes. Keep
 manual jobs that write to the database stopped throughout the deployment.
@@ -201,13 +199,11 @@ and plan a targeted correction. Stamp only after you have verified the match.
 
 ```bash
 ./.venv/bin/python -m alembic stamp 0001
-./.venv/bin/python -m alembic upgrade head
 ./.venv/bin/python -m alembic current
-sudo ./deploy/deploy.sh
 ```
 
-The deploy command completes the frontend build, starts the services, and
-checks API health. Finish with the service checks below.
+If the intended release crosses `0005`, keep the services stopped for the
+[listening-model cutover](#listening-model-cutover-to-0005).
 
 ### Recover a failed deployment
 
@@ -230,42 +226,46 @@ sqlite3 "$db" ".restore '$backup'"
 sqlite3 "$db" 'PRAGMA integrity_check; PRAGMA foreign_key_check;'
 ```
 
-### One-time Spotify tracking cutover
+<a id="one-time-spotify-tracking-cutover"></a>
 
-Quiesce the old tracking writer before deploying the append-only checkpoint
-workflow. The deployment script changes the checkout and optimizes local
-artwork before it restarts the API.
+### Listening-model cutover to 0005
 
-1. Schedule an idle maintenance window. Stop `spotify-tracker-worker.timer`
-   and suspend standalone tracking, imports, maintenance, and direct SQLite writers.
-   Gate all proxy traffic to the API, including OAuth callbacks and import
-   submitters, and stop direct API requests. Keep localhost health checks available.
-2. Check the API journal and `systemctl status spotify-tracker-worker.service`
-   for active work. A legacy sync may finish only when it has exclusive access
-   to writes. Verify admitted API writes and import workers have finished before
-   letting a legacy sync drain. Check each import's terminal worker log
-   (`import_finished` or `import_failed`), since the status row can become
-   terminal before the worker's artwork writes finish. If a legacy sync is
-   already overlapping other work, do not proceed with a normal drain. Stop
-   the overlapping processes and verify the database and affected histories
-   against the latest known-good backup before proceeding. Verify no writers
-   remain, then stop `spotify-tracker-api.service` before changing the checkout.
-3. Back up the configured SQLite file with SQLite's `.backup` command to a
-   path outside the checkout. Substitute that path in the
-   [SQLite backup procedure](data-layer.md#artwork-backfill) and verify the copy
-   with `PRAGMA integrity_check`.
-4. Run the normal deploy. The script starts the API, checks localhost health,
-   and starts `spotify-tracker-worker.timer` after that check passes. Verify
-   the checkout revision and service status before removing the proxy gate.
+Phase 6 owns the production rehearsal, scheduling and release. The API and
+jobs initialize the `0005` schema on startup. Therefore, keep them stopped
+until the migration and reconciliation pass using the current release's
+Alembic environment.
 
-Repeat the quiescence steps and take a separate backup before a code rollback
-or database restore. Restore the on-disk SQLite database while all writers are
-stopped. If rolling back to code from before the cutover, keep the legacy
-writer’s timer and manual sync disabled until the compatible upgrade, or run
-it exclusively while all other writers are stopped. Before upgrading again after old binaries have written, delete the
-affected profiles' `spotify_tracking_generation` and `spotify_tracking_account`
-rows from `user_app_state` while all writers are stopped. The first successful
-upgraded sync will then re-establish progress from the current connection.
+1. Rehearse against an isolated copy of a verified backup with providers
+   blocked. Run the migration preflight and review its data exceptions. Run
+   the explicit upgrade against the isolated file.
+
+   ```bash
+   DATABASE_URL="sqlite:///$rehearsal_db" ./.venv/bin/python -m alembic upgrade head
+   ```
+
+2. Reconcile album identities, completed listens and original precision,
+   user feedback, source receipts, actionable reviews and retained event
+   origins. Check that SQLite integrity returns `ok` and there are no
+   foreign-key violations. Verify repeated initialization, representative
+   profile reads, historical replay, fresh publication and restoration from
+   the matching database and code backup. Record the runtime and disk needs.
+3. Select a quiet production window and notify users that incomplete album
+   progress will restart. Gate API ingress, including direct writes, OAuth
+   callbacks and imports. Drain the API and worker, then stop the API, timer,
+   active worker and all standalone writers. Verify a fresh backup of the
+   database, matching code and recoverable artifacts before migration.
+4. Run preflight on the fresh snapshot, apply the reviewed reconciliation and
+   convert to `0005` offline. Repeat integrity and reconciliation checks
+   before any API process starts. Keep writers gated while checking local
+   health and representative reads with import recovery disabled.
+5. Re-enable processing after the checks pass. Verify the recovery gate with
+   a queued import during rehearsal. Take a new backup or reconcile subsequent
+   writes before any restore once new records have been admitted.
+
+The current deployment script couples API startup to migration and health.
+Phase 6 must implement and test the writer gate, the reconciliation stop and
+the ability to disable startup import recovery before using this procedure on
+production. See the [implementation plan](listening-data-model-implementation-plan.md#6-rehearse-and-deploy-one-compatible-release).
 
 ## Checks
 

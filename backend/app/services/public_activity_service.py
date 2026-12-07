@@ -1,3 +1,5 @@
+"""Build public activity and featured-profile summaries from scoped reads."""
+
 from datetime import datetime, timedelta, timezone
 
 from backend.app.database.repositories.public_activity_repository import PublicActivityRepository, PublicListen
@@ -58,6 +60,12 @@ def recent_activity(
 
 
 def _featured_users(repository: PublicActivityRepository, limit: int) -> list[dict]:
+    """Build splash cards and metrics from publicly visible listening history.
+
+    Args:
+        repository: Queries for shared albums and active profile summaries.
+        limit: Requested profile limit, clamped to the splash range.
+    """
     bounded_limit = max(1, min(limit, 12))
     rows = repository.featured_users(bounded_limit)
 
@@ -119,6 +127,12 @@ def _top_album_metric(repository: PublicActivityRepository, user_id: int) -> dic
 
 
 def _most_listened_era(repository: PublicActivityRepository, user_id: int) -> dict | None:
+    """Identify the release decade with the most listens for one public profile.
+
+    Args:
+        repository: Queries for the profile's public release-year totals.
+        user_id: Stable profile ID.
+    """
     rows = repository.listened_release_years(user_id)
     if not rows:
         return None
@@ -141,7 +155,7 @@ def _most_listened_era(repository: PublicActivityRepository, user_id: int) -> di
         decades.items(),
         key=lambda item: (
             item[1]["listen_count"],
-            item[1]["_latest_listen"] or "",
+            item[1]["_latest_listen"] or 0,
             item[0],
         ),
     )[1]
@@ -154,7 +168,11 @@ def _most_listened_era(repository: PublicActivityRepository, user_id: int) -> di
 def _replay_metrics(
     rows: list[tuple[int, str, str, str]],
 ) -> tuple[float | None, dict | None]:
-    """Compute both splash replay metrics from one profile's ordered listens."""
+    """Compute the replay rate and most-replayed album for the public splash.
+
+    Args:
+        rows: Public listens ordered within each album as ID, title, artist and time.
+    """
     if not rows:
         return None, None
 

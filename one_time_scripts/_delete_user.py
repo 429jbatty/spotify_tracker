@@ -3,7 +3,9 @@ import sys
 
 from backend.app.job_database import job_session
 
+from backend.app.database.repositories.listening.transaction import listening_write
 from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.services.listening.plays import utc_us
 
 
 def main() -> int:
@@ -13,7 +15,8 @@ def main() -> int:
 
     with job_session(initialize=False) as session:
         try:
-            result = UserRepository(session).delete_profile(args.user_slug)
+            with listening_write(session):
+                result = UserRepository(session).delete_profile(args.user_slug, now_us=utc_us())
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
@@ -23,13 +26,8 @@ def main() -> int:
         return 1
 
     print(f"Deleted user: {result.deleted_user_slug} (id={result.deleted_user_id})")
-    print(f"spotify_credentials: {result.deleted_spotify_credentials}")
-    print(f"album_listens: {result.deleted_album_listens}")
-    print(f"user_albums: {result.deleted_user_albums}")
-    print(f"albums_in_progress: {result.deleted_albums_in_progress}")
-    print(f"user_app_state: {result.deleted_user_app_state}")
-    print(f"users: {result.deleted_users}")
-    print(f"orphaned_albums_removed: {result.orphaned_albums_removed}")
+    for table, count in result.counts.items():
+        print(f"{table}: {count}")
     return 0
 
 

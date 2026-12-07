@@ -9,7 +9,8 @@ from sqlalchemy.exc import IntegrityError
 from backend.app.database.models.listening import (
     AlbumAttempt, AttemptEvent, IngestionSource, ListeningAlbumListen, ListeningUserAlbum, SongEvent, SubmittedMetadata,
 )
-from backend.app.database.repositories.album_attempt_repository import AlbumAttemptRepository, WINDOW_US
+from backend.app.database.repositories.album_attempt_repository import AlbumAttemptRepository
+from backend.app.listening_rules import WINDOW_US
 from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository, SourceConflict
 from backend.app.database.repositories.listening.legacy_guard import LegacyOverlap
 from backend.app.database.repositories.listening.transaction import listening_write

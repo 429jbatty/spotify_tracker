@@ -6,7 +6,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 from tests.database_helpers import create_schema
-from backend.app.database.models import Album, AlbumListen, User, UserAlbum
+from tests.credit_fixture_helpers import credit_album, credit_listen, credit_membership
+from backend.app.database.models.listening import ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum
+from backend.app.database.models import User
 from one_time_scripts import _audit_credit_intelligence as audit
 
 
@@ -22,7 +24,7 @@ class CreditIntelligenceAuditScriptTests(unittest.TestCase):
         session.add_all([user, other_user])
         session.flush()
 
-        credited = Album(
+        credited = credit_album(
             album_key="artist-one-credited-album",
             artist="Artist One",
             name="Credited Album",
@@ -45,7 +47,7 @@ class CreditIntelligenceAuditScriptTests(unittest.TestCase):
                 ]
             },
         )
-        second = Album(
+        second = credit_album(
             album_key="artist-two-second-album",
             artist="Artist Two",
             name="Second Album",
@@ -61,13 +63,13 @@ class CreditIntelligenceAuditScriptTests(unittest.TestCase):
                 ]
             },
         )
-        no_tracklist = Album(
+        no_tracklist = credit_album(
             album_key="artist-three-no-tracklist",
             artist="Artist Three",
             name="No Tracklist",
             metadata_json={},
         )
-        no_credits = Album(
+        no_credits = credit_album(
             album_key="artist-four-no-credits",
             artist="Artist Four",
             name="No Credits",
@@ -77,23 +79,24 @@ class CreditIntelligenceAuditScriptTests(unittest.TestCase):
         session.flush()
 
         for album in [credited, second, no_tracklist, no_credits]:
-            session.add(UserAlbum(user_id=user.id, album_id=album.id))
-        session.add(UserAlbum(user_id=other_user.id, album_id=credited.id))
+            session.add(credit_membership(user_id=user.id, album_id=album.id))
+        session.add(credit_membership(user_id=other_user.id, album_id=credited.id))
+        session.flush()
         session.add_all(
             [
-                AlbumListen(
+                credit_listen(
                     user_id=user.id,
                     album_id=credited.id,
                     listened_at="2026-01-01T00:00:00Z",
                     source="test",
                 ),
-                AlbumListen(
+                credit_listen(
                     user_id=user.id,
                     album_id=credited.id,
                     listened_at="2026-01-02T00:00:00Z",
                     source="test",
                 ),
-                AlbumListen(
+                credit_listen(
                     user_id=user.id,
                     album_id=second.id,
                     listened_at="2026-01-03T00:00:00Z",
@@ -162,9 +165,9 @@ class CreditIntelligenceAuditScriptTests(unittest.TestCase):
                 self._seed_credit_fixture(session)
 
             with session_factory() as session:
-                before = session.scalar(select(func.count(Album.id)))
+                before = session.scalar(select(func.count(ListeningAlbum.id)))
                 audit.build_user_reports(session, user_slug="listener")
-                after = session.scalar(select(func.count(Album.id)))
+                after = session.scalar(select(func.count(ListeningAlbum.id)))
 
         self.assertEqual(before, after)
 

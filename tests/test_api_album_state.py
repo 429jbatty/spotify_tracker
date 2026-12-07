@@ -1,193 +1,48 @@
-import tempfile
-import unittest
-from pathlib import Path
-from unittest.mock import patch
+"""Profile state projects stable IDs and preserves the stored date precision."""
 
-from fastapi.testclient import TestClient
-
-from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
-from backend.app.database.models import Album
-from backend.app.main import create_app
 from sqlalchemy import select
-from sqlalchemy.orm import sessionmaker
+
+from backend.app.database.models.listening import ListeningAlbumListen
+from backend.app.database.repositories.listening.transaction import listening_write
+from tests.authorization_fixture import AuthorizationFixture
+from tests.database_helpers import seed_album_state
 
 
-def sample_album_state():
-    return {
-        "last_checked": "2026-04-18T16:14:25.872Z",
-        "albums_in_progress": {},
-        "completed_albums": {
-            "Artist - Finished Album": {
-                "artist": "Artist",
-                "name": "Finished Album",
-                "release_year": 2026,
-                "release_month": 4,
-                "release_day": 18,
-                "tracklist": [
-                    {
-                        "position": "1",
-                        "title": "Opening Track",
-                        "credits": [["Producer", "producer", ""]],
-                        "recording_mbid": "recording-mbid",
-                    }
-                ],
-                "genres": ["rock"],
-                "tags": ["indie"],
-                "image_url": "https://example.test/cover.jpg",
-                "source": "musicbrainz",
-                "listen_history": ["2026-04-18T15:45:00.000Z"],
-            }
-        },
-        "most_recently_listened": ["Artist - Finished Album"],
-    }
+class ApiAlbumStateTests(AuthorizationFixture):
+    def test_metadata_cached_artwork_and_legacy_dates_survive_state_and_export(self):
+        from backend.app.database.models import User
 
+        with self.sessions() as session:
+            profile = session.get(User, self.listener_id)
+            seed_album_state(session, profile, {"completed_albums": {"display": {
+                "artist": "Artist", "name": "Album", "release_year": 1976,
+                "tracklist": [{"position": 1, "title": "Opening", "credits": [["Producer", "producer", ""]]}],
+                "local_image_path": "artwork/cached.jpg", "image_url": "https://example.test/cover.jpg",
+                "listen_history": ["2022-01-01", "2023-02-01", "2024-04-20"],
+            }}})
+            with listening_write(session):
+                rows = list(session.scalars(select(ListeningAlbumListen).order_by(ListeningAlbumListen.id)))
+                rows[0].legacy_context_json = {**rows[0].legacy_context_json, "precision": "year", "original_listened_at": "2022"}
+                rows[1].legacy_context_json = {**rows[1].legacy_context_json, "precision": "month", "original_listened_at": "2023-02"}
+                ids = [row.id for row in rows]
+                album_id = rows[0].album_id
 
-class ApiAlbumStateTests(unittest.TestCase):
-    def test_album_state_endpoint_returns_frontend_compatible_state(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
-            engine = create_schema(database_url)
-            session_factory = sessionmaker(
-                bind=engine,
-                autoflush=False,
-                autocommit=False,
-            )
+        for endpoint in ("album-state", "export"):
+            response = self.client.get(f"/api/users/listener/{endpoint}", headers=self.listener_headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            payload = response.json()
+            self.assertEqual(payload["most_recently_listened"], [str(album_id)])
+            album = payload["completed_albums"][str(album_id)]
+            self.assertEqual(album["image_url"], "/media/artwork/cached.jpg")
+            self.assertEqual(album["remote_image_url"], "https://example.test/cover.jpg")
+            self.assertEqual(album["tracklist"][0]["credits"], [["Producer", "producer", ""]])
+            self.assertEqual(album["release_year"], 1976)
+            self.assertEqual([(row["id"], row["listened_at"], row["precision"]) for row in album["listens"]],
+                             list(zip(ids, ["2022", "2023-02", "2024-04-20"], ["year", "month", "date"])))
 
-            with session_factory() as session:
-                seed_album_state(session, ensure_test_profile(session, slug="sample-profile"), sample_album_state())
-
-            with patch.dict(
-                "os.environ",
-                {
-                    "DATABASE_URL": database_url,
-                },
-            ):
-                client = TestClient(create_app())
-                response = client.get("/api/users/sample-profile/album-state")
-
-        self.assertEqual(response.status_code, 200)
-        payload = response.json()
-        self.assertEqual(
-            set(payload),
-            {
-                "last_checked",
-                "albums_in_progress",
-                "completed_albums",
-                "most_recently_listened",
-            },
-        )
-        album = payload["completed_albums"]["Artist - Finished Album"]
-        self.assertEqual(album["artist"], "Artist")
-        self.assertEqual(album["name"], "Finished Album")
-        self.assertEqual(album["listen_history"], ["2026-04-18T15:45:00.000Z"])
-        self.assertEqual(album["release_year"], 2026)
-        self.assertEqual(album["tracklist"][0]["title"], "Opening Track")
-        self.assertEqual(album["tags"], ["indie"])
-        self.assertEqual(album["genres"], ["rock"])
-        self.assertEqual(album["your_tags"], [])
-        self.assertIsNone(album["rating"])
-        self.assertIsNone(album["notes"])
-        self.assertEqual(album["image_url"], "https://example.test/cover.jpg")
-        self.assertEqual(album["source"], "musicbrainz")
-        self.assertEqual(album["entry_source"], "spotify_sync")
-
-    def test_album_state_endpoint_reports_unknown_source_for_album_without_provenance(self):
-        state = sample_album_state()
-        state["completed_albums"]["Soft Soundscapes - River"] = {
-            "artist": "Soft Soundscapes",
-            "name": "River",
-            "listen_history": ["2026-04-11T22:44:13.553Z"],
-        }
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
-            engine = create_schema(database_url)
-            session_factory = sessionmaker(
-                bind=engine,
-                autoflush=False,
-                autocommit=False,
-            )
-
-            with session_factory() as session:
-                seed_album_state(session, ensure_test_profile(session, slug="sample-profile"), state)
-
-            with patch.dict(
-                "os.environ",
-                {
-                    "DATABASE_URL": database_url,
-                },
-            ):
-                client = TestClient(create_app())
-                response = client.get("/api/users/sample-profile/album-state")
-
-        self.assertEqual(response.status_code, 200)
-        album = response.json()["completed_albums"]["Soft Soundscapes - River"]
-        self.assertEqual(album["artist"], "Soft Soundscapes")
-        self.assertEqual(album["name"], "River")
-        self.assertEqual(album["source"], "unknown")
-        self.assertEqual(album["entry_source"], "unknown")
-
-    def test_album_state_endpoint_reads_from_sqlite_by_default(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
-            engine = create_schema(database_url)
-            session_factory = sessionmaker(
-                bind=engine,
-                autoflush=False,
-                autocommit=False,
-            )
-
-            with session_factory() as session:
-                seed_album_state(session, ensure_test_profile(session, slug="sample-profile"), sample_album_state())
-
-            with patch.dict(
-                "os.environ",
-                {
-                    "DATABASE_URL": database_url,
-                },
-            ):
-                client = TestClient(create_app())
-                response = client.get("/api/users/sample-profile/album-state")
-
-        self.assertEqual(response.status_code, 200)
-        payload = response.json()
-        self.assertEqual(
-            payload["completed_albums"]["Artist - Finished Album"]["name"],
-            "Finished Album",
-        )
-
-    def test_album_state_endpoint_returns_local_artwork_url_when_available(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
-            engine = create_schema(database_url)
-            session_factory = sessionmaker(
-                bind=engine,
-                autoflush=False,
-                autocommit=False,
-            )
-
-            with session_factory() as session:
-                seed_album_state(session, ensure_test_profile(session, slug="sample-profile"), sample_album_state())
-                album = session.scalars(select(Album)).one()
-                album.local_image_path = "artwork/release-group-mbid.jpg"
-                session.commit()
-
-            with patch.dict(
-                "os.environ",
-                {
-                    "DATABASE_URL": database_url,
-                    "MEDIA_DIR": temp_dir,
-                },
-            ):
-                client = TestClient(create_app())
-                response = client.get("/api/users/sample-profile/album-state")
-
-        self.assertEqual(response.status_code, 200)
-        album = response.json()["completed_albums"]["Artist - Finished Album"]
-        self.assertEqual(album["image_url"], "/media/artwork/release-group-mbid.jpg")
-        self.assertEqual(album["remote_image_url"], "https://example.test/cover.jpg")
-        self.assertEqual(album["local_image_path"], "artwork/release-group-mbid.jpg")
-
-
-if __name__ == "__main__":
-    unittest.main()
+        endpoint = f"/api/users/listener/albums/{album_id}/listens/{ids[0]}"
+        response = self.client.patch(endpoint, json={"listened_at": "2022-03-01"}, headers=self.listener_headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        edited = response.json()["listens"][0]
+        self.assertEqual((edited["id"], edited["listened_at"], edited["precision"]), (ids[0], "2022-03-01", "date"))
+        self.assertEqual(edited["original_listened_at"], "2022")

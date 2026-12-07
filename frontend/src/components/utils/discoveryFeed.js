@@ -1,3 +1,5 @@
+import { parseListenDate } from "./albumHelpers";
+
 const TIME_RANGE_DAYS = {
   "7d": 7,
   "30d": 30,
@@ -23,7 +25,7 @@ function getRangeStart(timeRange, now) {
 
 function parseListenDates(album) {
   return (album.listen_history || [])
-    .map((dateValue) => new Date(dateValue))
+    .map((dateValue) => parseListenDate(dateValue))
     .filter((date) => !Number.isNaN(date.getTime()))
     .sort((left, right) => left.getTime() - right.getTime());
 }

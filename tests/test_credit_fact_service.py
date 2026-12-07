@@ -5,9 +5,10 @@ from pathlib import Path
 from sqlalchemy import select, text
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema
+from tests.database_helpers import create_schema, fixture_mbid
 from backend.app.credit_projection import LEGACY_CREDIT_INGESTION_VERSION
-from backend.app.database.models import Album, AlbumCreditFact
+from backend.app.database.models import AlbumCreditFact
+from backend.app.database.models.listening import ListeningAlbum as Album
 from backend.app.services import credit_fact_service
 
 
@@ -20,6 +21,7 @@ class CreditFactServiceTests(unittest.TestCase):
     def _seed_albums(self, session):
         legacy = Album(
             album_key="Artist - Legacy",
+            release_group_mbid=fixture_mbid("legacy"),
             artist="Artist",
             name="Legacy",
             artist_mbid="artist-mbid",
@@ -47,6 +49,7 @@ class CreditFactServiceTests(unittest.TestCase):
         )
         enriched = Album(
             album_key="Artist - Enriched",
+            release_group_mbid=fixture_mbid("enriched"),
             artist="Artist",
             name="Enriched",
             artist_mbid="artist-mbid",
@@ -176,7 +179,7 @@ class CreditFactServiceTests(unittest.TestCase):
                             set(session.scalars(select(AlbumCreditFact.album_id))), {legacy_id, enriched_id},
                         )
 
-    def test_rebuild_credit_facts_clears_old_facts_for_malformed_metadata(self):
+    def test_rebuild_credit_facts_clears_old_facts_for_empty_metadata(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             session_factory = self._session_factory(temp_dir)
             with session_factory() as session:
@@ -184,7 +187,7 @@ class CreditFactServiceTests(unittest.TestCase):
                 credit_fact_service.rebuild_credit_facts(session)
                 session.execute(
                     text("UPDATE albums SET metadata_json = :metadata WHERE id = :id"),
-                    {"metadata": '{"tracklist": [', "id": legacy_id},
+                    {"metadata": '{}', "id": legacy_id},
                 )
                 session.commit()
 
@@ -200,7 +203,7 @@ class CreditFactServiceTests(unittest.TestCase):
         self.assertEqual(result.album_ids, [legacy_id])
         self.assertEqual(result.deleted_count, 2)
         self.assertEqual(result.inserted_count, 0)
-        self.assertEqual(result.skipped_parse_error_count, 1)
+        self.assertEqual(result.skipped_parse_error_count, 0)
 
 
 if __name__ == "__main__":

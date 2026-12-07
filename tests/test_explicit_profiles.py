@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from backend.app.database.repositories.album_library import AlbumLibrary
 from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.job_database import job_session, job_session_factory
 from backend.app.main import create_app
@@ -43,7 +42,7 @@ class ExplicitProfileTests(unittest.TestCase):
             UserRepository(session).stage_user(slug="listener", display_name="Listener")
             session.commit()
 
-        with patch("backend.app.services.metadata.lookup.get_album_metadata") as remote:
+        with patch("backend.app.services.metadata.refresh.mb.album_group") as remote:
             with self.assertRaises(KeyError):
                 _refresh_metadata.refresh_configured_albums("missing")
             remote.assert_not_called()
@@ -78,47 +77,10 @@ class ExplicitProfileTests(unittest.TestCase):
                 self.assertEqual(UserRepository(session).list_users(), [])
 
     def test_maintenance_commands_require_profile_before_opening_database(self):
-        from one_time_scripts import _dedupe_albums, _refresh_metadata
+        from one_time_scripts import _refresh_metadata
 
-        for module in (_dedupe_albums, _refresh_metadata):
+        for module in (_refresh_metadata,):
             with self.subTest(module=module.__name__), patch("sys.argv", [module.__name__]):
                 with self.assertRaises(SystemExit) as error:
                     module.main()
                 self.assertEqual(error.exception.code, 2)
-
-    def test_maintenance_refreshes_only_selected_library(self):
-        from one_time_scripts import _dedupe_albums
-
-        with job_session() as session:
-            users = UserRepository(session)
-            selected = users.stage_user(slug="selected", display_name="Selected")
-            other = users.stage_user(slug="other", display_name="Other")
-            AlbumLibrary(session, selected).add_album({
-                "artist": "Artist", "name": "Selected", "source": "manual",
-                "release_group_mbid": "selected-group",
-            }, listen_date="2026-01-01")
-            AlbumLibrary(session, other).add_album({
-                "artist": "Artist", "name": "Selected", "source": "manual",
-                "release_group_mbid": "other-group",
-            })
-            foreign = AlbumLibrary(session, other).add_album({
-                "artist": "Artist", "name": "Other", "source": "manual",
-            }, listen_date="2026-01-02")
-            foreign_selection = metadata_refresh.RefreshSelection.from_album(
-                AlbumLibrary(session, other).require_member(foreign.record["id"]),
-            )
-            profile = metadata_refresh.pin_operator_profile(session, "selected")
-            with self.assertRaises(KeyError):
-                metadata_refresh.select_operator_album(session, profile, key="Artist - Other")
-            selection = metadata_refresh.select_operator_album(session, profile, artist="artist", title="selected")
-
-        with job_session_factory(initialize=False) as sessions:
-            with patch("backend.app.services.metadata.lookup.get_album_metadata") as remote:
-                actions = _dedupe_albums.refresh_candidates(sessions, profile, [foreign_selection])
-                self.assertIn("skipped", actions[0])
-                remote.assert_not_called()
-
-            with patch("backend.app.services.metadata.lookup.get_album_metadata", return_value={"release_year": 2020}) as remote:
-                result = metadata_refresh.refresh_operator_album(sessions, profile, selection)
-                self.assertEqual(result.record["album_key"], "Artist - Selected")
-                remote.assert_called_once_with("Artist", "Selected", spotify_url=None)

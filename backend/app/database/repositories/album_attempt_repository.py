@@ -6,12 +6,10 @@ from sqlalchemy import delete, select
 
 from backend.app.database.listening_validation import integer, nonblank, track_positions, uuid_text
 from backend.app.database.models.listening import AlbumAttempt, AttemptEvent, ListeningAlbum
+from backend.app import listening_rules
 from .listening.progress import album_attempt_progress
 from .listening.transaction import require_write
 from .listening_catalog_repository import ListeningCatalogRepository
-
-# Album coverage accumulates within an inclusive 48-hour window, in microseconds.
-WINDOW_US = 172_800_000_000
 
 
 class AlbumAttemptRepository:
@@ -52,7 +50,7 @@ class AlbumAttemptRepository:
             listened_at_us: Event time rather than the worker's current clock.
 
         Returns:
-            A bounded list of unpublished attempts. Two are enough to show ambiguity.
+            All overlapping unpublished attempts in chronological order.
         """
         return list(self.session.scalars(select(AlbumAttempt).join(
             ListeningAlbum, ListeningAlbum.id == AlbumAttempt.album_id,
@@ -60,9 +58,9 @@ class AlbumAttemptRepository:
             AlbumAttempt.user_id == self.user_id,
             ListeningAlbum.release_group_mbid == group_mbid,
             AlbumAttempt.published_at_us.is_(None),
-            AlbumAttempt.window_start_us <= listened_at_us + WINDOW_US,
+            AlbumAttempt.window_start_us <= listened_at_us + listening_rules.WINDOW_US,
             AlbumAttempt.window_end_us >= listened_at_us,
-        ).order_by(AlbumAttempt.window_start_us, AlbumAttempt.id).limit(2)))
+        ).order_by(AlbumAttempt.window_start_us, AlbumAttempt.id)))
 
     def create(self, album_id, *, start_us, now_us, rule_version):
         """Create an unpublished attempt pinned to the current standard reference.
@@ -92,7 +90,7 @@ class AlbumAttemptRepository:
         uuid_text(release); track_positions(tracklist)
         row = AlbumAttempt(user_id=self.user_id, album_id=album_id, release_mbid=release,
             tracklist_json=deepcopy(tracklist), rule_version=rule_version, window_start_us=start_us,
-            window_end_us=start_us + WINDOW_US, created_at_us=now_us)
+            window_end_us=start_us + listening_rules.WINDOW_US, created_at_us=now_us)
         self.session.add(row); self.session.flush()
         return row
 
@@ -135,7 +133,7 @@ class AlbumAttemptRepository:
                                                        AttemptEvent.user_id == self.user_id))
         if start_us is not None:
             row.window_start_us = integer(start_us)
-            row.window_end_us = start_us + WINDOW_US
+            row.window_end_us = start_us + listening_rules.WINDOW_US
             self.session.flush()
         for match in matches:
             self.session.add(AttemptEvent(attempt_id=attempt_id, user_id=self.user_id, **match))
@@ -177,3 +175,18 @@ class AlbumAttemptRepository:
                                                        AttemptEvent.user_id == self.user_id))
         self.session.delete(row); self.session.flush()
 
+
+    def for_album(self, album_id):
+        """Read this profile's sealed and working windows in event-time order."""
+        return list(self.session.scalars(select(AlbumAttempt).where(
+            AlbumAttempt.user_id == self.user_id, AlbumAttempt.album_id == album_id,
+        ).order_by(AlbumAttempt.window_start_us, AlbumAttempt.id)))
+
+    def clear_working_matches(self, rows):
+        """Clear credits from selected working windows before redistribution."""
+        require_write(self.session)
+        ids = [row.id for row in rows]
+        if ids:
+            self.session.execute(delete(AttemptEvent).where(AttemptEvent.user_id == self.user_id,
+                                                            AttemptEvent.attempt_id.in_(ids)))
+            self.session.flush()

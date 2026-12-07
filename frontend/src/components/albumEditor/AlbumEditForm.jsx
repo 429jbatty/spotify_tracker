@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
-import { mergeAlbum, updateAlbum } from "../../services/albumApi";
+import { updateAlbum } from "../../services/albumApi";
 import { Field, StatusMessage } from "./FormBits";
 import AlbumListenEditor from "./AlbumListenEditor";
 import {
@@ -16,8 +16,6 @@ function AlbumEditForm({ album, onAlbumUpdated, onDataChanged }) {
   const { userSlug } = useParams();
   const [form, setForm] = useState({});
   const [pending, setPending] = useState(false);
-  const [mergePending, setMergePending] = useState(false);
-  const [mergeCandidate, setMergeCandidate] = useState(null);
   const [error, setError] = useState(null);
   const [message, setMessage] = useState(null);
 
@@ -33,7 +31,6 @@ function AlbumEditForm({ album, onAlbumUpdated, onDataChanged }) {
       spotify_url: fieldValue(album?.spotify_url),
       musicbrainz_url: fieldValue(album?.musicbrainz_url),
     });
-    setMergeCandidate(null);
     setError(null);
     setMessage(null);
   }, [album]);
@@ -55,7 +52,6 @@ function AlbumEditForm({ album, onAlbumUpdated, onDataChanged }) {
     setPending(true);
     setError(null);
     setMessage(null);
-    setMergeCandidate(null);
     try {
       if (textOrUndefined(form.image_url) && artworkUrlChanged()) {
         setMessage("Checking artwork URL...");
@@ -73,33 +69,9 @@ function AlbumEditForm({ album, onAlbumUpdated, onDataChanged }) {
       await onDataChanged?.();
       setMessage("Metadata saved.");
     } catch (err) {
-      if (err.detail?.code === "duplicate_album_key" && err.detail.target_album) {
-        setMergeCandidate(err.detail.target_album);
-        setError(null);
-        setMessage("This edit matches an existing album.");
-      } else {
-        setError(err.message);
-      }
-    } finally {
-      setPending(false);
-    }
-  };
-
-  const confirmMerge = async () => {
-    if (!album?.id || !mergeCandidate?.id) return;
-
-    setMergePending(true);
-    setError(null);
-    try {
-      const updated = await mergeAlbum(userSlug, album.id, mergeCandidate.id);
-      onAlbumUpdated(updated);
-      await onDataChanged?.();
-      setMergeCandidate(null);
-      setMessage("Albums merged.");
-    } catch (err) {
       setError(err.message);
     } finally {
-      setMergePending(false);
+      setPending(false);
     }
   };
 
@@ -193,39 +165,6 @@ function AlbumEditForm({ album, onAlbumUpdated, onDataChanged }) {
         onAlbumUpdated={onAlbumUpdated}
         onDataChanged={onDataChanged}
       />
-
-      {mergeCandidate && (
-        <div className="rounded-md border border-border/70 bg-muted/40 p-3 text-sm">
-          <p className="font-medium text-foreground">
-            Merge with existing album?
-          </p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {mergeCandidate.artist} - {mergeCandidate.name} already exists. Merge
-            this album's listen history into that record and delete this duplicate.
-          </p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={mergePending}
-              onClick={confirmMerge}
-            >
-              {mergePending ? "Merging..." : "Merge albums"}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={mergePending}
-              onClick={() => {
-                setMergeCandidate(null);
-                setMessage(null);
-              }}
-            >
-              Keep separate
-            </Button>
-          </div>
-        </div>
-      )}
 
       <div className="flex items-center gap-3">
         <Button type="submit" disabled={pending || !album?.id}>

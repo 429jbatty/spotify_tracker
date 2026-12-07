@@ -17,7 +17,7 @@ from backend.app.services.metadata.recording_lookup import RecordingResult, find
 from backend.app.services.metadata.records import listening_album_description, listening_cover_url
 from backend.app.services.metadata.reference import Reference
 
-from .plays import utc_us
+from .plays import stable_key, utc_us
 from .resolution_inputs import CatalogFacts, EventInput, reported_context
 
 logger = structlog.get_logger(__name__)
@@ -112,6 +112,7 @@ def _explanation(selection, song, recording_basis, reason):
         "album_basis": selection.basis,
         "verified_release_mbid": selection.source_release_mbid,
         "reference_release_mbid": reference.release_mbid if reference else None,
+        "reference_digest": stable_key(reference.tracklist).hex() if reference else None,
         "reference_basis": ("pinned_attempt" if selection.working else "representative_default") if reference else None,
         "pinned_attempt_id": selection.working.attempt_id if selection.working else None,
         "matched_position": position.position if position else None,
@@ -383,7 +384,10 @@ def resolve_due_events(session, *, user_id=None, source_id=None, preferred_ids=(
     if not plans:
         return ResolutionBatch(0, 0, frozenset())
     with listening_write(session):
-        return apply_resolution_batch(session, plans, now_us=now_us)
+        result = apply_resolution_batch(session, plans, now_us=now_us)
+        from .completion import rebuild_affected
+        rebuild_affected(session, result.affected, now_us)
+        return result
 
 
 def run_due_resolution(session, **scope):

@@ -1,9 +1,14 @@
+"""Read public listening activity from shared catalog memberships and history."""
+
 from typing import NamedTuple
 
 from sqlalchemy import distinct, func, select
 from sqlalchemy.orm import Session
 
-from backend.app.database.models import Album, AlbumListen, User, UserAlbum
+from backend.app.database.models import User
+from backend.app.database.models.listening import ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum
+
+from .album_records import iso_time, listen_record
 
 
 class PublicListen(NamedTuple):
@@ -33,129 +38,139 @@ class PublicActivityRepository:
         self.session = session
 
     def recent_listens(self, limit: int) -> list[PublicListen]:
-        return self._recent_listens(limit, AlbumListen.listened_at.desc())
+        return self._recent_listens(limit)
 
     def recent_activity(self, limit: int) -> list[PublicListen]:
-        return self._recent_listens(limit, func.julianday(AlbumListen.listened_at).desc())
+        return self._recent_listens(limit)
 
-    def _recent_listens(self, limit: int, listened_at_order) -> list[PublicListen]:
+    def _recent_listens(self, limit: int) -> list[PublicListen]:
         rows = self.session.execute(
             select(
-                AlbumListen.id,
-                AlbumListen.listened_at,
-                Album.id,
-                Album.album_key,
-                Album.artist,
-                Album.name,
-                Album.image_url,
-                Album.local_image_path,
+                ListeningAlbumListen,
+                ListeningAlbum.id,
+                ListeningAlbum.album_key,
+                ListeningAlbum.artist,
+                ListeningAlbum.name,
+                ListeningAlbum.image_url,
+                ListeningAlbum.local_image_path,
                 User.slug,
                 User.display_name,
             )
-            .select_from(AlbumListen)
-            .join(Album, Album.id == AlbumListen.album_id)
-            .join(User, User.id == AlbumListen.user_id)
-            .where(User.is_active.is_(True))
-            .order_by(listened_at_order, AlbumListen.id.desc())
+            .select_from(ListeningAlbumListen)
+            .join(ListeningAlbum, ListeningAlbum.id == ListeningAlbumListen.album_id)
+            .join(User, User.id == ListeningAlbumListen.user_id)
+            .where(User.is_active.is_(True), ListeningAlbum.owner_user_id.is_(None))
+            .order_by(ListeningAlbumListen.listened_at_us.desc(), ListeningAlbumListen.id.desc())
             .limit(limit)
         )
-        return [PublicListen(*row) for row in rows]
+        return [PublicListen(listen.id, listen_record(listen)["listened_at"], *fields)
+                for listen, *fields in rows]
 
     def featured_users(self, limit: int) -> list[FeaturedProfile]:
+        """Summarize active profiles that have shared albums in their library.
+
+        Args:
+            limit: Maximum profiles in descending order of most recent listen.
+        """
         rows = self.session.execute(
             select(
                 User.id,
                 User.slug,
                 User.display_name,
-                func.count(distinct(UserAlbum.album_id)).label("total_albums"),
-                func.count(distinct(AlbumListen.id)).label("total_listens"),
-                func.max(AlbumListen.listened_at).label("last_updated"),
+                func.count(distinct(ListeningUserAlbum.album_id)).label("total_albums"),
+                func.count(distinct(ListeningAlbumListen.id)).label("total_listens"),
+                func.max(ListeningAlbumListen.listened_at_us).label("last_updated"),
             )
             .select_from(User)
-            .outerjoin(UserAlbum, UserAlbum.user_id == User.id)
-            .outerjoin(AlbumListen, AlbumListen.user_id == User.id)
-            .where(User.is_active.is_(True))
+            .join(ListeningUserAlbum, ListeningUserAlbum.user_id == User.id)
+            .join(ListeningAlbum, ListeningAlbum.id == ListeningUserAlbum.album_id)
+            .outerjoin(ListeningAlbumListen, (ListeningAlbumListen.user_id == User.id)
+                       & (ListeningAlbumListen.album_id == ListeningAlbum.id))
+            .where(User.is_active.is_(True), ListeningAlbum.owner_user_id.is_(None))
             .group_by(User.id)
-            .having(func.count(distinct(UserAlbum.album_id)) > 0)
-            .order_by(func.max(AlbumListen.listened_at).desc().nullslast(), User.id.asc())
+            .having(func.count(distinct(ListeningUserAlbum.album_id)) > 0)
+            .order_by(func.max(ListeningAlbumListen.listened_at_us).desc().nullslast(), User.id.asc())
             .limit(limit)
         )
-        return [FeaturedProfile(*row) for row in rows]
+        return [FeaturedProfile(*fields, iso_time(latest) if latest is not None else None)
+                for *fields, latest in rows]
 
     def recent_album_covers(self, user_id: int, limit: int) -> list[tuple[int, str | None, str | None]]:
         return [tuple(row) for row in self.session.execute(
-            select(Album.id, Album.image_url, Album.local_image_path)
-            .select_from(AlbumListen)
-            .join(Album, Album.id == AlbumListen.album_id)
-            .where(AlbumListen.user_id == user_id)
-            .order_by(AlbumListen.listened_at.desc(), AlbumListen.id.desc())
+            select(ListeningAlbum.id, ListeningAlbum.image_url, ListeningAlbum.local_image_path)
+            .select_from(ListeningAlbumListen)
+            .join(ListeningAlbum, ListeningAlbum.id == ListeningAlbumListen.album_id)
+            .where(ListeningAlbumListen.user_id == user_id, ListeningAlbum.owner_user_id.is_(None))
+            .order_by(ListeningAlbumListen.listened_at_us.desc(), ListeningAlbumListen.id.desc())
             .limit(limit)
         )]
 
-    def top_artist(self, user_id: int) -> tuple[str, int, str] | None:
+    def top_artist(self, user_id: int) -> tuple[str, int, int] | None:
         row = self.session.execute(
             select(
-                Album.artist,
-                func.count(AlbumListen.id).label("listen_count"),
-                func.max(AlbumListen.listened_at).label("latest_listen"),
+                ListeningAlbum.artist,
+                func.count(ListeningAlbumListen.id).label("listen_count"),
+                func.max(ListeningAlbumListen.listened_at_us).label("latest_listen"),
             )
-            .select_from(AlbumListen)
-            .join(Album, Album.id == AlbumListen.album_id)
-            .where(AlbumListen.user_id == user_id)
-            .group_by(Album.artist)
+            .select_from(ListeningAlbumListen)
+            .join(ListeningAlbum, ListeningAlbum.id == ListeningAlbumListen.album_id)
+            .where(ListeningAlbumListen.user_id == user_id, ListeningAlbum.owner_user_id.is_(None))
+            .group_by(ListeningAlbum.artist)
             .order_by(
-                func.count(AlbumListen.id).desc(),
-                func.max(AlbumListen.listened_at).desc(),
-                Album.artist.asc(),
+                func.count(ListeningAlbumListen.id).desc(),
+                func.max(ListeningAlbumListen.listened_at_us).desc(),
+                ListeningAlbum.artist.asc(),
             )
             .limit(1)
         ).first()
         return tuple(row) if row else None
 
-    def top_album(self, user_id: int) -> tuple[str, str, int, str] | None:
+    def top_album(self, user_id: int) -> tuple[str, str, int, int] | None:
         row = self.session.execute(
             select(
-                Album.name,
-                Album.artist,
-                func.count(AlbumListen.id).label("listen_count"),
-                func.max(AlbumListen.listened_at).label("latest_listen"),
+                ListeningAlbum.name,
+                ListeningAlbum.artist,
+                func.count(ListeningAlbumListen.id).label("listen_count"),
+                func.max(ListeningAlbumListen.listened_at_us).label("latest_listen"),
             )
-            .select_from(AlbumListen)
-            .join(Album, Album.id == AlbumListen.album_id)
-            .where(AlbumListen.user_id == user_id)
-            .group_by(Album.id, Album.name, Album.artist)
+            .select_from(ListeningAlbumListen)
+            .join(ListeningAlbum, ListeningAlbum.id == ListeningAlbumListen.album_id)
+            .where(ListeningAlbumListen.user_id == user_id, ListeningAlbum.owner_user_id.is_(None))
+            .group_by(ListeningAlbum.id, ListeningAlbum.name, ListeningAlbum.artist)
             .order_by(
-                func.count(AlbumListen.id).desc(),
-                func.max(AlbumListen.listened_at).desc(),
-                Album.name.asc(),
+                func.count(ListeningAlbumListen.id).desc(),
+                func.max(ListeningAlbumListen.listened_at_us).desc(),
+                ListeningAlbum.name.asc(),
             )
             .limit(1)
         ).first()
         return tuple(row) if row else None
 
-    def listened_release_years(self, user_id: int) -> list[tuple[int, int, str]]:
+    def listened_release_years(self, user_id: int) -> list[tuple[int, int, int]]:
         return [tuple(row) for row in self.session.execute(
             select(
-                Album.release_year,
-                func.count(AlbumListen.id).label("listen_count"),
-                func.max(AlbumListen.listened_at).label("latest_listen"),
+                ListeningAlbum.release_year,
+                func.count(ListeningAlbumListen.id).label("listen_count"),
+                func.max(ListeningAlbumListen.listened_at_us).label("latest_listen"),
             )
-            .select_from(AlbumListen)
-            .join(Album, Album.id == AlbumListen.album_id)
-            .where(AlbumListen.user_id == user_id, Album.release_year.is_not(None))
-            .group_by(Album.release_year)
+            .select_from(ListeningAlbumListen)
+            .join(ListeningAlbum, ListeningAlbum.id == ListeningAlbumListen.album_id)
+            .where(ListeningAlbumListen.user_id == user_id, ListeningAlbum.owner_user_id.is_(None),
+                   ListeningAlbum.release_year.is_not(None))
+            .group_by(ListeningAlbum.release_year)
         )]
 
     def profile_listens(self, user_id: int) -> list[tuple[int, str, str, str]]:
-        return [tuple(row) for row in self.session.execute(
+        return [(album_id, name, artist, iso_time(listen.listened_at_us))
+                for album_id, name, artist, listen in self.session.execute(
             select(
-                Album.id,
-                Album.name,
-                Album.artist,
-                AlbumListen.listened_at,
+                ListeningAlbum.id,
+                ListeningAlbum.name,
+                ListeningAlbum.artist,
+                ListeningAlbumListen,
             )
-            .select_from(AlbumListen)
-            .join(Album, Album.id == AlbumListen.album_id)
-            .where(AlbumListen.user_id == user_id)
-            .order_by(Album.id.asc(), AlbumListen.listened_at.asc())
+            .select_from(ListeningAlbumListen)
+            .join(ListeningAlbum, ListeningAlbum.id == ListeningAlbumListen.album_id)
+            .where(ListeningAlbumListen.user_id == user_id, ListeningAlbum.owner_user_id.is_(None))
+            .order_by(ListeningAlbum.id.asc(), ListeningAlbumListen.listened_at_us.asc())
         )]

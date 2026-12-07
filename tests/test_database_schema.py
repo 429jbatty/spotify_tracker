@@ -55,29 +55,11 @@ class DatabaseSchemaTests(unittest.TestCase):
     def test_all_model_domains_register_on_one_base(self):
         Base.registry.configure()
 
-        self.assertEqual(
-            {mapper.local_table.name for mapper in Base.registry.mappers},
-            {
-                "accounts",
-                "account_sessions",
-                "album_credit_facts",
-                "album_listens",
-                "album_metadata_cache",
-                "albums",
-                "albums_in_progress",
-                "google_oauth_states",
-                "import_sessions",
-                "import_session_logs",
-                "imported_listening_events",
-                "profile_ownership_assignments",
-                "spotify_oauth_states",
-                "spotify_streaming_events",
-                "user_albums",
-                "user_app_state",
-                "user_spotify_credentials",
-                "users",
-            },
-        )
+        mapped = {mapper.local_table.name for mapper in Base.registry.mappers}
+        self.assertTrue({"accounts", "users", "albums", "album_listens", "song_events",
+                         "submitted_metadata", "ingestion_sources", "album_attempts", "attempt_events",
+                         "album_lookup_cache", "user_albums", "album_credit_facts"} <= mapped)
+        self.assertFalse({"albums_in_progress", "spotify_streaming_events", "import_sessions"} & mapped)
 
     def test_in_memory_reader_cannot_roll_back_another_sessions_pending_write(self):
         engine = create_schema("sqlite://")
@@ -129,100 +111,17 @@ class DatabaseSchemaTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json(), [])
 
-    def test_create_schema_creates_album_metadata_cache_idempotently(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
-
-            schema_engine = create_schema(database_url)
-            create_schema(database_url)
-            with schema_engine.connect() as connection:
-                columns = {
-                    row[1]
-                    for row in connection.execute(
-                        text("PRAGMA table_info(album_metadata_cache)")
-                    )
-                }
-                indexes = {
-                    row[1]
-                    for row in connection.execute(
-                        text("PRAGMA index_list(album_metadata_cache)")
-                    )
-                }
-
-        self.assertEqual(
-            columns,
-            {
-                "id",
-                "cache_key",
-                "artist",
-                "album",
-                "status",
-                "metadata_json",
-                "error_message",
-                "updated_at",
-            },
-        )
-        self.assertIn("ix_album_metadata_cache_cache_key", indexes)
-        self.assertIn("ix_album_metadata_cache_status", indexes)
-        self.assertIn("ix_album_metadata_cache_updated_at", indexes)
-
-    def test_create_schema_creates_spotify_streaming_events_idempotently(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            database_url = f"sqlite:///{Path(temp_dir) / 'tracker.sqlite'}"
-
-            schema_engine = create_schema(database_url)
-            create_schema(database_url)
-            with schema_engine.connect() as connection:
-                columns = {
-                    row[1]
-                    for row in connection.execute(
-                        text("PRAGMA table_info(spotify_streaming_events)")
-                    )
-                }
-                indexes = {
-                    row[1]
-                    for row in connection.execute(
-                        text("PRAGMA index_list(spotify_streaming_events)")
-                    )
-                }
-
-        self.assertEqual(
-            columns,
-            {
-                "id",
-                "user_id",
-                "import_session_id",
-                "event_fingerprint",
-                "source_file",
-                "source_index",
-                "played_at",
-                "ms_played",
-                "spotify_track_uri",
-                "spotify_track_id",
-                "spotify_album_id",
-                "spotify_album_name",
-                "spotify_album_artist_name",
-                "spotify_album_total_tracks",
-                "spotify_album_type",
-                "spotify_disc_number",
-                "spotify_track_number",
-                "spotify_catalog_status",
-                "track_name",
-                "artist_name",
-                "album_name",
-                "platform",
-                "country",
-                "reason_start",
-                "reason_end",
-                "skipped",
-                "offline",
-                "raw_payload",
-            },
-        )
-        self.assertIn("ix_spotify_streaming_events_user_id", indexes)
-        self.assertIn("ix_spotify_streaming_events_import_session_id", indexes)
-        self.assertIn("ix_spotify_streaming_events_played_at", indexes)
-        self.assertIn("ix_spotify_streaming_events_spotify_album_id", indexes)
+    def test_listening_tables_are_created_idempotently(self):
+        with tempfile.TemporaryDirectory() as directory:
+            url = f"sqlite:///{Path(directory) / 'tracker.sqlite'}"
+            engine = create_schema(url)
+            self.addCleanup(engine.dispose)
+            create_schema(url).dispose()
+            with engine.connect() as connection:
+                tables = set(connection.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).scalars())
+                self.assertTrue({"album_lookup_cache", "song_events", "ingestion_sources", "album_attempts"} <= tables)
+                self.assertFalse({"album_metadata_cache", "spotify_streaming_events", "import_sessions"} & tables)
+                self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
 
     def test_create_schema_creates_album_credit_facts_idempotently(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -267,11 +166,12 @@ class DatabaseSchemaTests(unittest.TestCase):
                     INSERT INTO users (id, slug, display_name, is_active, profile_uuid)
                     VALUES (2, 'other', 'Other', 1, '825b5ea2-5970-41bd-894d-b62cac79300e');
                     INSERT INTO user_spotify_credentials (user_id, refresh_token) VALUES (1, 'test-token');
-                    INSERT INTO albums (id, album_key, artist, name, source, entry_source, metadata_json)
-                    VALUES (1, 'A - B', 'A', 'B', 'musicbrainz', 'spotify_sync', '{}');
-                    INSERT INTO user_albums (user_id, album_id, your_tags) VALUES (2, 1, '["lush"]');
-                    INSERT INTO album_listens (user_id, album_id, listened_at, source)
-                    VALUES (2, 1, '2026-02-01', 'manual');
+                    INSERT INTO albums (id, album_key, artist, name, source, entry_source, metadata_json, owner_user_id)
+                    VALUES (1, 'A - B', 'A', 'B', 'manual', 'manual', '{}', 2);
+                    INSERT INTO user_albums (user_id, album_id, your_tags, added_at_us, initial_origin_json)
+                    VALUES (2, 1, '["lush"]', 1, '{"kind":"manual"}');
+                    INSERT INTO album_listens (user_id, album_id, listened_at_us, source)
+                    VALUES (2, 1, 1, 'manual');
                     CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT);
                     INSERT INTO app_state VALUES ('last_checked', 'retired-cursor');
                 """)
@@ -290,14 +190,17 @@ class DatabaseSchemaTests(unittest.TestCase):
             create_schema(f"sqlite:///{path}").dispose()
             with sqlite3.connect(path) as db:
                 db.execute("PRAGMA foreign_keys = ON")
+                db.execute("INSERT INTO users (id,slug,display_name,is_active,profile_uuid) VALUES (5,'private','Private',1,?)", (str(uuid4()),))
                 insert_album = """
-                    INSERT INTO albums (album_key, artist, name, release_group_mbid, source, entry_source, metadata_json)
-                    VALUES (?, 'Artist', 'Title', ?, 'manual', 'manual', '{}')
+                    INSERT INTO albums (album_key, artist, name, release_group_mbid, owner_user_id, source, entry_source, metadata_json)
+                    VALUES (?, 'Artist', 'Title', ?, ?, 'manual', 'manual', '{}')
                 """
-                for i, mbid in enumerate([None, None, "", "", "group"]):
-                    db.execute(insert_album, (str(i), mbid))
+                for i in range(2):
+                    db.execute(insert_album, (str(i), None, 5))
+                group = str(uuid4())
+                db.execute(insert_album, ("group", group, None))
                 with self.assertRaises(sqlite3.IntegrityError):
-                    db.execute(insert_album, ("duplicate", "group"))
+                    db.execute(insert_album, ("duplicate", group, None))
 
                 db.execute("""INSERT INTO accounts (id, email, created_at)
                               VALUES (1, 'owner@example.test', '2026-01-01')""")

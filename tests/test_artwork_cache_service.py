@@ -9,10 +9,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.services.artwork.maintenance import cache_catalog_artwork
-from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
-from backend.app.database.models import Album
-from backend.app.database.repositories.album_catalog import AlbumCatalog
+from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state, fixture_mbid
+from backend.app.database.models.listening import ListeningAlbum as Album
+from backend.app.database.repositories.artwork_repository import ArtworkRepository
 from backend.app.database.repositories.album_state import AlbumStateRepository
+from backend.app.services.listening.plays import utc_us
 from backend.app.services.artwork.cache import (
     MAX_ARTWORK_BYTES,
     ArtworkCacheService,
@@ -34,7 +35,7 @@ def sample_album_state():
             "Artist - Album": {
                 "artist": "Artist",
                 "name": "Album",
-                "release_group_mbid": "release-group-mbid",
+                "release_group_mbid": fixture_mbid("release-group-mbid"),
                 "image_url": "https://example.test/cover.jpg",
                 "source": "musicbrainz",
                 "listen_history": ["2026-04-18T15:45:00.000Z"],
@@ -52,7 +53,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
         session = session_factory()
         user = ensure_test_profile(session, slug="sample-profile")
         seed_album_state(session, user, sample_album_state())
-        return session, AlbumCatalog(session)
+        return session, ArtworkRepository(session)
 
     def test_successful_download_updates_local_path(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -64,15 +65,15 @@ class ArtworkCacheServiceTests(unittest.TestCase):
 
             try:
                 results = cache_catalog_artwork(repository, service)
-                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
-                album = loaded["completed_albums"]["Artist - Album"]
+                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile").id).load(as_of_us=utc_us(), include_private=True)
+                album = next(iter(loaded["completed_albums"].values()))
                 output_path = Path(temp_dir) / album["local_image_path"]
 
                 self.assertEqual(len(results), 1)
                 self.assertTrue(results[0].cached)
                 self.assertRegex(
                     album["local_image_path"],
-                    r"^artwork/release-group-mbid-sha256-[0-9a-f]{12}\.jpg$",
+                    rf"^artwork/{fixture_mbid('release-group-mbid')}-sha256-[0-9a-f]{{12}}\.jpg$",
                 )
                 self.assertTrue(output_path.exists())
                 for width in (240, 640):
@@ -89,7 +90,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
     def test_existing_local_file_is_reused_without_downloading(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             media_dir = Path(temp_dir)
-            artwork_path = media_dir / "artwork" / "release-group-mbid.jpg"
+            artwork_path = media_dir / "artwork" / f"{fixture_mbid('release-group-mbid')}.jpg"
             artwork_path.parent.mkdir(parents=True)
             artwork_path.write_bytes(image_bytes())
 
@@ -104,13 +105,13 @@ class ArtworkCacheServiceTests(unittest.TestCase):
 
             try:
                 results = cache_catalog_artwork(repository, service)
-                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
-                album = loaded["completed_albums"]["Artist - Album"]
+                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile").id).load(as_of_us=utc_us(), include_private=True)
+                album = next(iter(loaded["completed_albums"].values()))
 
                 self.assertTrue(results[0].cached)
                 self.assertRegex(
                     album["local_image_path"],
-                    r"^artwork/release-group-mbid-sha256-[0-9a-f]{12}\.jpg$",
+                    rf"^artwork/{fixture_mbid('release-group-mbid')}-sha256-[0-9a-f]{{12}}\.jpg$",
                 )
                 optimized_path = media_dir / album["local_image_path"]
                 self.assertTrue(optimized_path.exists())
@@ -123,7 +124,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
     def test_existing_only_optimizes_local_artwork_without_remote_downloads(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             media_dir = Path(temp_dir)
-            artwork_path = media_dir / "artwork" / "release-group-mbid.jpg"
+            artwork_path = media_dir / "artwork" / f"{fixture_mbid('release-group-mbid')}.jpg"
             artwork_path.parent.mkdir(parents=True)
             artwork_path.write_bytes(image_bytes())
 
@@ -131,7 +132,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
             album = session.scalars(select(Album)).one()
             album.image_url = None
             album.remote_image_url = None
-            album.local_image_path = "artwork/release-group-mbid.jpg"
+            album.local_image_path = f"artwork/{fixture_mbid('release-group-mbid')}.jpg"
             session.commit()
 
             service = ArtworkCacheService(
@@ -187,11 +188,11 @@ class ArtworkCacheServiceTests(unittest.TestCase):
 
             try:
                 results = cache_catalog_artwork(repository, service)
-                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
+                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile").id).load(as_of_us=utc_us(), include_private=True)
             finally:
                 session.close()
 
-            album = loaded["completed_albums"]["Artist - Album"]
+            album = next(iter(loaded["completed_albums"].values()))
 
         self.assertFalse(results[0].cached)
         self.assertEqual(album["remote_image_url"], "https://example.test/cover.jpg")
@@ -205,22 +206,30 @@ class ArtworkCacheServiceTests(unittest.TestCase):
                 album = session.scalars(
                     select(Album).where(Album.album_key == "Artist - Album")
                 ).one()
-                album.release_group_mbid = None
-                album.release_mbid = None
-                session.commit()
+                # Exercise an unresolved owner-private album; shared identity is immutable.
+                from backend.app.database.repositories.listening.transaction import listening_write
+                from backend.app.database.repositories.listening_catalog_repository import ListeningCatalogRepository
+                from backend.app.database.repositories.listening_library_repository import ListeningLibraryRepository
+                user_id = ensure_test_profile(session, slug="sample-profile").id
+                session.rollback()
+                with listening_write(session):
+                    private = ListeningCatalogRepository(session).create(artist="Private", name="Album", album_key="Private - Album", user_id=user_id)
+                    private.image_url = private.remote_image_url = "https://example.test/cover.jpg"
+                    ListeningLibraryRepository(session, user_id).ensure(private.id, now_us=utc_us(), origin={"kind": "manual"})
+                    private_id = private.id
 
                 service = ArtworkCacheService(
                     media_dir=temp_dir,
                     downloader=lambda url: (image_bytes(format="PNG"), "image/png"),
                 )
                 results = cache_catalog_artwork(repository, service)
-                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
+                loaded = AlbumStateRepository(session, user_id).load(as_of_us=utc_us(), include_private=True)
             finally:
                 session.close()
 
-            album = loaded["completed_albums"]["Artist - Album"]
+            album = loaded["completed_albums"][str(private_id)]
 
-        self.assertTrue(results[0].cached)
+        self.assertTrue(any(result.cached for result in results))
         self.assertRegex(
             album["local_image_path"],
             r"^artwork/album-\d+-sha256-[0-9a-f]{12}\.png$",
@@ -236,7 +245,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
 
             try:
                 results = cache_catalog_artwork(repository, service)
-                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile")).load()
+                loaded = AlbumStateRepository(session, ensure_test_profile(session, slug="sample-profile").id).load(as_of_us=utc_us(), include_private=True)
             finally:
                 session.close()
 
@@ -246,7 +255,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
             "Downloaded artwork was not a valid image.",
         )
         self.assertIsNone(
-            loaded["completed_albums"]["Artist - Album"]["local_image_path"]
+            next(iter(loaded["completed_albums"].values()))["local_image_path"]
         )
 
     def test_oversized_image_dimensions_are_rejected(self):

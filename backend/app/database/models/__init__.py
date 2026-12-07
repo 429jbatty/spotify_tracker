@@ -1,6 +1,6 @@
-"""Register and expose all SQLAlchemy models."""
+"""Register the preserved infrastructure and listening tables on one base."""
 
-from .albums import Album, AlbumCreditFact, AlbumMetadataCache
+from .albums import AlbumCreditFact
 from .authentication import (
     Account,
     AccountSession,
@@ -9,28 +9,12 @@ from .authentication import (
     SpotifyOAuthState,
 )
 from .base import Base
-from .imports import ImportedListeningEvent, ImportSession, ImportSessionLog
-from .spotify import SpotifyStreamingEvent, UserSpotifyCredentials
-from .users import AlbumInProgress, AlbumListen, User, UserAlbum, UserAppState
+from .spotify import UserSpotifyCredentials
+from .users import User, UserAppState
+from . import listening as listening
 
 __all__ = [
-    "Account",
-    "AccountSession",
-    "Album",
-    "AlbumCreditFact",
-    "AlbumInProgress",
-    "AlbumListen",
-    "AlbumMetadataCache",
-    "Base",
-    "GoogleOAuthState",
-    "ImportSession",
-    "ImportSessionLog",
-    "ImportedListeningEvent",
-    "ProfileOwnershipAssignment",
-    "SpotifyOAuthState",
-    "SpotifyStreamingEvent",
-    "User",
-    "UserAlbum",
-    "UserAppState",
-    "UserSpotifyCredentials",
+    "Account", "AccountSession", "AlbumCreditFact", "Base", "GoogleOAuthState",
+    "ProfileOwnershipAssignment", "SpotifyOAuthState", "User", "UserAppState",
+    "UserSpotifyCredentials", "listening",
 ]

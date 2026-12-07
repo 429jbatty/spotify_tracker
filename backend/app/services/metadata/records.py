@@ -3,24 +3,6 @@
 ENRICHED_CREDIT_INGESTION_VERSION = "musicbrainz_credit_v2"
 
 
-def _extract_tracks_and_credits(release):
-    tracklist = []
-
-    for medium in release.get("medium-list", []):
-        for track in medium.get("track-list", []):
-            recording = track.get("recording") or {}
-            tracklist.append(
-                {
-                    "position": track.get("position"),
-                    "title": track.get("title") or recording.get("title"),
-                    "credits": _extract_recording_credits(recording),
-                    "recording_mbid": recording.get("id"),
-                }
-            )
-
-    return tracklist
-
-
 def _extract_credit_attributes(raw_credit):
     attributes = []
     for attr in raw_credit.get("attributes", []):
@@ -40,6 +22,12 @@ def _credit_role(credit_type: str, source_scope: str) -> str:
 
 
 def _extract_artist_relation_credits(relations, source_scope: str = "recording"):
+    """Project MusicBrainz artist relationships into contributor credits.
+
+    Args:
+        relations: Provider artist relationships for one recording or work.
+        source_scope: Origin of the relationship, either recording or work.
+    """
     credits = []
     for raw_credit in relations:
         credit_type = raw_credit.get("type")
@@ -87,60 +75,6 @@ def artist_credit_name(artist_credit):
         or artist_credit.get("artist", {}).get("name")
         or artist_credit.get("artist", {}).get("sort-name")
     )
-
-
-def build_album_record(release_group, release, image_url=None):
-    release_group_mbid = release_group["id"]
-    primary_artist_credit = release_group["artist-credit"][0]
-    canonical_artist = artist_credit_name(primary_artist_credit)
-    artist_mbid = primary_artist_credit["artist"]["id"]
-    canonical_title = release_group["title"]
-    first_release_date = release_group.get("first-release-date")
-
-    tracklist = _extract_tracks_and_credits(release)
-
-    tags = [t["name"] for t in release_group.get("tag-list", [])]
-    genres = [g["name"] for g in release_group.get("genre-list", [])]
-
-    labels = release.get("label-info-list", [])
-    label = labels[0].get("label", {}).get("name") if labels else None
-
-    # Split date
-    date_parts = (
-        first_release_date.split("-") if first_release_date else [None, None, None]
-    )
-    year, month, day = (date_parts + [None, None, None])[:3]
-
-    return {
-        "artist": canonical_artist,
-        "artist_mbid": artist_mbid,
-        "name": canonical_title,
-        "primary_type": release_group.get("primary-type"),
-        "secondary_types": release_group.get("secondary-type-list", []),
-        "release_group_mbid": release_group_mbid,
-        "release_mbid": release["id"],
-        "label": label,
-        "release_year": int(year) if year else None,
-        "release_month": int(month) if month else None,
-        "release_day": int(day) if day else None,
-        "tracklist": tracklist,
-        "genres": genres,
-        "tags": tags,
-        "image_url": image_url,
-        "source": "musicbrainz",
-    }
-
-
-def metadata_match_confidence(record: dict | None) -> int:
-    if not record:
-        return 0
-    match = record.get("_musicbrainz_match") or {}
-    if not match:
-        return 100
-    try:
-        return int(match.get("confidence") or 0)
-    except (TypeError, ValueError):
-        return 0
 
 
 def listening_album_description(group, release=None):

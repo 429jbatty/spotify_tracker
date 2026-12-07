@@ -11,10 +11,10 @@ import time
 from pathlib import Path
 
 from alembic import command
-from alembic.util import CommandError
 
 from backend.app.database.engine import get_engine
-from backend.app.database.migration_runtime import alembic_config, migration_connection, upgrade_database
+from backend.app.database.migration_runtime import alembic_config, migration_connection
+from backend.app.database.schema import initialize_database
 from one_time_scripts.listening_migration.adoption import reconcile
 from one_time_scripts.listening_migration.reconcile_checks import capture, verify
 
@@ -61,14 +61,14 @@ def main():
         engine.dispose()
         expected = json.loads(args.expected_model.read_text()) if args.expected_model else None
         print("Checking actual target rows, original history and protected infrastructure", flush=True)
-        report.update(verify(target, before, expected))
-        with migration_connection(engine) as connection:
-            try:
-                upgrade_database(connection)
-            except CommandError:
-                report["legacy_app_refused_target_database"] = True
-            else:
-                raise AssertionError("Legacy app must not start on incompatible target schema")
+        verified = verify(target, before, expected)
+        report.update(verified)
+        # Exercise the current application's normal startup twice against the
+        # disposable migrated copy, rechecking migration invariants each time.
+        for _ in range(2):
+            initialize_database(engine)
+            assert verify(target, before, expected) == verified
+        report["repeated_app_initialization"] = "passed"
         with migration_connection(engine) as connection:
             config.attributes["connection"] = connection
             command.upgrade(config, "head")

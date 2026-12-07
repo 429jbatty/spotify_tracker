@@ -1,13 +1,19 @@
+"""Profile lookup, identity checks and dependency-ordered profile erasure."""
+
 from dataclasses import dataclass
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from backend.app.authorization import AuthorizedProfile
 from backend.app.database.models import (
-    AlbumInProgress, AlbumListen, User, UserAlbum, UserAppState, UserSpotifyCredentials,
+    AlbumCreditFact, ProfileOwnershipAssignment, SpotifyOAuthState, User, UserAppState, UserSpotifyCredentials,
 )
-from backend.app.database.repositories.album_catalog import AlbumCatalog
+from backend.app.database.models.listening import (
+    AlbumAttempt, AttemptEvent, IngestionSource, ListeningAlbum, ListeningAlbumListen,
+    ListeningImportLog, ListeningUserAlbum, RecordingManualMapping, SongEvent,
+)
+from backend.app.database.repositories.listening.transaction import require_write
 
 
 @dataclass
@@ -15,13 +21,7 @@ class DeleteUserResult:
     found: bool
     deleted_user_slug: str | None = None
     deleted_user_id: int | None = None
-    deleted_spotify_credentials: int = 0
-    deleted_album_listens: int = 0
-    deleted_user_albums: int = 0
-    deleted_albums_in_progress: int = 0
-    deleted_user_app_state: int = 0
-    deleted_users: int = 0
-    orphaned_albums_removed: int = 0
+    counts: dict[str, int] | None = None
 
 
 class UserRepository:
@@ -81,57 +81,47 @@ class UserRepository:
         return list(self.session.scalars(query))
 
 
-    def delete_profile(self, slug: str) -> DeleteUserResult:
+    def delete_profile(self, slug: str, *, now_us: int) -> DeleteUserResult:
+        """Delete one profile and its owned rows in foreign-key dependency order.
+
+        Args:
+            slug: Operator-selected profile identifier.
+            now_us: UTC timestamp used when sealing remaining automatic removals.
+        """
+        require_write(self.session)
         user = self.get_user_by_slug(slug)
         if user is None:
             return DeleteUserResult(found=False)
+        user_id, user_slug = user.id, user.slug
+        source_ids = select(IngestionSource.id).where(IngestionSource.user_id == user_id)
+        private_ids = select(ListeningAlbum.id).where(ListeningAlbum.owner_user_id == user_id)
 
-        affected_album_ids = list(
-            self.session.scalars(select(UserAlbum.album_id).where(UserAlbum.user_id == user.id))
+        # The delete trigger requires a removal time for automatic history. Raw
+        # evidence is erased in this same unit, so no replay exclusion is needed.
+        self.session.execute(update(AlbumAttempt).where(
+            AlbumAttempt.user_id == user_id, AlbumAttempt.published_at_us.is_not(None),
+            AlbumAttempt.removed_at_us.is_(None),
+        ).values(removed_at_us=func.max(now_us, AlbumAttempt.published_at_us)))
+        ordered = (
+            (ListeningAlbumListen, ListeningAlbumListen.user_id == user_id),
+            (AttemptEvent, AttemptEvent.user_id == user_id),
+            (AlbumAttempt, AlbumAttempt.user_id == user_id),
+            (ListeningUserAlbum, ListeningUserAlbum.user_id == user_id),
+            (SongEvent, SongEvent.user_id == user_id),
+            (ListeningImportLog, ListeningImportLog.import_session_id.in_(source_ids)),
+            (IngestionSource, IngestionSource.user_id == user_id),
+            (RecordingManualMapping, RecordingManualMapping.user_id == user_id),
+            (AlbumCreditFact, AlbumCreditFact.album_id.in_(private_ids)),
+            (ListeningAlbum, ListeningAlbum.owner_user_id == user_id),
+            (UserSpotifyCredentials, UserSpotifyCredentials.user_id == user_id),
+            (SpotifyOAuthState, SpotifyOAuthState.user_id == user_id),
+            (ProfileOwnershipAssignment, ProfileOwnershipAssignment.user_id == user_id),
+            (UserAppState, UserAppState.user_id == user_id),
+            (User, User.id == user_id),
         )
-
-        deleted_spotify_credentials = _delete_count(
-            self.session,
-            delete(UserSpotifyCredentials).where(UserSpotifyCredentials.user_id == user.id),
-        )
-        deleted_album_listens = _delete_count(
-            self.session,
-            delete(AlbumListen).where(AlbumListen.user_id == user.id),
-        )
-        deleted_user_albums = _delete_count(
-            self.session,
-            delete(UserAlbum).where(UserAlbum.user_id == user.id),
-        )
-        deleted_albums_in_progress = _delete_count(
-            self.session,
-            delete(AlbumInProgress).where(AlbumInProgress.user_id == user.id),
-        )
-        deleted_user_app_state = _delete_count(
-            self.session,
-            delete(UserAppState).where(UserAppState.user_id == user.id),
-        )
-        deleted_users = _delete_count(
-            self.session,
-            delete(User).where(User.id == user.id),
-        )
-
-        orphaned_albums_removed = AlbumCatalog(self.session).delete_albums_without_memberships(
-            affected_album_ids,
-        )
-        self.session.commit()
-
-        return DeleteUserResult(
-            found=True,
-            deleted_user_slug=user.slug,
-            deleted_user_id=user.id,
-            deleted_spotify_credentials=deleted_spotify_credentials,
-            deleted_album_listens=deleted_album_listens,
-            deleted_user_albums=deleted_user_albums,
-            deleted_albums_in_progress=deleted_albums_in_progress,
-            deleted_user_app_state=deleted_user_app_state,
-            deleted_users=deleted_users,
-            orphaned_albums_removed=orphaned_albums_removed,
-        )
+        counts = {model.__table__.name: _delete_count(self.session, delete(model).where(where))
+                  for model, where in ordered}
+        return DeleteUserResult(True, user_slug, user_id, counts)
 
 
 def _normalize_slug(slug: str) -> str:

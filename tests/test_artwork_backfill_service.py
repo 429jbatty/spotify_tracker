@@ -7,9 +7,9 @@ import musicbrainzngs
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
-from backend.app.database.models import Album
-from backend.app.database.repositories.album_catalog import AlbumCatalog
+from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state, fixture_mbid
+from backend.app.database.models.listening import ListeningAlbum as Album
+from backend.app.database.repositories.artwork_repository import ArtworkRepository
 from backend.app.services.artwork.backfill import ArtworkBackfillService
 from backend.app.services.artwork.cache import ArtworkCacheResult
 
@@ -18,8 +18,8 @@ def album_state(**overrides):
     album = {
         "artist": "Artist",
         "name": "Album",
-        "release_mbid": "release-mbid",
-        "release_group_mbid": "release-group-mbid",
+        "release_mbid": fixture_mbid("release-mbid"),
+        "release_group_mbid": fixture_mbid("release-group-mbid"),
         "source": "musicbrainz",
         "listen_history": ["2026-04-18T15:45:00.000Z"],
     }
@@ -55,8 +55,15 @@ class ArtworkBackfillServiceTests(unittest.TestCase):
         session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
         session = session_factory()
         user = ensure_test_profile(session, slug="sample-profile")
-        seed_album_state(session, user, state or album_state())
-        return session, AlbumCatalog(session)
+        if state and next(iter(state["completed_albums"].values())).get("release_group_mbid") is None:
+            from backend.app.database.repositories.listening_catalog_repository import ListeningCatalogRepository
+            from backend.app.database.repositories.listening.transaction import listening_write
+            session.commit()
+            with listening_write(session):
+                ListeningCatalogRepository(session).create(artist="Artist", name="Album", album_key="Artist - Album", user_id=user.id)
+        else:
+            seed_album_state(session, user, state or album_state())
+        return session, ArtworkRepository(session)
 
     def test_dry_run_finds_artwork_without_writing(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -105,7 +112,7 @@ class ArtworkBackfillServiceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             session, repository = self._repository(
                 temp_dir,
-                album_state(release_mbid=None, release_group_mbid="group-only"),
+                album_state(release_mbid=None, release_group_mbid=fixture_mbid("group-only")),
             )
             service = ArtworkBackfillService(
                 media_dir=temp_dir,
@@ -125,7 +132,7 @@ class ArtworkBackfillServiceTests(unittest.TestCase):
 
         self.assertEqual(summary.updated, 1)
         release.assert_not_called()
-        group.assert_called_once_with("group-only")
+        group.assert_called_once_with(fixture_mbid("group-only"))
         self.assertEqual(album.image_url, "https://example.test/group.jpg")
 
     def test_release_miss_can_still_update_from_release_group_lookup(self):
@@ -147,8 +154,8 @@ class ArtworkBackfillServiceTests(unittest.TestCase):
                 album = session.scalars(select(Album)).one()
 
         self.assertEqual(summary.updated, 1)
-        release.assert_called_once_with("release-mbid")
-        group.assert_called_once_with("release-group-mbid")
+        release.assert_called_once_with(fixture_mbid("release-mbid"))
+        group.assert_called_once_with(fixture_mbid("release-group-mbid"))
         self.assertEqual(album.image_url, "https://example.test/group-fallback.jpg")
 
     def test_existing_artwork_is_preserved(self):
@@ -227,7 +234,7 @@ class ArtworkBackfillServiceTests(unittest.TestCase):
     def test_stale_results_cannot_overwrite_new_url_release_or_local_path(self):
         overrides = {
             "remote_image_url": "https://example.test/newer.jpg",
-            "release_mbid": "newer-release",
+            "release_mbid": fixture_mbid("newer-release"),
             "local_image_path": "artwork/newer.jpg",
         }
         for field, value in overrides.items():

@@ -90,9 +90,8 @@ stderr and write reports to stdout or their documented output files.
 Manual album lookup emits `metadata_lookup_completed` at info level. It records
 the source, canonical intent, outcome, and confidence when a match is returned.
 The MusicBrainz client emits one
-`musicbrainz_request_failed` warning when a wrapper exhausts its network retries.
-An exhausted Spotify URL lookup emits `musicbrainz_lookup_fallback` as it moves
-to title search. These warnings omit the original query and provider payload.
+`musicbrainz_request_failed` warning when a Cover Art Archive request exhausts
+its network retries. This warning omits the original query and provider payload.
 
 ## Bind context to a unit of work
 

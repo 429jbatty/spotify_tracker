@@ -1,6 +1,9 @@
 """Receipt presentation and lifecycle for upload and finite-poll workers."""
 
+from sqlalchemy.orm import object_session
+
 from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository, SourceSnapshot
+from backend.app.database.repositories.song_event_repository import SongEventRepository
 from backend.app.schemas import ImportCommitResponse, ImportPreviewSummary, ImportSessionSummary
 from backend.app.services.listening.plays import iso_time
 
@@ -49,6 +52,9 @@ def receipt_summary(source):
         receipt = receipt["legacy_receipt"]
     if progress.get("legacy_summary"):
         summary = empty_summary().model_copy(update=progress["legacy_summary"])
+        session = object_session(source)
+        states, _ = SongEventRepository(session).receipt_outcomes(source.user_id, source.id) if session else ({}, 0)
+        summary.review_candidates = len(progress.get("legacy_review_candidates", [])) + states.get("conflict", 0)
     else:
         summary = empty_summary()
         summary.total_rows = counts.get("seen", 0)
@@ -57,7 +63,15 @@ def receipt_summary(source):
         summary.valid_rows = summary.new_event_rows + summary.duplicate_rows
         summary.failed_rows = sum(counts.get(reason, 0) for reason in ("invalid", "conflicting_key", "missing_required_names"))
         summary.missing_album_rows = counts.get("missing_album", 0)
-        summary.unresolved_rows = summary.new_event_rows
+        session = object_session(source)
+        if session is not None:
+            states, listens = SongEventRepository(session).receipt_outcomes(source.user_id, source.id)
+            summary.unresolved_rows = states.get("pending", 0) + states.get("no_match", 0) + states.get("conflict", 0)
+            summary.pending_metadata_candidates = states.get("pending", 0) + states.get("no_match", 0)
+            summary.review_candidates = states.get("conflict", 0)
+            summary.derived_album_listens = listens
+        else:
+            summary.unresolved_rows = summary.new_event_rows
         summary.progress_current = summary.total_rows
         summary.progress_total = progress.get("source_rows_reported") or summary.total_rows
         summary.progress_label = {

@@ -200,8 +200,8 @@ class CatalogFacts:
         """Read a memoized fact after ending any previous storage unit of work.
 
         Args:
-            operation: Provider callable to invoke once for this argument combination.
-            args: Positional arguments forming part of the request memo key.
+            operation: Named catalog fact to read (group, title, cache, working, or album).
+            args: Fact keys forming the rest of the request memo key.
         """
         key = operation, *args
         if key not in self.memo:

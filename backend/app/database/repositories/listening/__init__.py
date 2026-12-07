@@ -1,1 +1,1 @@
-"""Target-schema repositories, not yet wired into legacy application entry points."""
+"""Shared transaction and evidence queries for listening repositories."""

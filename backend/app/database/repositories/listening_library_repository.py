@@ -1,11 +1,14 @@
 """Target membership and completed history; no album merging or reassignment."""
 
+from backend.app.listening_rules import can_start, required_tracks
+
 from sqlalchemy import delete, select, update
 
 from backend.app.database.listening_validation import integer, object_json, track_positions
 from backend.app.database.models.listening import (
     AlbumAttempt, AttemptEvent, IngestionSource, ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum, SongEvent, SubmittedMetadata,
 )
+from .album_records import library_record
 from .listening.legacy_guard import check_legacy_guard
 from .listening.transaction import require_write
 from .album_attempt_repository import AlbumAttemptRepository
@@ -49,11 +52,86 @@ class ListeningLibraryRepository:
             ListeningUserAlbum, ListeningUserAlbum.album_id == ListeningAlbum.id,
         ).where(ListeningUserAlbum.user_id == self.user_id).order_by(ListeningAlbum.id)))
 
+    def members_with_albums(self):
+        """Load owned membership and album identities for an off-lock action fence."""
+        return self.session.execute(select(ListeningAlbum, ListeningUserAlbum).join(
+            ListeningUserAlbum, ListeningUserAlbum.album_id == ListeningAlbum.id,
+        ).where(ListeningUserAlbum.user_id == self.user_id)).all()
+
     def listens_for(self, album_id):
         """Return owned listens in chronological order for the album response."""
         return list(self.session.scalars(select(ListeningAlbumListen).where(
             ListeningAlbumListen.user_id == self.user_id, ListeningAlbumListen.album_id == album_id,
         ).order_by(ListeningAlbumListen.listened_at_us, ListeningAlbumListen.id)))
+
+    def record(self, album_id):
+        """Project the owned membership and its current history."""
+        album, membership = self.require_member(album_id)
+        return library_record(album, membership, self.listens_for(album_id),
+                              entry_source=self.entry_source(membership))
+
+    def entry_source(self, membership, *, sources=None):
+        """Read first-addition provenance from the profile membership.
+
+        Args:
+            membership: Owned library membership.
+            sources: Optional map of prefetched owned ingestion sources.
+        """
+        origin = membership.initial_origin_json
+        if origin["kind"] == "manual":
+            return "manual"
+        if origin["kind"] == "legacy":
+            return None
+        ids = origin["source_ids"]
+        if sources is None:
+            sources = {row.id: row for row in self.session.execute(select(
+                IngestionSource.id, IngestionSource.provider, IngestionSource.kind,
+            ).where(
+                IngestionSource.user_id == self.user_id, IngestionSource.id.in_(ids),
+            ))}
+        labels = {
+            ("spotify", "connection"): "spotify_sync",
+            ("spotify", "import"): "spotify_import",
+            ("lastfm", "import"): "lastfm_import",
+        }
+        return ", ".join(sorted({
+            labels.get((sources[source_id].provider, sources[source_id].kind), sources[source_id].provider)
+            for source_id in ids if source_id in sources
+        })) or "unknown"
+
+    def require_listen(self, album_id, listen_id):
+        """Find a listen by ID scoped to both the current profile and album."""
+        row = self.session.scalar(select(ListeningAlbumListen).where(
+            ListeningAlbumListen.id == listen_id, ListeningAlbumListen.user_id == self.user_id,
+            ListeningAlbumListen.album_id == album_id,
+        ))
+        if row is None:
+            raise KeyError("Listen not found for album")
+        return row
+
+    def edit_listen(self, album_id, listen_id, *, listened_at_us, display, precision):
+        """Edit manual/legacy history while preserving original legacy provenance.
+
+        Args:
+            album_id: Stable album ID expected by the caller.
+            listen_id: Owned listen selected for editing.
+            listened_at_us: New sortable UTC time.
+            display: Owner-entered date or timestamp, for edited legacy history.
+            precision: Whether the owner supplied a calendar date or an instant.
+        """
+        require_write(self.session)
+        row = self.require_listen(album_id, listen_id)
+        if row.source == "automatic":
+            raise ValueError("An automatic listen retains its recorded completion time.")
+        row.listened_at_us = integer(listened_at_us)
+        if row.source == "legacy":
+            row.legacy_context_json = {**row.legacy_context_json, "edited_listened_at": display,
+                                       "edited_precision": precision}
+        self.session.flush()
+
+    def merge(self, source_id, target_id):
+        """Reject reassignment of this profile's listening history between albums."""
+        raise ValueError("Album merging is unavailable.")
 
     def ensure(self, album_id, *, now_us, origin):
         """Create a membership once without replacing its initial provenance.
@@ -217,8 +295,7 @@ class ListeningLibraryRepository:
                 return existing
             raise ValueError("Removed published history cannot be recreated")
         progress = attempts.progress(attempt_id, as_of_us=now_us)
-        # ceil(eligible * 0.9): integer arithmetic avoids floating-point threshold errors.
-        required = (progress.eligible_tracks * 9 + 9) // 10
+        required = required_tracks(progress.eligible_tracks)
         links = self.session.execute(select(AttemptEvent, SongEvent).join(SongEvent, SongEvent.id == AttemptEvent.event_id)
             .where(AttemptEvent.attempt_id == attempt_id, AttemptEvent.user_id == self.user_id)
             .order_by(SongEvent.listened_at_us, SongEvent.replay_key)).all()
@@ -232,16 +309,18 @@ class ListeningLibraryRepository:
             AlbumAttempt.window_start_us <= row.window_start_us).order_by(AlbumAttempt.window_start_us.desc()).limit(1))
         if previous:
             crossing = attempts.progress(previous.id, as_of_us=now_us).crossing_us
-            if crossing is None or row.window_start_us <= crossing:
-                raise ValueError("Cannot enter a sealed published prefix")
-            if row.window_start_us <= previous.window_end_us:
-                eligible = [slot for slot, track in track_positions(row.tracklist_json).items() if track.get("eligible", True)]
-                if (links[0][0].disc_position, links[0][0].track_position) != min(eligible):
-                    raise ValueError("Close repeat needs a first-position restart")
+            eligible = [slot for slot, track in track_positions(row.tracklist_json).items() if track.get("eligible", True)]
+            position = (links[0][0].disc_position, links[0][0].track_position)
+            if not can_start(row.window_start_us, position, min(eligible), previous.window_end_us, crossing):
+                raise ValueError("Cannot start within a sealed prefix or without a first-position restart")
         album = ListeningCatalogRepository(self.session).get(row.album_id, user_id=self.user_id)
         if str(album.metadata_json.get("primary_type", "")).lower() != "album":
             raise ValueError("Automatic publication requires an Album group")
-        provider_ids = {event.resolution_json.get("provider_album_id") for _, event in links if event.resolution_json}
+        provider_ids = {
+            value for _, event in links
+            if isinstance(value := event.original_report_json.get("supplied_ids", {}).get("spotify", {}).get("album_id"), str)
+            and value.isascii() and value.isalnum() and len(value) <= 64
+        }
         # Source edition labels help detect old history, but never rewrite catalog names.
         reported_names = self.session.execute(select(SubmittedMetadata.artist, SubmittedMetadata.release_name).where(
             SubmittedMetadata.id.in_({event.submitted_id for _, event in links}))).all()

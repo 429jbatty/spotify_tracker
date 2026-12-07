@@ -1,14 +1,17 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
-import { addAlbumListen, deleteAlbumListen } from "../../services/albumApi";
+import { addAlbumListen, deleteAlbumListen, updateAlbumListen } from "../../services/albumApi";
 import { inputClass } from "./formUtils";
 import { StatusMessage } from "./FormBits";
 
-function formatListenDate(value) {
+function formatListenDate(value, precision) {
   if (!value) return "Unknown";
 
-  const date = new Date(value);
+  if (precision === "year" || precision === "month") return value;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? new Date(`${value}T00:00:00`)
+    : new Date(value);
   if (Number.isNaN(date.getTime())) return value;
 
   return date.toLocaleDateString(undefined, {
@@ -22,9 +25,11 @@ function AlbumListenEditor({ album, onAlbumUpdated, onDataChanged }) {
   const { userSlug } = useParams();
   const [listenDate, setListenDate] = useState("");
   const [pendingAction, setPendingAction] = useState(null);
+  const [editingId, setEditingId] = useState(null);
+  const [editDate, setEditDate] = useState("");
   const [error, setError] = useState(null);
   const [message, setMessage] = useState(null);
-  const listens = [...(album?.listen_history || [])].reverse();
+  const listens = [...(album?.listens || [])].reverse();
   const hasWritableId = Boolean(album?.id);
 
   const handleAddListen = async () => {
@@ -46,17 +51,35 @@ function AlbumListenEditor({ album, onAlbumUpdated, onDataChanged }) {
     }
   };
 
-  const handleDeleteListen = async (listenedAt) => {
-    if (!hasWritableId || !listenedAt) return;
+  const handleDeleteListen = async (listenId) => {
+    if (!hasWritableId || !listenId) return;
 
-    setPendingAction(listenedAt);
+    setPendingAction(`delete:${listenId}`);
     setError(null);
     setMessage(null);
     try {
-      const updated = await deleteAlbumListen(userSlug, album.id, listenedAt);
+      const updated = await deleteAlbumListen(userSlug, album.id, listenId);
       onAlbumUpdated(updated);
       await onDataChanged?.();
       setMessage("Listen removed.");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const handleEditListen = async (listenId) => {
+    if (!hasWritableId || !editDate) return;
+    setPendingAction(`edit:${listenId}`);
+    setError(null);
+    setMessage(null);
+    try {
+      const updated = await updateAlbumListen(userSlug, album.id, listenId, editDate);
+      onAlbumUpdated(updated);
+      await onDataChanged?.();
+      setEditingId(null);
+      setMessage("Listen updated.");
     } catch (err) {
       setError(err.message);
     } finally {
@@ -92,24 +115,31 @@ function AlbumListenEditor({ album, onAlbumUpdated, onDataChanged }) {
 
       {listens.length > 0 ? (
         <div className="divide-y divide-border/70 rounded-md border border-border/70 bg-background/70">
-          {listens.map((listenedAt, index) => (
-            <div
-              key={`${listenedAt}-${index}`}
-              className="flex items-center justify-between gap-3 px-3 py-2"
-            >
+          {listens.map((listen) => (
+            <div key={listen.id} className="flex items-center justify-between gap-3 px-3 py-2">
               <div className="min-w-0">
-                <p className="text-sm text-foreground">{formatListenDate(listenedAt)}</p>
-                <p className="truncate text-xs text-muted-foreground">{listenedAt}</p>
+                {editingId === listen.id ? (
+                  <input aria-label="Listen date" className={inputClass} type="date" value={editDate} onChange={(event) => setEditDate(event.target.value)} />
+                ) : (
+                  <>
+                    <p className="text-sm text-foreground">{formatListenDate(listen.listened_at, listen.precision)}</p>
+                    <p className="truncate text-xs text-muted-foreground">{listen.listened_at}</p>
+                  </>
+                )}
               </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={pendingAction === listenedAt}
-                onClick={() => handleDeleteListen(listenedAt)}
-              >
-                {pendingAction === listenedAt ? "Removing..." : "Remove"}
-              </Button>
+              <div className="flex gap-1">
+                {editingId === listen.id ? (
+                  <>
+                    <Button type="button" variant="ghost" size="sm" disabled={!editDate || Boolean(pendingAction)} onClick={() => handleEditListen(listen.id)}>Save</Button>
+                    <Button type="button" variant="ghost" size="sm" disabled={Boolean(pendingAction)} onClick={() => setEditingId(null)}>Cancel</Button>
+                  </>
+                ) : listen.source !== "automatic" ? (
+                  <Button type="button" variant="ghost" size="sm" disabled={Boolean(pendingAction)} onClick={() => { setEditingId(listen.id); setEditDate(listen.listened_at.slice(0, 10)); }}>Edit</Button>
+                ) : null}
+                <Button type="button" variant="ghost" size="sm" disabled={Boolean(pendingAction)} onClick={() => handleDeleteListen(listen.id)}>
+                  {pendingAction === `delete:${listen.id}` ? "Removing..." : "Remove"}
+                </Button>
+              </div>
             </div>
           ))}
         </div>

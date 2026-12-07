@@ -9,8 +9,10 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import sessionmaker
 
 from tests.database_helpers import create_schema
+from tests.credit_fixture_helpers import credit_album, credit_listen, credit_membership
+from backend.app.database.models.listening import ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum
 from backend.app.main import create_app
-from backend.app.database.models import Album, AlbumCreditFact, AlbumListen, User, UserAlbum
+from backend.app.database.models import AlbumCreditFact, User
 from backend.app.database.repositories.connection_repository import ConnectionRepository
 from backend.app.services.connections import entrypoints, paths
 
@@ -64,9 +66,9 @@ class ApiCreditIntelligenceTests(unittest.TestCase):
         session.flush()
 
         for album in [album_one, album_two, album_three, album_one_duplicate, album_four, isolated_album]:
-            session.add(UserAlbum(user_id=listener.id, album_id=album.id))
-        session.add(UserAlbum(user_id=friend.id, album_id=friend_album.id))
-        session.add(UserAlbum(user_id=sparse.id, album_id=sparse_album.id))
+            session.add(credit_membership(user_id=listener.id, album_id=album.id))
+        session.add(credit_membership(user_id=friend.id, album_id=friend_album.id))
+        session.add(credit_membership(user_id=sparse.id, album_id=sparse_album.id))
 
         long_bridge_album = self._album(
             "artist-g-9",
@@ -82,30 +84,30 @@ class ApiCreditIntelligenceTests(unittest.TestCase):
         )
         session.add_all([long_bridge_album, long_target_album])
         session.flush()
-        session.add(UserAlbum(user_id=listener.id, album_id=long_bridge_album.id))
-        session.add(UserAlbum(user_id=listener.id, album_id=long_target_album.id))
+        session.add(credit_membership(user_id=listener.id, album_id=long_bridge_album.id))
+        session.add(credit_membership(user_id=listener.id, album_id=long_target_album.id))
 
         session.add_all(
             [
-                AlbumListen(
+                credit_listen(
                     user_id=listener.id,
                     album_id=album_one.id,
                     listened_at="2026-01-01T00:00:00Z",
                     source="test",
                 ),
-                AlbumListen(
+                credit_listen(
                     user_id=listener.id,
                     album_id=album_one.id,
                     listened_at="2026-01-02T00:00:00Z",
                     source="test",
                 ),
-                AlbumListen(
+                credit_listen(
                     user_id=listener.id,
                     album_id=album_two.id,
                     listened_at="2026-01-03T00:00:00Z",
                     source="test",
                 ),
-                AlbumListen(
+                credit_listen(
                     user_id=friend.id,
                     album_id=friend_album.id,
                     listened_at="2026-01-04T00:00:00Z",
@@ -300,13 +302,11 @@ class ApiCreditIntelligenceTests(unittest.TestCase):
         session.commit()
 
     def _album(self, key, artist, name, artist_mbid):
-        return Album(
+        return credit_album(
             album_key=key,
             artist=artist,
             name=name,
             artist_mbid=artist_mbid,
-            source="musicbrainz",
-            entry_source="spotify_sync",
             metadata_json={},
         )
 
@@ -508,7 +508,7 @@ class ApiCreditIntelligenceTests(unittest.TestCase):
                 credit.role_bucket = "engineering"
                 credit.raw_role = "engineer"
                 session.add(self._fact(
-                    session.get(Album, 2), "mbid:producer-1", "Producer One", "producer-1", "other",
+                    session.get(ListeningAlbum, 2), "mbid:producer-1", "Producer One", "producer-1", "other",
                     flags=["miscellaneous_evidence"],
                 ))
                 session.commit()
@@ -722,7 +722,7 @@ class ApiCreditIntelligenceTests(unittest.TestCase):
             client = self._client(temp_dir)
             with client.app.state.session_factory() as session:
                 friend_id = session.scalar(select(User.id).where(User.slug == "friend"))
-                session.add_all(UserAlbum(user_id=friend_id, album_id=album_id) for album_id in (2, 5))
+                session.add_all(credit_membership(user_id=friend_id, album_id=album_id) for album_id in (2, 5))
                 session.commit()
             comparison = "?album_a_id=2&album_b_id=5"
             listener = client.get(f"/api/users/listener/connections/album-connection{comparison}")
@@ -742,8 +742,11 @@ class ApiCreditIntelligenceTests(unittest.TestCase):
 
             def remove_album_before_credit_read(repository, **filters):
                 with session_factory() as writer:
-                    writer.execute(delete(UserAlbum).where(
-                        UserAlbum.user_id == repository.profile_id, UserAlbum.album_id == 2,
+                    writer.execute(delete(ListeningAlbumListen).where(
+                        ListeningAlbumListen.user_id == repository.profile_id, ListeningAlbumListen.album_id == 2,
+                    ))
+                    writer.execute(delete(ListeningUserAlbum).where(
+                        ListeningUserAlbum.user_id == repository.profile_id, ListeningUserAlbum.album_id == 2,
                     ))
                     writer.execute(delete(AlbumCreditFact).where(AlbumCreditFact.album_id == 2))
                     writer.commit()

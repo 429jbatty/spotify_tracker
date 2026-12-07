@@ -1,3 +1,5 @@
+import { parseListenDate } from "./albumHelpers";
+
 const RANGE_DAYS = {
   "7d": 7,
   "30d": 30,
@@ -21,19 +23,8 @@ function getWindowStart(selectedRange, now) {
   return addDays(startOfDay(now), -(days - 1));
 }
 
-function normalizeIdentity(value) {
-  return String(value || "")
-    .trim()
-    .toLocaleLowerCase()
-    .replace(/\s+/g, " ");
-}
-
 function getAlbumKey(album) {
-  if (album.album_key) return `key:${album.album_key}`;
-  if (album.id != null) return `id:${album.id}`;
-  if (album.release_group_mbid) return `release-group:${album.release_group_mbid}`;
-
-  return `fallback:${normalizeIdentity(album.artist)}::${normalizeIdentity(album.name)}`;
+  return `id:${album.id}`;
 }
 
 function getAlbum(listen) {
@@ -47,7 +38,7 @@ function getListenDate(listen) {
     listen.listened_at ||
     listen.date ||
     listen.timestamp;
-  const date = new Date(value);
+  const date = parseListenDate(value);
   return Number.isNaN(date.getTime()) ? null : date;
 }
 

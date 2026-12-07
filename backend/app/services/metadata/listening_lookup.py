@@ -382,6 +382,18 @@ class ListeningAlbumLookup:
             raise LookupDeferred("album_track_not_corroborated")
         return selection
 
+    def manual_text_candidates(self, context, local_groups):
+        """Select text candidates for an owner-directed manual lookup.
+
+        Args:
+            context: Owner-selected album context.
+            local_groups: Existing catalog groups with the selected title.
+        """
+        candidates = _context_candidates(local_groups, context)
+        if not candidates:
+            candidates = self._search_groups(context)
+        return self._prefer_plain_album(candidates)
+
     def _prefer_plain_album(self, candidates):
         """Remove only a confirmed plain Single duplicating a plain Album identity.
 
@@ -421,7 +433,7 @@ class ListeningAlbumLookup:
         if len(local) == 1 and not existing:
             group = local[0]
             album = self.catalog("group", group["id"])
-            working = self._working(group["id"], working_scope)
+            working = self._working(group, working_scope, song)
             reference = working.reference if working else album.reference if album else None
             if (reference and _group_title(group, context.title)
                     and match_position(song, reference, album_artist=credit_name(group))):
@@ -492,13 +504,33 @@ class ListeningAlbumLookup:
         current = self.budget.fetch(mb.album_group, mbid)
         return _canonical_group(current) if current else None
 
-    def _working(self, group_mbid, scope):
+    def _working(self, group, scope, song, source=None):
+        """Select the earliest compatible pinned reference for a late event.
+
+        If no reference establishes a position, retain the earliest snapshot so
+        unresolved evidence cannot silently switch to a newer default.
+
+        Args:
+            group: Verified release group whose pinned references are considered.
+            scope: Profile and play time used to select applicable windows.
+            song: Submitted song and currently selected recording evidence.
+            source: Full verified source release, when one is established.
+        """
         if scope is None:
             return None
-        candidates = self.catalog("working", *scope, group_mbid)
-        if len(candidates) > 1:
-            raise LookupDeferred("competing_working_references")
-        return next(iter(candidates), None)
+        candidates = self.catalog("working", *scope, group["id"])
+        source_ref = reference_from_release(source) if source else None
+        earliest_bonus = None
+        for candidate in candidates:
+            position, bonus = standard_position(
+                song, candidate.reference, source_ref, album_artist=credit_name(group),
+                verified_same_group=bool(source and _release_group_id(source) == group["id"]),
+            )
+            if position:
+                return candidate
+            if bonus and earliest_bonus is None:
+                earliest_bonus = candidate
+        return earliest_bonus or next(iter(candidates), None)
 
     def _select(self, group, song, source, basis, working_scope):
         """Use a pinned or shared standard and use source data only as track evidence.
@@ -513,7 +545,7 @@ class ListeningAlbumLookup:
         if group.get("primary-type") not in (None, "Album") and basis != "album_text":
             return AlbumSelection(group, basis)
         album = self.catalog("group", group["id"])
-        working = self._working(group["id"], working_scope)
+        working = self._working(group, working_scope, song, source)
         default = album.reference if album else None
         default_release = None
         if not default and not working:

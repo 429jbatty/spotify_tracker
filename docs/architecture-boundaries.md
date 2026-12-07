@@ -40,12 +40,12 @@ of source lifecycle. `AlbumAttemptRepository` owns working attempts and progress
 `ListeningLibraryRepository` owns membership and completed-history commands,
 including automatic publication within the existing atomic listening write.
 
-While the listening redesign is staged, target repositories use the separate
-`database/models/listening` registry and explicit `listening_write` units. Legacy
-entry points remain on supported schema `0004`; an offline opt-in selects `0005`
-and the target metadata. Revisions import only frozen migration code, never future
-services/models. This temporary boundary prevents partial integration from changing
-production storage; see the [data-layer staging rules](data-layer.md#listening-model-persistence-isolated-phase-2).
+The application uses one runtime model registry and schema `0005` for API,
+imports, jobs, and maintenance. `database/models/listening` maps the listening
+entities onto the same `Base` as account/profile infrastructure. Older table
+layouts exist only in frozen migration code and migration test fixtures; there
+is no old completion engine or schema-selection fallback. See the
+[data-layer guide](data-layer.md#schema-migrations).
 
 `services/` owns application use cases and feature-specific logic. Provider
 transport belongs in clients, persistence in repositories, and HTTP handling at
@@ -98,8 +98,15 @@ standard reference and position policy; clients own HTTP and parsing. Before app
 the workflow reloads database values beneath the write lock and validates all
 plans before writing any of them. Album-derived recording results retain their
 own plan's dependencies and are not reused as independent batch evidence.
-The application returns affected profile/album IDs for Phase 5 to rebuild and
-publish within that same write unit.
+`resolve_due_events` applies the fenced matches and calls
+`listening/completion.py::rebuild_affected` in the same `listening_write`.
+Completion groups events against pinned attempt snapshots and delegates reads,
+match replacement and publication to repositories. The shared pure
+`backend/app/listening_rules.py` owns runtime completion policy; the publisher
+still validates the final persisted prefix and repeat invariants. Frozen migration
+policy and database constraints retain their historical definitions. Coverage
+comes from credited positions, never from a mutable numeric counter. Published prefixes
+remain fixed; late evidence can rebuild unpublished windows.
 
 ## Transactions and sessions
 
@@ -119,19 +126,23 @@ publish within that same write unit.
   reports commit as one unit. The event repository bounds SQL batches within that
   transaction, without committing individual chunks. Resolution reads due events independently of
   acquisition state.
-- The current implementation does not consistently meet this target. In
-  particular, some repository methods commit internally and import services
-  also commit at checkpoints. Do not move commits mechanically: preserve import
-  recovery, logging, user scoping and credit projection until their behavior is
-  characterized and deliberately changed.
+- Listening repositories stage and flush changes; the calling workflow owns
+  commit/rollback. Acquisition commits raw evidence and its checkpoint before
+  metadata work. The later write commits resolution, attempt links, publication,
+  and initial library membership together. Owner mutations use the same write
+  unit and recheck authorization beneath the lock.
+- Historical listens use the same library and history operations. Their source
+  and original date precision are retained data, not an alternate runtime path.
+  Migration receipts also retain deduplication facts so historical imports cannot
+  recreate previously represented listens.
 
 ## Concrete example: album credits
 
 Album writes stage credit facts through
 [`CreditRepository`](../backend/app/database/repositories/credit_repository.py).
 It flushes pending album changes before loading credit sources and flushes the
-replacement facts in the same transaction. The album write still commits the
-transaction. The [credit projection](../backend/app/credit_projection.py) takes
+replacement facts in the same transaction. The calling workflow commits the
+album and credit changes together. The [credit projection](../backend/app/credit_projection.py) takes
 loaded metadata and a timestamp and returns the calculated facts.
 
 The [standalone maintenance workflow](../backend/app/services/credit_fact_service.py)

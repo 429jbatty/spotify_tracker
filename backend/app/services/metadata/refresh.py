@@ -1,18 +1,14 @@
 """Refresh a profile's identified album without modifying attempt snapshots."""
 
 from dataclasses import dataclass
-import re
-from urllib.parse import urlsplit
 
 import structlog
 from sqlalchemy.orm import Session
-
 from backend.app.authorization import AuthorizedProfile, ProfileAuthorityChanged
 from backend.app.clients import musicbrainz as mb
 from backend.app.database.engine import SessionFactory
 from backend.app.database.models import User
 from backend.app.database.repositories.album_operation_targets import AlbumTarget
-from backend.app.database.repositories.album_records import library_record
 from backend.app.database.repositories.listening.transaction import listening_write
 from backend.app.database.repositories.listening_catalog_repository import ListeningCatalogRepository
 from backend.app.database.repositories.listening_library_repository import ListeningLibraryRepository
@@ -20,10 +16,11 @@ from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_read
 from backend.app.persistence_logging import database_error_fields
 from backend.app.services.auth.entrypoints import require_current_profile
-from backend.app.services.listening.plays import iso_time, utc_us
+from backend.app.services.listening.plays import utc_us
 from backend.app.services.listening.resolution_inputs import CatalogAlbum, CatalogFacts
 
 from .listening_lookup import AlbumContext, BatchBudget, IdentityConflict, ListeningAlbumLookup, LookupDeferred
+from .manual_lookup import find_manual_metadata, spotify_album_id
 from .records import listening_album_description, listening_cover_url
 
 logger = structlog.get_logger(__name__)
@@ -87,16 +84,6 @@ def _profile(session, profile):
     return require_operator_profile(session, profile)
 
 
-def _spotify_id(url):
-    if not url:
-        return None
-    parts = urlsplit(url)
-    path = re.fullmatch(r"/album/([A-Za-z0-9]{1,64})/?", parts.path)
-    if parts.scheme != "https" or parts.netloc != "open.spotify.com" or not path:
-        raise ValueError("Enter a Spotify album URL.")
-    return path[1]
-
-
 def _replacement(session, current, spotify_album, now_us):
     """Fetch a fresh standard release after verifying any supplied Spotify URL.
 
@@ -127,25 +114,6 @@ def _replacement(session, current, spotify_album, now_us):
     return group, reference, release, facts.dependencies()
 
 
-def _record(library, album, membership):
-    """Build the refreshed profile response from current feedback and listen history.
-
-    Args:
-        library: Profile-scoped library repository.
-        album: Identified album whose persisted response is being built.
-        membership: Current profile membership, including rating and notes.
-    """
-    history = [(listen.legacy_context_json or {}).get("original_listened_at") or iso_time(listen.listened_at_us)
-               for listen in library.listens_for(album.id)]
-    record = library_record(album, membership, history)
-    if album.tracklist_json:
-        record["tracklist"] = [
-            {**track, "disc_position": medium["position"]}
-            for medium in album.tracklist_json["media"] for track in medium["tracks"]
-        ]
-    return record
-
-
 def refresh_selection(
     sessions: SessionFactory,
     profile: AuthorizedProfile | OperatorProfile,
@@ -173,13 +141,23 @@ def refresh_selection(
             if AlbumTarget.from_album(album) != target:
                 raise AlbumChanged()
             prior = CatalogAlbum.capture(album)
-            owner, membership_id = user.owner_account_id, membership.id
-        if prior is None:
-            raise NoMetadataError("The album has no verified MusicBrainz release group.")
+            owner = user.owner_account_id
+            placement = membership.id, membership.added_at_us
+            changed_at = album.metadata_updated_at_us
 
         now_us = utc_us()
+        spotify_album = spotify_album_id(spotify_url)
         with sessions() as session:
-            group, reference, release, dependencies = _replacement(session, prior, _spotify_id(spotify_url), now_us)
+            if prior is None:
+                facts = CatalogFacts(session)
+                context = AlbumContext(selection.title, selection.artist, True, spotify_album=spotify_album)
+                prepared = find_manual_metadata(facts, context, now_us)
+                if prepared is None:
+                    raise NoMetadataError("MusicBrainz could not uniquely identify this album.")
+                group, reference, release = prepared
+                dependencies = facts.dependencies()
+            else:
+                group, reference, release, dependencies = _replacement(session, prior, spotify_album, now_us)
         description = listening_album_description(group, release)
         if not description["artist"] or not description["name"]:
             raise RefreshUnavailable("MusicBrainz did not return usable album metadata.")
@@ -192,17 +170,20 @@ def refresh_selection(
                 album, membership = library.require_member(target.album_id)
             except KeyError:
                 raise AlbumChanged() from None
-            if (owner != user.owner_account_id or membership_id != membership.id
+            if (owner != user.owner_account_id or placement != (membership.id, membership.added_at_us)
+                    or changed_at != album.metadata_updated_at_us
                     or CatalogAlbum.capture(album) != prior or AlbumTarget.from_album(album) != target
                     or any(CatalogFacts.read(session, key) != expected for key, expected in dependencies)):
                 raise AlbumChanged()
             catalog = ListeningCatalogRepository(session)
+            if prior is None:
+                catalog.identify_private(album, user_id=user.id, group_mbid=group["id"])
             catalog.update_description(album, description=description, image_url=listening_cover_url(release),
                                        now_us=now_us, canonical_names=True)
             if reference:
                 catalog.set_reference(album.id, user_id=user.id, release_mbid=reference.release_mbid,
                                       tracklist=reference.tracklist, now_us=now_us)
-            result = _record(library, album, membership)
+            result = library.record(album.id)
     except (mb.MetadataUnavailable, LookupDeferred) as exc:
         log_refresh_failure(target.album_key, exc, album_id=target.album_id)
         raise RefreshUnavailable("MusicBrainz could not provide a complete album lookup.") from None

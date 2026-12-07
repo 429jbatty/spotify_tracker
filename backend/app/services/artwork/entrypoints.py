@@ -2,7 +2,7 @@
 
 from sqlalchemy.orm import Session
 
-from backend.app.database.repositories.album_catalog import AlbumCatalog
+from backend.app.database.repositories.artwork_repository import ArtworkRepository
 
 from . import maintenance
 from .backfill import ArtworkBackfillResult, ArtworkBackfillService, ArtworkBackfillSummary
@@ -21,7 +21,7 @@ def backfill_missing_artwork(
     """Look up missing covers using an open session with no active transaction."""
     service = ArtworkBackfillService(media_dir=media_dir)
     return service.backfill_missing_artwork(
-        AlbumCatalog(session),
+        ArtworkRepository(session),
         apply=apply,
         limit=limit,
         album_ids=album_ids,
@@ -34,5 +34,5 @@ def cache_catalog_artwork(
 ) -> list[ArtworkCacheResult]:
     """Cache catalog covers using an open session with no active transaction."""
     return maintenance.cache_catalog_artwork(
-        AlbumCatalog(session), ArtworkCacheService(media_dir), existing_only=existing_only,
+        ArtworkRepository(session), ArtworkCacheService(media_dir), existing_only=existing_only,
     )

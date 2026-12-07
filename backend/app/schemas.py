@@ -1,3 +1,5 @@
+"""Validated HTTP contracts for profiles, listening history and metadata."""
+
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -55,14 +57,23 @@ class AlbumTrack(BaseModel):
     recording_mbid: str | None = None
 
 
+class AlbumListenEntry(BaseModel):
+    id: int
+    listened_at: str
+    source: Literal["automatic", "manual", "legacy"]
+    precision: Literal["year", "month", "date", "timestamp"]
+    original_listened_at: str | None = None
+    original_source: str | None = None
+
+
 class CompletedAlbum(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    id: int | None = None
+    id: int
     album_key: str | None = None
     artist: str
     name: str
-    listen_history: list[str]
+    listens: list[AlbumListenEntry]
     release_year: int | None = None
     release_month: int | None = None
     release_day: int | None = None
@@ -84,10 +95,12 @@ class AlbumInProgress(BaseModel):
 
     album_name: str
     artist: str
+    attempt_id: int
+    album_id: int
     total_tracks: int
-    played_tracks: list[str]
+    matched_tracks: int
     first_played: str
-    last_played: str
+    window_end: str
 
 
 class AlbumState(BaseModel):
@@ -364,9 +377,6 @@ class AlbumMetadataUpdate(BaseModel):
 class AlbumListenCreate(BaseModel):
     listened_at: str
 
-
-class AlbumListenDelete(BaseModel):
-    listened_at: str
 
 
 class AlbumMergeRequest(BaseModel):

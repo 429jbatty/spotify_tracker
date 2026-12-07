@@ -1,102 +1,111 @@
-"""Normalize album input and format persisted catalog records."""
+"""Format the single catalog and history model for API and credit consumers."""
 
-import json
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
 from backend.app.user_tags import normalize_user_tags
 
 
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 CATALOG_RECORD_FIELDS = (
     "id", "album_key", "artist", "name", "artist_mbid", "release_group_mbid",
     "release_mbid", "label", "release_year", "release_month", "release_day",
     "image_url", "remote_image_url", "local_image_path", "source", "entry_source",
 )
+LISTEN_PRECISIONS = {"year", "month", "date", "timestamp"}
 
 
 def album_display_key(artist: str, title: str) -> str:
     return f"{artist} - {title}"
 
 
-def normalize_album_record(record: Any) -> tuple[str, dict[str, Any]]:
-    if not isinstance(record, dict):
-        record = {}
-    key = album_display_key(record.get("artist", ""), record.get("name", ""))
-    artist, title = key.split(" - ", 1)
-    artist = record.get("artist") or artist or "Unknown Artist"
-    title = record.get("name") or title or "Unknown Album"
-    return album_display_key(artist, title), {
-        **record,
-        "artist": artist,
-        "name": title,
-        "listen_history": record.get("listen_history") or [],
-        "source": record.get("source") or "unknown",
-        "entry_source": record.get("entry_source") or record.get("source") or "unknown",
-    }
+def listen_time(value: str) -> tuple[int, str, str]:
+    """Parse an owner-entered calendar date or offset-qualified date/time.
 
+    Args:
+        value: ISO calendar date or timestamp with a UTC offset.
 
-def normalize_entry_source(value: str | None) -> str:
-    normalized = str(value or "").strip().lower()
-    legacy_sources = {
-        "csv": "csv_upload",
-        "lastfm": "lastfm_import",
-        "spotify_export": "spotify_export_upload",
-        "musicbrainz": "spotify_sync",
-    }
-    return legacy_sources.get(normalized, normalized) or "unknown"
-
-
-def stored_metadata(record: dict[str, Any]) -> dict[str, Any]:
-    return {
-        key: value
-        for key, value in record.items()
-        if key not in {
-            "id", "album_key", "listen_history", "your_tags", "remote_image_url",
-            "local_image_path", "entry_source", "normalized_identity", "rating", "notes",
-        }
-    }
-
-
-def read_metadata(album) -> dict[str, Any]:
-    metadata = getattr(album, "metadata_json", None)
-    if isinstance(metadata, dict):
-        return metadata
-
-    blob = getattr(album, "metadata_json_blob", None)
-    if blob is None:
-        return {}
-    if isinstance(blob, memoryview):
-        blob = blob.tobytes()
+    Returns:
+        UTC epoch microseconds, display input, and its precision.
+    """
+    value = value.strip()
     try:
-        parsed = json.loads(blob.decode("utf-8") if isinstance(blob, bytes) else str(blob))
-    except (TypeError, json.JSONDecodeError, UnicodeDecodeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+        if len(value) == 10:
+            moment = datetime.combine(date.fromisoformat(value), time.min, timezone.utc)
+            precision = "date"
+        else:
+            moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if moment.tzinfo is None:
+                raise ValueError
+            precision = "timestamp"
+        delta = moment - EPOCH
+        return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds, value, precision
+    except (OverflowError, ValueError):
+        raise ValueError("Enter a valid date or a timestamp with a UTC offset.") from None
 
 
-def catalog_record(album) -> dict[str, Any]:
-    return {
-        **{
-            key: value
-            for key, value in read_metadata(album).items()
-            if key not in {"_manual_input_identity", "listen_history", "your_tags", "rating", "notes"}
-        },
-        **{key: getattr(album, key) for key in CATALOG_RECORD_FIELDS},
-    }
+def iso_time(moment_us: int) -> str:
+    """Render a saved instant without floating-point conversion."""
+    return (EPOCH + timedelta(microseconds=moment_us)).isoformat()
+
+
+def listen_record(listen) -> dict[str, Any]:
+    """Preserve original calendar precision and acquisition label on legacy history.
+
+    Args:
+        listen: Persisted listen from the application listening registry.
+    """
+    context = listen.legacy_context_json or {}
+    if listen.source == "legacy":
+        display = context.get("edited_listened_at", context.get("original_listened_at"))
+        precision = context.get("edited_precision", context.get("precision"))
+        if not isinstance(display, str) or precision not in LISTEN_PRECISIONS:
+            display, precision = iso_time(listen.listened_at_us), "timestamp"
+    else:
+        display, precision = iso_time(listen.listened_at_us), "timestamp"
+        # The manual date input is stored at UTC midnight. Automatic history
+        # always has a measured crossing instant, including at midnight.
+        if listen.source == "manual" and listen.listened_at_us % 86_400_000_000 == 0:
+            display, precision = display[:10], "date"
+    result = {"id": listen.id, "listened_at": display, "source": listen.source, "precision": precision}
+    if context.get("original_source"):
+        result["original_source"] = context["original_source"]
+    if context.get("original_listened_at"):
+        result["original_listened_at"] = context["original_listened_at"]
+    return result
+
+
+def display_tracks(metadata: dict, tracklist: dict | None) -> list[dict]:
+    """Flatten the standard reference, retaining migrated descriptive credits."""
+    if tracklist is not None:
+        return [{**track, "disc_position": medium["position"]}
+                for medium in tracklist["media"] for track in medium["tracks"]]
+    return metadata.get("tracklist") or []
 
 
 def display_record(album) -> dict[str, Any]:
-    record = catalog_record(album)
+    """Project safe album metadata and prefer the usable cached artwork URL."""
+    metadata = album.metadata_json
+    record = {
+        **{key: metadata[key] for key in (
+            "primary_type", "secondary_types", "genres", "tags", "spotify_url", "musicbrainz_url",
+        ) if key in metadata},
+        **{key: getattr(album, key) for key in CATALOG_RECORD_FIELDS},
+        "tracklist": display_tracks(metadata, album.tracklist_json),
+    }
     if album.local_image_path:
         filename = album.local_image_path.removeprefix("artwork/").lstrip("/")
         record["image_url"] = f"/media/artwork/{filename}"
     return record
 
 
-def library_record(album, membership, listen_history: list[str]) -> dict[str, Any]:
+def library_record(album, membership, listens, *, entry_source: str | None = None) -> dict[str, Any]:
+    """Serialize one album and the current profile's independent membership."""
     return {
         **display_record(album),
-        "listen_history": listen_history,
-        "your_tags": normalize_user_tags(membership.your_tags if membership else []),
-        "rating": membership.rating if membership else None,
-        "notes": membership.notes if membership else None,
+        "listens": [listen_record(listen) for listen in listens],
+        "your_tags": normalize_user_tags(membership.your_tags),
+        "rating": membership.rating,
+        "notes": membership.notes,
+        "entry_source": entry_source or album.entry_source,
     }

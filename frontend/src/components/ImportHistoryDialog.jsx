@@ -11,11 +11,11 @@ import {
 } from "@/components/ui/dialog";
 import {
   commitImport,
-  deleteImportSession,
   fetchImportHistory,
   fetchImportReview,
   previewImport,
-  resolveImportReview,
+  dismissImportReview,
+  dismissLegacyImportReview,
   uploadSpotifyImportZip,
 } from "../services/albumApi";
 import {
@@ -27,7 +27,6 @@ import {
 
 function ImportHistoryDialog({
   selectedUser,
-  albums = [],
   onDataChanged,
   open,
   onOpenChange,
@@ -48,13 +47,8 @@ function ImportHistoryDialog({
   const [pendingPreview, setPendingPreview] = useState(false);
   const [pendingCommit, setPendingCommit] = useState(false);
   const [pendingResolveId, setPendingResolveId] = useState(null);
-  const [pendingDeleteImportId, setPendingDeleteImportId] = useState(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [error, setError] = useState(null);
-  const [resolveModeById, setResolveModeById] = useState({});
-  const [existingSearchById, setExistingSearchById] = useState({});
-  const [selectedExistingAlbumById, setSelectedExistingAlbumById] = useState({});
-  const [createFormById, setCreateFormById] = useState({});
 
   const summary = preview?.summary;
   const selectedUserSlug = selectedUser?.slug;
@@ -68,14 +62,6 @@ function ImportHistoryDialog({
   );
   const activeImportId = activeImport?.id;
   const activeImportStatus = activeImport?.status;
-  const normalizedAlbums = useMemo(
-    () =>
-      [...albums].sort((a, b) =>
-        `${a.artist} ${a.name}`.localeCompare(`${b.artist} ${b.name}`)
-      ),
-    [albums]
-  );
-
   const payload = useMemo(
     () => ({
       source: "lastfm",
@@ -91,10 +77,13 @@ function ImportHistoryDialog({
     if (!selectedUserSlug) return { historyPayload: [], reviewPayload: [] };
     const requestedUserSlug = selectedUserSlug;
 
-    const [historyPayload, reviewPayload] = await Promise.all([
-      fetchImportHistory(requestedUserSlug),
-      fetchImportReview(requestedUserSlug),
-    ]);
+    const historyPayload = await fetchImportHistory(requestedUserSlug);
+    const reviews = await Promise.all(historyPayload.map(async (receipt) =>
+      (await fetchImportReview(requestedUserSlug, receipt.id)).map((event) => ({
+        ...event, receiptId: receipt.id,
+      }))
+    ));
+    const reviewPayload = reviews.flat();
     if (selectedUserSlugRef.current === requestedUserSlug) {
       setHistory(historyPayload);
       setHistoryUserSlug(requestedUserSlug);
@@ -131,14 +120,7 @@ function ImportHistoryDialog({
             onDataChanged?.();
           }
           if (activeImportId && !nextActiveImport) {
-            return Promise.all([
-              fetchImportReview(selectedUserSlug).then((reviewPayload) => {
-                if (selectedUserSlugRef.current !== selectedUserSlug) return;
-                setReviewItems(reviewPayload);
-                setReviewUserSlug(selectedUserSlug);
-              }),
-              onDataChanged?.(),
-            ]);
+            return Promise.all([refreshImportData(), onDataChanged?.()]);
           }
           return null;
         })
@@ -154,6 +136,7 @@ function ImportHistoryDialog({
     open,
     pendingCommit,
     selectedUserSlug,
+    refreshImportData,
   ]);
 
   const resetImportForm = () => {
@@ -227,92 +210,29 @@ function ImportHistoryDialog({
     }
   };
 
-  const resolveMode = (itemId) => resolveModeById[itemId] || "existing";
-  const createForm = (item) =>
-    createFormById[item.id] || {
-      artist: item.artist || "",
-      name: item.album || "",
-      listened_at: item.listened_at || "",
-    };
-  const existingMatches = (itemId) => {
-    const query = String(existingSearchById[itemId] || "").trim().toLowerCase();
-    if (!query) return [];
-    return normalizedAlbums
-      .filter((album) =>
-        `${album.artist} ${album.name}`.toLowerCase().includes(query)
-      )
-      .slice(0, 8);
-  };
-
-  const refreshReviewData = async () => {
-    await Promise.all([refreshImportData(), onDataChanged?.()]);
-  };
-
-  const handleDeleteImport = async (item) => {
-    const label = item.session_name || item.source || "this import";
-    const confirmed = window.confirm(
-      `Delete "${label}"? This removes the stored import rows and any album listens that were created from this import.`
-    );
-    if (!confirmed) return;
-
-    setPendingDeleteImportId(item.id);
-    setError(null);
-    try {
-      await deleteImportSession(item.id, selectedUserSlug);
-      await refreshReviewData();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setPendingDeleteImportId(null);
-    }
-  };
-
   const toggleImportAdvanced = (itemId) => {
     const nextExpanded = !expandedLogIds[itemId];
     setExpandedLogIds((current) => ({ ...current, [itemId]: nextExpanded }));
   };
 
   const handleResolve = async (item) => {
-    setPendingResolveId(item.id);
+    const reviewId = item.review_ref || `event:${item.event_id}`;
+    setPendingResolveId(reviewId);
     setError(null);
     try {
-      if (resolveMode(item.id) === "existing") {
-        const selected = normalizedAlbums.find(
-          (album) => String(album.id) === String(selectedExistingAlbumById[item.id])
-        );
-        if (!selected?.id) throw new Error("Pick or search for an album to match.");
-        await resolveImportReview(
-          item.id,
-          { existing_album_id: selected.id },
-          selectedUserSlug
-        );
+      if (item.event_id != null) {
+        await dismissImportReview(selectedUserSlug, item.receiptId, item.event_id);
       } else {
-        const form = createForm(item);
-        if (!form.artist || !form.name || !form.listened_at) {
-          throw new Error("Artist, album, and listened at are required.");
-        }
-        await resolveImportReview(
-          item.id,
-          { create_album: form },
-          selectedUserSlug
-        );
+        const match = /^legacy:(\d+):(\d+)$/.exec(item.review_ref || "");
+        if (!match || match[1] !== String(item.receiptId)) throw new Error("Invalid review reference.");
+        await dismissLegacyImportReview(selectedUserSlug, item.receiptId, match[2]);
       }
-      await refreshReviewData();
+      await Promise.all([refreshImportData(), onDataChanged?.()]);
     } catch (err) {
       setError(err.message);
     } finally {
       setPendingResolveId(null);
     }
-  };
-
-  const updateCreateForm = (itemId, field, value) => {
-    setCreateFormById((current) => ({
-      ...current,
-      [itemId]: {
-        ...(current[itemId] || {}),
-        [field]: value,
-      },
-    }));
   };
 
   const refreshHistory = () => {
@@ -366,24 +286,13 @@ function ImportHistoryDialog({
           <ImportHistoryList
             history={visibleHistory}
             loadingHistory={loadingHistory}
-            pendingDeleteImportId={pendingDeleteImportId}
             expandedLogIds={expandedLogIds}
             onRefresh={refreshHistory}
-            onDelete={handleDeleteImport}
             onToggleAdvanced={toggleImportAdvanced}
           />
 
           <ReviewQueue
             reviewItems={visibleReviewItems}
-            resolveMode={resolveMode}
-            setResolveModeById={setResolveModeById}
-            existingSearchById={existingSearchById}
-            setExistingSearchById={setExistingSearchById}
-            selectedExistingAlbumById={selectedExistingAlbumById}
-            setSelectedExistingAlbumById={setSelectedExistingAlbumById}
-            existingMatches={existingMatches}
-            createForm={createForm}
-            updateCreateForm={updateCreateForm}
             pendingResolveId={pendingResolveId}
             onResolve={handleResolve}
           />

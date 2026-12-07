@@ -14,7 +14,7 @@ from backend.app.services.metadata import entrypoints as refresh
 
 REFRESH_ALL = True
 
-ALBUM_KEYS = [
+ALBUM_IDS = [
     #
 ]
 
@@ -81,6 +81,7 @@ class RefreshResult:
     error: str | None = None
     status: str = ""
     warnings: list[str] = field(default_factory=list)
+    album_id: int | None = None
 
 
 @dataclass
@@ -95,13 +96,13 @@ def _failure(key: str, artist: str, title: str, error: Exception) -> RefreshResu
 
 
 def _configured_selections(session, profile):
-    selectors = [(key, None, None, None) for key in ALBUM_KEYS]
+    selectors = [(album_id, None, None, None) for album_id in ALBUM_IDS]
     selectors.extend((None, row["artist"], row["album"], row.get("spotify_url")) for row in ALBUMS)
-    for key, artist, title, spotify_url in selectors:
+    for album_id, artist, title, spotify_url in selectors:
         try:
-            selection = refresh.select_operator_album(session, profile, key=key, artist=artist, title=title)
+            selection = refresh.select_operator_album(session, profile, album_id=album_id, artist=artist, title=title)
         except (KeyError, ValueError) as exc:
-            result = _failure(key or f"{artist} - {title}", artist or "", title or "", exc)
+            result = _failure(str(album_id) if album_id else f"{artist} - {title}", artist or "", title or "", exc)
             yield SelectionFailure(result, exc), None
         else:
             yield selection, spotify_url
@@ -128,13 +129,15 @@ def refresh_configured_albums(user_slug: str):
             except Exception as exc:
                 if not CONTINUE_ON_ERROR:
                     raise
-                results.append(_failure(selection.target.album_key, selection.artist, selection.title, exc))
+                failed = _failure(selection.target.album_key, selection.artist, selection.title, exc)
+                failed.album_id = selection.target.album_id
+                results.append(failed)
             else:
                 record = result.record
                 results.append(RefreshResult(
                     record["album_key"], record["artist"], record["name"], True,
                     status="refreshed_with_warnings" if result.warnings else "refreshed",
-                    warnings=result.warnings,
+                    warnings=result.warnings, album_id=record["id"],
                 ))
 
     return results
@@ -146,8 +149,8 @@ def main():
     args = parser.parse_args()
     configure_logging()
 
-    if not REFRESH_ALL and not ALBUM_KEYS and not ALBUMS:
-        raise SystemExit("Set REFRESH_ALL=True or add entries to ALBUM_KEYS/ALBUMS.")
+    if not REFRESH_ALL and not ALBUM_IDS and not ALBUMS:
+        raise SystemExit("Set REFRESH_ALL=True or add entries to ALBUM_IDS/ALBUMS.")
 
     results = refresh_configured_albums(args.user_slug)
     _print_summary(results)

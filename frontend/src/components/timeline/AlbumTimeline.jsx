@@ -143,7 +143,7 @@ function AlbumTimeline({ albums, onAlbumClick }) {
             <div className="grid max-h-[32rem] grid-cols-1 gap-3 overflow-y-auto pr-1 md:grid-cols-2 xl:grid-cols-3">
               {selectedGroup?.albums.map((album) => (
                 <AlbumTile
-                  key={album.id || album.release_group_mbid || `${album.artist}-${album.name}`}
+                  key={album.id}
                   album={album}
                   onClick={() => onAlbumClick?.(album)}
                 />

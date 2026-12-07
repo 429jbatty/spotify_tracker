@@ -9,8 +9,6 @@ from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.database.transactions import begin_read
 from backend.app.services.auth.entrypoints import read_profile_snapshot
 
-from .lookup import CANONICAL_AUTO_APPLY_CONFIDENCE, get_album_metadata
-from .records import metadata_match_confidence
 from .refresh import (
     OperatorProfile,
     RefreshedAlbum,
@@ -21,11 +19,8 @@ from .refresh import (
 )
 
 __all__ = [
-    "CANONICAL_AUTO_APPLY_CONFIDENCE",
     "OperatorProfile",
     "RefreshSelection",
-    "get_album_metadata",
-    "metadata_match_confidence",
     "pin_operator_profile",
     "refresh_failure",
     "refresh_operator_album",
@@ -75,7 +70,7 @@ def select_operator_album(
     *,
     artist: str | None = None,
     title: str | None = None,
-    key: str | None = None,
+    album_id: int | None = None,
 ) -> RefreshSelection:
     """Select one library album and reject ambiguous display-name matches.
 
@@ -84,17 +79,15 @@ def select_operator_album(
         profile: Pinned authorized owner or operator profile identity.
         artist: Optional artist text for exact, unambiguous operator selection.
         title: Submitted album title used for bounded public candidate selection.
-        key: Stable decimal album ID, or an exact unambiguous legacy artist/title key.
+        album_id: Stable album ID selected directly by the operator.
     """
     begin_read(session)
     library = ListeningLibraryRepository(session, require_operator_profile(session, profile).id)
-    if key is not None and key.isdecimal():
-        album, _ = library.require_member(int(key))
+    if album_id is not None:
+        album, _ = library.require_member(album_id)
         return RefreshSelection.from_album(album)
     albums = library.member_albums()
-    if key:
-        matches = [album for album in albums if album.album_key.casefold() == key.casefold()]
-    elif artist and title:
+    if artist and title:
         matches = [album for album in albums if (album.artist.casefold(), album.name.casefold()) ==
                    (artist.casefold(), title.casefold())]
     else:

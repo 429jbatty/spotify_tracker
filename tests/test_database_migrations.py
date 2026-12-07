@@ -33,6 +33,11 @@ class DatabaseMigrationTests(unittest.TestCase):
         self.engine = get_engine(self.url)
         self.addCleanup(self.engine.dispose)
 
+    def _initialize_legacy(self):
+        """Exercise frozen revisions through 0004 before the runtime cutover."""
+        with patch("backend.app.database.migration_runtime.APPLICATION_SCHEMA_REVISION", "0004"):
+            initialize_database(self.engine)
+
     def test_fresh_migrated_schema_matches_model_created_schema(self):
         original = get_engine("sqlite://")
         self.addCleanup(original.dispose)
@@ -41,7 +46,7 @@ class DatabaseMigrationTests(unittest.TestCase):
 
         self.assertEqual(self._schema_signature(self.engine), self._schema_signature(original))
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0005")
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 0)
             self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
@@ -57,7 +62,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 ],
                 "primary_key": inspector.get_pk_constraint(table),
                 "foreign_keys": sorted(inspector.get_foreign_keys(table), key=lambda fk: fk["constrained_columns"]),
-                "unique_constraints": sorted(inspector.get_unique_constraints(table), key=lambda unique: unique["name"]),
+                "unique_constraints": sorted(inspector.get_unique_constraints(table), key=lambda unique: (unique["name"] or "", unique["column_names"])),
                 "check_constraints": inspector.get_check_constraints(table),
                 "indexes": {
                     index["name"]: (
@@ -132,8 +137,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                              [(5, 10, '["test"]')])
             self.assertEqual(connection.exec_driver_sql("SELECT id, user_id, album_id FROM album_listens").all(),
                              [(50, 5, 10)])
-            self.assertEqual(connection.exec_driver_sql("SELECT user_id, value FROM user_app_state").all(),
-                             [(6, "cursor")])
+            self.assertEqual(connection.exec_driver_sql("SELECT user_id, value FROM user_app_state").all(), [])
             self.assertEqual(connection.exec_driver_sql("PRAGMA integrity_check").all(), [("ok",)])
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
@@ -148,7 +152,7 @@ class DatabaseMigrationTests(unittest.TestCase):
 
     def test_profile_uuid_downgrade_keeps_dependents(self):
         self._populate_baseline()
-        initialize_database(self.engine)
+        self._initialize_legacy()
         with patch.dict(os.environ, {"DATABASE_URL": self.url}):
             command.downgrade(alembic_config(), "0001")
         with self.engine.connect() as connection:
@@ -156,7 +160,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             self.assertEqual(connection.exec_driver_sql("SELECT id, user_id, album_id FROM album_listens").all(),
                              [(50, 5, 10)])
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
-        initialize_database(self.engine)
+        self._initialize_legacy()
         self.assertEqual(set(self._profile_uuids()), {5, 6})
 
     def test_profile_uuid_migration_failure_restores_baseline_and_enforcement(self):
@@ -196,8 +200,8 @@ class DatabaseMigrationTests(unittest.TestCase):
 
     def test_completed_partial_migration_keeps_unfinished_progress_and_history(self):
         self._populate_completed_partials()
-        initialize_database(self.engine)
-        initialize_database(self.engine)
+        self._initialize_legacy()
+        self._initialize_legacy()
 
         with self.engine.connect() as connection:
             columns = {column["name"] for column in inspect(connection).get_columns("albums_in_progress")}
@@ -235,7 +239,7 @@ class DatabaseMigrationTests(unittest.TestCase):
 
         with patch.object(Operations, "batch_alter_table", fail_after_batch):
             with self.assertRaisesRegex(RuntimeError, "Simulated failure after dropping completion marker"):
-                initialize_database(self.engine)
+                self._initialize_legacy()
 
         with self.engine.connect() as connection:
             self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0002")
@@ -244,7 +248,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             ).all(), [(11, 1), (12, 0), (13, None)])
             self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
 
-        initialize_database(self.engine)
+        self._initialize_legacy()
         with self.engine.connect() as connection:
             self.assertEqual(connection.exec_driver_sql("SELECT id FROM albums_in_progress ORDER BY id").all(),
                              [(12,), (13,)])
@@ -274,7 +278,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 "VALUES (5, 9, 'oauth-hash', '2026-01-01')"
             )
 
-        initialize_database(self.engine)
+        self._initialize_legacy()
         self.assertEqual(self._profile_uuids(), profile_uuids)
         with self.engine.connect() as connection:
             self.assertNotIn("password_hash", {column["name"] for column in inspect(connection).get_columns("accounts")})
@@ -354,7 +358,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             yield
 
     def test_repeated_initialization_at_configured_head_skips_migration_sql(self):
-        initialize_database(self.engine)
+        self._initialize_legacy()
         statements = []
 
         def record_statement(_connection, _cursor, statement, *_args):
@@ -386,7 +390,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
 
     def test_later_batch_revision_preserves_listens_constraints_and_foreign_keys(self):
-        initialize_database(self.engine)
+        self._initialize_legacy()
         with self.engine.begin() as connection:
             connection.exec_driver_sql(
                 "INSERT INTO users (id, slug, display_name, is_active, profile_uuid) "
@@ -433,7 +437,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 )
 
     def test_failed_revision_rolls_back_ddl_and_releases_the_lock(self):
-        initialize_database(self.engine)
+        self._initialize_legacy()
         with self._add_test_revision("""
             from alembic import op
             import sqlalchemy as sa
@@ -451,11 +455,11 @@ class DatabaseMigrationTests(unittest.TestCase):
         initialize_database(self.engine)
         self.assertFalse(inspect(self.engine).has_table("partial_upgrade"))
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0005")
 
     def test_migration_cannot_commit_invalid_foreign_keys(self):
         self._populate_baseline()
-        initialize_database(self.engine)
+        self._initialize_legacy()
         with self._add_test_revision("""
             from alembic import op
 
@@ -503,7 +507,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 child.stdout.close()
 
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0005")
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 0)
 
     def test_file_lock_times_out_before_starting_sqlite_initialization(self):
@@ -525,5 +529,5 @@ class DatabaseMigrationTests(unittest.TestCase):
             first.result(timeout=5)
             second.result(timeout=5)
         with engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0004")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0005")
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 0)

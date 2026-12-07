@@ -15,8 +15,8 @@ Tailwind CSS, and focused components for album views and editing workflows.
 - `frontend/src/components/connections/`: contributor and album connection views.
 - `frontend/src/components/discovery/`: discovery metrics, trends, and quality
   cards used by the discovery page.
-- `frontend/src/components/albumEditor/`: album metadata and listen editors, including
-  the duplicate-key merge prompt.
+- `frontend/src/components/albumEditor/`: metadata and ID-addressed listen editors.
+  Album identity collisions are rejected; there is no merge flow.
 - `frontend/src/components/importHistory/`: import dialog fields, status
   sections, and import-source UI configuration.
 - `frontend/src/components/search/`: search-result rendering and album match
@@ -38,7 +38,11 @@ components.
 
 Active profile views should prefer user-scoped API routes such as
 `/api/users/{user_slug}/album-state`. Profile requests receive their slug from
-the current route.
+the current route. Album-state dictionary keys and links use album IDs, so
+same-name albums remain independent. Structured `listens` carry stable listen
+IDs, dates, source and precision; the normalizer derives date-only analytics
+arrays without changing those identities. Manual and migrated listens can be
+edited by ID; automatic listens retain their detected completion time.
 
 Mutation flows should call a function in `albumApi.js`, then refresh album
 state through the page-level `onDataChanged` callback. This keeps derived

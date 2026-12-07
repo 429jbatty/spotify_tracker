@@ -9,6 +9,7 @@ function localDate(monthIndex, day, hour = 12) {
 
 function album({ key, artist, artistMbid, listens }) {
   return {
+    id: key,
     album_key: key,
     artist,
     artist_mbid: artistMbid,

@@ -1,14 +1,18 @@
-import json
+"""Project and persist contributor facts from the current catalog."""
+
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Iterable
 
-from sqlalchemy import LargeBinary, cast, delete, select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from backend.app.credit_projection import AlbumCreditSource, ProjectedCreditFact, project_credit_facts
-from backend.app.database.models import Album, AlbumCreditFact
+from backend.app.database.models import AlbumCreditFact
+from backend.app.database.models.listening import ListeningAlbum
+
+from .album_records import display_tracks
 
 
 @dataclass(frozen=True)
@@ -71,47 +75,17 @@ class CreditRepository:
         self.session.add_all(AlbumCreditFact(**vars(fact)) for fact in facts)
 
     def album_credit_sources(self, *, album_ids: Iterable[int] | None = None) -> list[AlbumCreditSource]:
-        stmt = select(
-            Album.id,
-            Album.artist,
-            Album.artist_mbid,
-            cast(Album.metadata_json, LargeBinary).label("metadata_json_blob"),
-        ).order_by(Album.id)
+        stmt = select(ListeningAlbum).order_by(ListeningAlbum.id)
         if album_ids is not None:
             requested_ids = list(dict.fromkeys(album_ids))
             if not requested_ids:
                 return []
-            stmt = stmt.where(Album.id.in_(requested_ids))
-
-        sources = []
-        for album_id, artist, artist_mbid, metadata_blob in self.session.execute(stmt):
-            metadata_json, parse_error = _decode_metadata_json(metadata_blob)
-            sources.append(
-                AlbumCreditSource(
-                    album_id=album_id,
-                    artist=artist,
-                    artist_mbid=artist_mbid,
-                    metadata_json=metadata_json,
-                    metadata_parse_error=parse_error,
-                )
+            stmt = stmt.where(ListeningAlbum.id.in_(requested_ids))
+        return [
+            AlbumCreditSource(
+                album_id=album.id, artist=album.artist, artist_mbid=album.artist_mbid,
+                metadata_json={**album.metadata_json,
+                               "tracklist": display_tracks(album.metadata_json, album.tracklist_json)},
             )
-        return sources
-
-
-def _decode_metadata_json(value) -> tuple[dict, bool]:
-    if isinstance(value, dict):
-        return value, False
-    if isinstance(value, memoryview):
-        value = value.tobytes()
-    if isinstance(value, bytes):
-        text_value = value.decode("utf-8", "replace")
-    else:
-        text_value = str(value or "")
-    text_value = text_value.strip()
-    if not text_value:
-        return {}, False
-    try:
-        parsed = json.loads(text_value)
-    except json.JSONDecodeError:
-        return {}, True
-    return (parsed, False) if isinstance(parsed, dict) else ({}, True)
+            for album in self.session.scalars(stmt)
+        ]

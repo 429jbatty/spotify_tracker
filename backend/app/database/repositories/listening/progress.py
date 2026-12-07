@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 from sqlalchemy import text
 
+from backend.app.listening_rules import qualifies as coverage_qualifies
+
 # LEFT JOINs preserve empty attempts. The pinned JSON supplies the denominator;
 # credited links supply distinct slots. Later published starts clip late evidence
 # so it cannot cross a sealed history boundary. Published rows retain their saved
@@ -73,8 +75,7 @@ def album_attempt_progress(session, user_id, attempt_id, *, as_of_us):
     row = session.execute(QUERY, {"user_id": user_id, "attempt_id": attempt_id}).mappings().one_or_none()
     if row is None:
         raise KeyError("Attempt not found for profile")
-    # Compare exact integer ratios rather than rounding a floating-point percentage.
-    qualifies = row["eligible_tracks"] > 0 and row["matched_tracks"] * 10 >= row["eligible_tracks"] * 9
+    qualifies = coverage_qualifies(row["matched_tracks"], row["eligible_tracks"])
     status = ("removed" if row["removed_at_us"] is not None else "completed" if row["published_at_us"] is not None
               else "expired" if as_of_us > row["window_end_us"] else "open")
     return AttemptProgress(row["attempt_id"], row["window_start_us"], row["window_end_us"],

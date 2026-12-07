@@ -41,6 +41,9 @@ with the registered method/path pairs, including the Connections path converter.
 | `POST /users/{user_slug}/imports/spotify/upload` | Profile owner | Detached authority before storage, locked recheck after hashing, cleanup on conflict, and dispatch after commit. | Verified |
 | `GET /users/{user_slug}/imports` | Profile owner | Session-bound owner read with the profile's receipt scope. | Verified |
 | `GET /users/{user_slug}/imports/{import_session_id}/logs` | Profile owner | Session-bound owner read with the profile's receipt scope. | Verified |
+| `GET /users/{user_slug}/imports/{import_session_id}/review` | Profile owner | Profile and receipt scoped conflict read. | Verified |
+| `POST /users/{user_slug}/imports/{import_session_id}/review/{event_id}/dismiss` | Profile owner | Locked profile and receipt scoped conflict exclusion. | Verified |
+| `POST /users/{user_slug}/imports/{import_session_id}/review/legacy/{candidate_id}/dismiss` | Profile owner | Locked profile and receipt scoped legacy review exclusion. | Verified |
 
 ### public.py
 
@@ -69,7 +72,8 @@ with the registered method/path pairs, including the Connections path converter.
 | `GET /users/{user_slug}/export` | Profile owner | Session-bound owner export from the same SQLite read snapshot. | Verified |
 | `POST /users/{user_slug}/albums` | Profile owner | Detached authorization, provider work without a session, and locked profile and album checks. | Verified |
 | `POST /users/{user_slug}/albums/{album_id}/listens` | Profile owner | Locked owner write attaches the shared album and records a listen for this profile. | Verified |
-| `DELETE /users/{user_slug}/albums/{album_id}/listens` | Profile owner | Locked owner write with the route's existing membership or listen checks. | Verified |
+| `DELETE /users/{user_slug}/albums/{album_id}/listens/{listen_id}` | Profile owner | Locked owner write scoped to the listen ID. | Verified |
+| `PATCH /users/{user_slug}/albums/{album_id}/listens/{listen_id}` | Profile owner | Locked owner write scoped to the listen ID. | Verified |
 | `PUT /users/{user_slug}/albums/{album_id}/your-tags` | Profile owner | Locked owner write with the route's existing membership or listen checks. | Verified |
 | `PUT /users/{user_slug}/albums/{album_id}/your-feedback` | Profile owner | Locked owner write with the route's existing membership or listen checks. | Verified |
 | `POST /users/{user_slug}/albums/{album_id}/refresh-metadata` | Profile owner | Detached authorization, provider work without a session, and locked profile and album checks. | Verified |

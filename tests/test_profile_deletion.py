@@ -1,157 +1,43 @@
-import tempfile
-import unittest
-from pathlib import Path
+"""Purge owned listening evidence without affecting the shared catalog or another profile."""
 
 from sqlalchemy import select
-from sqlalchemy.orm import sessionmaker
 
-from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
-from backend.app.database.models import (
-    Album,
-    AlbumCreditFact,
-    AlbumInProgress,
-    AlbumListen,
-    User,
-    UserAlbum,
-    UserAppState,
-    UserSpotifyCredentials,
+from backend.app.database.models import User
+from backend.app.database.models.listening import (
+    AlbumAttempt, AttemptEvent, IngestionSource, ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum, SongEvent,
 )
-from backend.app.database.repositories.album_library import AlbumLibrary
-from backend.app.database.repositories.album_state import AlbumStateRepository
+from backend.app.database.repositories.listening.transaction import listening_write
+from backend.app.database.repositories.listening_catalog_repository import ListeningCatalogRepository
+from backend.app.database.repositories.listening_library_repository import ListeningLibraryRepository
 from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.services.listening.completion import rebuild_affected
+from tests.listening_persistence_fixture import ListeningPersistenceFixture, NOW
 
 
-def sample_album_state():
-    return {
-        "last_checked": None,
-        "albums_in_progress": {},
-        "completed_albums": {
-            "Artist - Shared Album": {
-                "artist": "Artist",
-                "name": "Shared Album",
-                "source": "manual",
-                "listen_history": ["2026-04-18T15:45:00.000Z"],
-            },
-            "Solo Artist - Solo Album": {
-                "artist": "Solo Artist",
-                "name": "Solo Album",
-                "source": "manual",
-                "listen_history": ["2026-04-17T15:45:00.000Z"],
-            },
-        },
-        "most_recently_listened": ["Artist - Shared Album"],
-    }
+class ProfileDeletionTests(ListeningPersistenceFixture):
+    def test_purge_removes_owned_evidence_in_dependency_order(self):
+        with self.sessions() as session, listening_write(session):
+            private = ListeningCatalogRepository(session).create(
+                artist="Private", name="Owned album", album_key="Private - Owned album", user_id=1,
+            )
+            private_id = private.id
+            ListeningLibraryRepository(session, 1).manual_listen(private_id, listened_at_us=NOW, now_us=NOW)
+            self.plays(session, count=9)
+            self.plays(session, count=9, source_id=self.other_source_id, user_id=2)
+            rebuild_affected(session, {(1, self.album_id), (2, self.album_id)}, NOW + 10_000_000)
+            self.assertEqual(len(list(session.scalars(select(ListeningAlbumListen)))), 3)
 
+        with self.sessions() as session, listening_write(session):
+            result = UserRepository(session).delete_profile("profile-1", now_us=NOW + 20_000_000)
+            self.assertEqual(result.counts["album_listens"], 2)
+            self.assertEqual(result.counts["attempt_events"], 9)
+            self.assertEqual(result.counts["song_events"], 9)
 
-class ProfileDeletionTests(unittest.TestCase):
-    def _session_factory(self, temp_dir):
-        database_path = Path(temp_dir) / "tracker.sqlite"
-        database_url = f"sqlite:///{database_path}"
-        engine = create_schema(database_url)
-        return sessionmaker(bind=engine, autoflush=False, autocommit=False)
-
-    def test_delete_user_removes_dependent_rows_and_orphaned_albums(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            session_factory = self._session_factory(temp_dir)
-            with session_factory() as session:
-                seed_album_state(session, ensure_test_profile(session, slug="sample-profile"), sample_album_state())
-
-                friend = UserRepository(session).stage_user(
-                    slug="friend",
-                    display_name="Friend",
-                )
-                friend_repo = AlbumLibrary(session, friend)
-                friend_repo.add_album(
-                    {
-                        "artist": "Artist",
-                        "name": "Shared Album",
-                        "source": "manual",
-                    },
-                    listen_date="2026-04-19T15:45:00.000Z",
-                )
-                friend_repo.add_album(
-                    {
-                        "artist": "Friend Artist",
-                        "name": "Friend Only Album",
-                        "source": "manual",
-                        "tracklist": [
-                            {
-                                "position": "1",
-                                "title": "Friend Track",
-                                "credits": [["Friend Producer", "producer", ""]],
-                            }
-                        ],
-                    },
-                    listen_date="2026-04-21T10:00:00.000Z",
-                )
-                friend_album_id = AlbumStateRepository(session, friend).load()["completed_albums"][
-                    "Artist - Shared Album"
-                ]["id"]
-                friend_repo.set_feedback(
-                    friend_album_id,
-                    rating=8,
-                    notes="Friend note",
-                )
-                session.add(
-                    AlbumInProgress(
-                        user_id=friend.id,
-                        spotify_album_id="spotify:album:friend",
-                        album_name="In Progress",
-                        artist="Friend Artist",
-                        total_tracks=10,
-                        played_tracks=["track-1"],
-                        first_played="2026-04-20T10:00:00.000Z",
-                        last_played="2026-04-20T10:10:00.000Z",
-                    )
-                )
-                session.add(
-                    UserAppState(user_id=friend.id, key="last_checked", value="2026-04-20")
-                )
-                session.add(
-                    UserSpotifyCredentials(
-                        user_id=friend.id,
-                        refresh_token="refresh-token",
-                    )
-                )
-                session.commit()
-
-                shared_album_id = session.scalars(
-                    select(Album.id).where(Album.album_key == "Artist - Shared Album")
-                ).one()
-                result = UserRepository(session).delete_profile("friend")
-
-                remaining_users = list(session.scalars(select(User.slug)))
-                remaining_albums = list(session.scalars(select(Album.album_key)))
-                shared_album_memberships = list(
-                    session.scalars(
-                        select(UserAlbum).where(UserAlbum.album_id == shared_album_id)
-                    )
-                )
-                remaining_credit_facts = list(session.scalars(select(AlbumCreditFact)))
-
-        self.assertTrue(result.found)
-        self.assertEqual(result.deleted_spotify_credentials, 1)
-        self.assertGreaterEqual(result.deleted_album_listens, 2)
-        self.assertGreaterEqual(result.deleted_user_albums, 2)
-        self.assertEqual(result.deleted_albums_in_progress, 1)
-        self.assertEqual(result.deleted_user_app_state, 1)
-        self.assertEqual(result.deleted_users, 1)
-        self.assertEqual(result.orphaned_albums_removed, 1)
-        self.assertEqual(remaining_users, ["sample-profile"])
-        self.assertIn("Artist - Shared Album", remaining_albums)
-        self.assertNotIn("Friend Artist - Friend Only Album", remaining_albums)
-        self.assertEqual(len(shared_album_memberships), 1)
-        self.assertEqual(remaining_credit_facts, [])
-
-    def test_delete_user_returns_not_found_when_missing(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            session_factory = self._session_factory(temp_dir)
-            with session_factory() as session:
-                ensure_test_profile(session, slug="sample-profile")
-                result = UserRepository(session).delete_profile("missing-user")
-
-        self.assertFalse(result.found)
-
-
-if __name__ == "__main__":
-    unittest.main()
+        with self.sessions() as session:
+            self.assertIsNone(session.get(User, 1))
+            self.assertIsNone(session.get(ListeningAlbum, private_id))
+            self.assertIsNotNone(session.get(ListeningAlbum, self.album_id))
+            self.assertEqual(session.scalars(select(ListeningAlbumListen)).one().user_id, 2)
+            for table in (AlbumAttempt, AttemptEvent, IngestionSource, ListeningUserAlbum, SongEvent):
+                self.assertEqual(set(session.scalars(select(table.user_id))), {2})
+            self.assertEqual(session.connection().exec_driver_sql("PRAGMA foreign_key_check").all(), [])

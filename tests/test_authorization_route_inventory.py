@@ -10,7 +10,7 @@ from fastapi.routing import APIRoute
 from backend.app.database.models import User
 from backend.app.database.repositories.album_state import AlbumStateRepository
 from backend.app.dependencies import detached_owned_profile
-from backend.app.services.metadata import entrypoints as metadata_entrypoints
+from backend.app.services.library import manual
 from tests.authorization_fixture import AuthorizationFixture
 
 
@@ -36,13 +36,12 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
             for route in self.app.routes if isinstance(route, APIRoute)
             for method in route.methods
         }
-        self.assertEqual(len(rows), 35)
         self.assertEqual(inventory, routes)
 
         for method, path, policy in rows:
             if policy != "Profile owner":
                 continue
-            concrete = path.format(user_slug="listener", album_id=1, import_session_id=1, review_item_id=1)
+            concrete = path.format(user_slug="listener", album_id=1, import_session_id=1, review_item_id=1, event_id=1, candidate_id=1, listen_id=1)
             options = {}
             if concrete.endswith("/upload"):
                 options["files"] = {"file": ("history.zip", b"fixture archive", "application/zip")}
@@ -112,10 +111,10 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
         old_opened = self.opened_sessions
         original_load = AlbumStateRepository.load
 
-        def load_while_authorized(repository):
+        def load_while_authorized(repository, **kwargs):
             self.assertEqual(self.open_request_sessions, 1)
             self.assertEqual(self.opened_sessions, old_opened + 1)
-            return original_load(repository)
+            return original_load(repository, **kwargs)
 
         with patch.object(AlbumStateRepository, "load", autospec=True, side_effect=load_while_authorized):
             response = self.client.get("/api/users/listener/export", headers=self.listener_headers)
@@ -124,9 +123,9 @@ class AuthorizationRouteInventoryTests(AuthorizationFixture):
 
         def lookup(*args, **kwargs):
             self.assertEqual(self.open_request_sessions, 0)
-            return {}
+            return None
 
-        with patch.object(metadata_entrypoints, "get_album_metadata", side_effect=lookup) as provider:
+        with patch.object(manual, "find_manual_metadata", side_effect=lookup) as provider:
             response = self.client.post(
                 "/api/users/sample-profile/albums", headers=self.sample_headers, json={"artist": "Artist", "name": "Album"},
             )

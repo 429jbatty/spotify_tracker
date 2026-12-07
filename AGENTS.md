@@ -86,9 +86,10 @@ and app state are user-scoped.
   profile so a failed transaction can be closed before continuing.
 - Preserve user scoping. A change to album listens, in-progress state, tags,
   ratings, notes, or Spotify credentials must not affect another user.
-- Preserve shared album identity. `albums.album_key` is the canonical
-  artist/title key, while MusicBrainz IDs and cached artwork are shared
-  metadata.
+- Preserve shared album identity. A MusicBrainz release group identifies a
+  shared album; unresolved manual albums remain owner-private. Use album IDs
+  for API keys, links and mutations, and listen IDs for individual history
+  actions. `album_key` is display/search text and is not unique.
 - Keep schema initialization idempotent; `initialize_database()` runs at startup and
   in tests. Plan an explicit upgrade when a future change affects deployed data.
 - Do not make ad hoc MusicBrainz calls from route handlers or frontend code.

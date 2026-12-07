@@ -1,3 +1,5 @@
+import { parseListenDate } from "./albumHelpers";
+
 const RANGE_DAYS = {
   "7d": 7,
   "30d": 30,
@@ -18,11 +20,7 @@ function getArtistKey(album) {
 }
 
 function getAlbumKey(album) {
-  if (album.album_key) return `key:${album.album_key}`;
-  if (album.id != null) return `id:${album.id}`;
-  if (album.release_group_mbid) return `release-group:${album.release_group_mbid}`;
-
-  return `fallback:${normalizeIdentity(album.artist)}::${normalizeIdentity(album.name)}`;
+  return `id:${album.id}`;
 }
 
 function startOfDay(value) {
@@ -108,7 +106,7 @@ function collectAlbumRecords(albums) {
     const artistKey = getArtistKey(album);
     const albumKey = getAlbumKey(album);
     const listenDates = (album.listen_history || [])
-      .map((dateValue) => new Date(dateValue))
+      .map((dateValue) => parseListenDate(dateValue))
       .filter((date) => !Number.isNaN(date.getTime()))
       .sort((left, right) => left.getTime() - right.getTime());
 

@@ -1,10 +1,10 @@
 import tempfile
+from datetime import datetime
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
 from tests.database_helpers import create_schema, ensure_test_profile, seed_album_state
@@ -54,7 +54,7 @@ class PublicActivityApiTests(unittest.TestCase):
                             "release_year": 2011,
                             "source": "manual",
                             "listen_history": [
-                                "2026-04-01T15:45:00.000",
+                                "2026-04-01T15:45:00.000Z",
                                 "2026-04-18T15:45:00.000Z",
                             ],
                         },
@@ -127,13 +127,6 @@ class PublicActivityApiTests(unittest.TestCase):
                     },
                     "most_recently_listened": ["Hidden Artist - Hidden Album"],
                 }
-            )
-            session.execute(
-                text(
-                    "UPDATE albums SET metadata_json = :metadata_json "
-                    "WHERE name = :album_name"
-                ),
-                {"metadata_json": '{"broken":', "album_name": "Newer Album"},
             )
             session.commit()
 
@@ -231,7 +224,8 @@ class PublicActivityApiTests(unittest.TestCase):
         )
         self.assertEqual(friend["most_listened_era"], {"label": "1990s", "listen_count": 1})
         self.assertIsNone(friend["most_replayed_recently"])
-        self.assertEqual(friend["last_updated"], "2026-04-19T15:45:00.000Z")
+        self.assertEqual(datetime.fromisoformat(friend["last_updated"].replace("Z", "+00:00")),
+                         datetime.fromisoformat("2026-04-19T15:45:00+00:00"))
         self.assertEqual(friend["recent_album_covers"], ["/media/artwork/newer.jpg"])
 
         sample_profile = payload["featured_users"][1]
@@ -277,7 +271,7 @@ class PublicActivityApiTests(unittest.TestCase):
                 ("Sample Profile", "Older Album", "2026-04-18T15:45:00.000Z"),
                 ("Friend", "Missing Art", "2026-04-17T15:45:00.000Z"),
                 ("smoke test", "Demo Album", "2026-04-16T15:45:00.000Z"),
-                ("Sample Profile", "Replay Album", "2026-04-01T15:45:00.000"),
+                ("Sample Profile", "Replay Album", "2026-04-01T15:45:00.000Z"),
             ],
         )
         self.assertTrue(all(item["type"] == "listen" for item in activity))

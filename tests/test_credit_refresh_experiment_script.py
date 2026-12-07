@@ -10,9 +10,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 from tests.database_helpers import create_schema
+from tests.credit_fixture_helpers import credit_album, credit_listen, credit_membership
+from backend.app.database.models.listening import ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum
 from backend.app.database.repositories.user_repository import UserRepository
+from backend.app.database.repositories.listening.transaction import listening_write
 from backend.app.job_database import job_session_factory
-from backend.app.database.models import Album, AlbumListen, User, UserAlbum
+from backend.app.database.models import User
 from one_time_scripts import _credit_refresh_experiment as experiment
 
 
@@ -33,7 +36,7 @@ class CreditRefreshExperimentScriptTests(unittest.TestCase):
         metadata_json,
         listen_count=0,
     ):
-        album = Album(
+        album = credit_album(
             album_key=album_key,
             artist=artist,
             name=name,
@@ -41,10 +44,11 @@ class CreditRefreshExperimentScriptTests(unittest.TestCase):
         )
         session.add(album)
         session.flush()
-        session.add(UserAlbum(user_id=user.id, album_id=album.id))
+        session.add(credit_membership(user_id=user.id, album_id=album.id))
+        session.flush()
         for index in range(listen_count):
             session.add(
-                AlbumListen(
+                credit_listen(
                     user_id=user.id,
                     album_id=album.id,
                     listened_at=f"2026-01-{index + 1:02d}T00:00:00Z",
@@ -195,9 +199,9 @@ class CreditRefreshExperimentScriptTests(unittest.TestCase):
                     "listener",
                     limit=2,
                 )
-                before = session.scalar(select(func.count(Album.id)))
+                before = session.scalar(select(func.count(ListeningAlbum.id)))
                 results = experiment.dry_run_results(candidates)
-                after = session.scalar(select(func.count(Album.id)))
+                after = session.scalar(select(func.count(ListeningAlbum.id)))
 
         self.assertEqual(before, after)
         self.assertEqual([result.status for result in results], ["dry_run_selected", "dry_run_selected"])
@@ -230,7 +234,7 @@ class CreditRefreshExperimentScriptTests(unittest.TestCase):
             }
 
             with (
-                patch("backend.app.services.metadata.lookup.get_album_metadata", return_value=refreshed),
+                patch.object(experiment.refresh, "refresh_operator_album", return_value=experiment.refresh.RefreshedAlbum(refreshed, [])),
                 patch("sys.argv", [
                     "credit_refresh_experiment", "--user-slug", "listener", "--apply", "--json",
                     "--album-id", str(ids["covered"]), "--database-url", str(session_factory.kw["bind"].url),
@@ -255,23 +259,22 @@ class CreditRefreshExperimentScriptTests(unittest.TestCase):
                 other = User(slug="other", display_name="Other", is_active=True)
                 session.add(other)
                 session.flush()
-                session.add(UserAlbum(user_id=other.id, album_id=ids["covered"]))
+                session.add(credit_membership(user_id=other.id, album_id=ids["covered"]))
                 session.commit()
 
             @contextmanager
             def replace_before_apply(database_url):
-                with sessions() as session:
-                    UserRepository(session).delete_profile("listener")
+                with sessions() as session, listening_write(session):
+                    UserRepository(session).delete_profile("listener", now_us=1)
                     session.add(User(id=listener_id, slug="listener", display_name="Replacement", is_active=True))
                     session.flush()
-                    session.add(UserAlbum(user_id=listener_id, album_id=ids["covered"]))
-                    session.commit()
+                    session.add(credit_membership(user_id=listener_id, album_id=ids["covered"]))
                 with job_session_factory(database_url) as writer_sessions:
                     yield writer_sessions
 
             with (
                 patch.object(experiment, "job_session_factory", replace_before_apply),
-                patch("backend.app.services.metadata.lookup.get_album_metadata") as remote,
+                patch("backend.app.services.metadata.refresh.mb.album_group") as remote,
                 patch("sys.argv", [
                     "credit_refresh_experiment", "--user-slug", "listener", "--apply", "--json",
                     "--album-id", str(ids["covered"]), "--database-url", str(sessions.kw["bind"].url),

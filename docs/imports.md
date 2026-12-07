@@ -18,14 +18,13 @@ receipt. [Listening data model](listening-data-model-design.md#process)
   `GET /api/users/{user_slug}/imports/{id}/logs` reads the receipt lifecycle log.
 - `POST /api/users/{user_slug}/spotify/sync`, `make track` and `make track-all`
   use the Spotify connection workflow.
-- Phase 4 matches retained events after acquisition; Phase 5 adds review and diagnostic routes backed by
-  the new model. The previous review, diagnostic and import-undo endpoints have
-  been removed.
+- `GET /api/users/{user_slug}/imports/{id}/review` returns the actionable
+  conflicts associated with an owned receipt.
 
 Matching runs after the receipt's acquisition commit and can retry independently
 of receipt or connection state. `listening/resolution.py` coordinates due work;
 `metadata/listening_lookup.py`, `recording_lookup.py` and `reference.py` share
-matching rules across sources. See [matching and retries](musicbrainz.md#listening-matching-phase-4).
+matching rules across sources. See [matching and retries](musicbrainz.md#listening-matching).
 
 ## Backend module map
 
@@ -77,9 +76,24 @@ explicit null track slot counts as missing required names. Accepted plays keep
 hydration evidence alongside the immutable native payload. Album and recording
 matching follow acquisition.
 
-The pinned development app initializer still targets revision `0004`. Phase 3
-tests exercise the public ingestion routes, background dispatch and job service
-on disposable `0005` databases. The full app and legacy review/diagnostic reads
-need the later integration phases to run together.
-
 ZIP replay preflight requires an idle worker session, closes its read before catalog hydration, and treats both matches and conflicts as recheck hints. The atomic batch writer remains authoritative; a vanished original triggers one bounded reprepare.
+
+### Retained listening conflicts and receipt counts
+
+Accepted reports are resolved and completed through the shared listening workflow
+for Spotify tracking, Spotify ZIP and Last.fm. The import receipt keeps acquisition
+counts; its pending, review and completed-listen counts are derived from retained
+first-origin events and published attempts. A listen supported by multiple receipts
+is counted for each receipt that supplied credited evidence. Duplicate reports do
+not change first-origin provenance. Removing a listen removes it from these derived
+counts without deleting its source receipt or reports.
+
+`GET /api/users/{user_slug}/imports/{id}/review` lists up to 500 actionable
+conflicting events owned by that receipt. Pending metadata and ordinary incomplete
+listens are not review items. `POST .../review/{event_id}/dismiss` excludes one
+conflict from future completion while preserving its original report. Migrated review
+candidates appear with stable legacy references, original dates and diagnostics.
+Dismissing one excludes its unpublished owned evidence and preserves sealed
+listens. An owner who confirms a separate listen during legacy-overlap review can
+enter it manually. Both operations are profile-scoped. Receipt cleanup retains
+listening history.

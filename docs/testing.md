@@ -17,32 +17,18 @@ npm run lint
 
 Lint should pass; existing shadcn/Radix fast-refresh warnings may appear.
 
-## Coverage Map
+## Coverage map
 
-- `tests/test_spotify_tracking_completion.py` and
-  `tests/test_spotify_tracking_preparation.py` cover completion rules and
-  the provider work that supplies them.
-- `tests/test_spotify_user_client.py` covers user-token client construction.
-- `tests/test_album_metadata_service.py`: MusicBrainz matching and metadata
-  shaping.
-- `tests/test_metadata_refresh_service.py`: metadata refresh preservation and
-  failure behavior.
-- `tests/test_album_repositories.py`: SQLite state round trips and album
-  mutations.
-- `tests/test_album_repository_boundaries.py` covers catalog and profile scope
-  and query counts for album-state reads.
-- `tests/test_database_schema.py`: current schema creation and idempotency.
-- `tests/test_api_album_state.py`: album-state API behavior.
-- `tests/test_api_album_actions.py`: manual album, listen, refresh, merge,
-  tag, feedback, and delete actions.
-- `tests/test_listening_ingestion.py`: Last.fm and Spotify ZIP acquisition,
-  Spotify polling, receipt and profile scope, retry and replay on schema `0005`.
-- `tests/test_multi_user_album_state.py`: user-scoped isolation.
-- `tests/test_spotify_oauth_service.py`: OAuth callback and credential storage.
-- `tests/test_artwork_cache_service.py`: artwork download/cache behavior.
-- `tests/test_profile_deletion.py`: user deletion behavior.
-- `tests/test_album_state_contract.py`: frontend-facing album-state contract.
-- `tests/test_api_health.py`: app import and health check.
+| Area | Tests |
+| --- | --- |
+| Startup and frozen migrations | `test_database_schema.py`, `test_database_migrations.py`, `test_listening_migrations.py`, `test_listening_migration_preflight.py` |
+| Playback acceptance, acquisition and replay | `test_listening_plays.py`, `test_listening_ingestion.py`, `test_listening_connector_contracts.py` |
+| Recording and album matching, reference selection | `test_listening_resolution.py`, `test_metadata_matching_boundaries.py` |
+| Attempt progress, publication, retry and removal | `test_listening_completion.py`, `test_listening_persistence.py` |
+| Stable IDs, legacy date precision and scoped owner actions | `test_album_state_contract.py`, `test_api_album_state.py`, `test_api_album_actions.py`, `test_multi_user_album_state.py` |
+| Receipt review and profile purge | `test_import_conflict_review.py`, `test_profile_deletion.py` |
+| Refresh, artwork and credit projection | `test_metadata_refresh_service.py`, `test_artwork_backfill_service.py`, `test_artwork_cache_service.py`, `test_credit_fact_service.py` |
+| OAuth, authorization and public reads | `test_api_profile_authorization.py`, `test_authorization_route_inventory.py`, `test_spotify_oauth_service.py`, `test_api_public_activity.py` |
 
 ## Expectations
 

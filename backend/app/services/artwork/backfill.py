@@ -6,7 +6,7 @@ from typing import Callable
 import structlog
 
 from backend.app.clients import musicbrainz as mb
-from backend.app.database.repositories.album_catalog import AlbumCatalog
+from backend.app.database.repositories.artwork_repository import ArtworkRepository
 from backend.app.database.transactions import begin_read
 from backend.app.persistence_logging import database_error_fields
 
@@ -54,13 +54,25 @@ class ArtworkBackfillService:
 
     def backfill_missing_artwork(
         self,
-        catalog: AlbumCatalog,
+        catalog: ArtworkRepository,
         *,
         apply: bool = False,
         limit: int | None = None,
         album_ids: list[int] | None = None,
         cache_local: bool = True,
     ) -> tuple[ArtworkBackfillSummary, list[ArtworkBackfillResult]]:
+        """Find missing covers and optionally apply each guarded update.
+
+        Args:
+            catalog: Artwork repository with an idle session.
+            apply: Persist each prepared change when true.
+            limit: Optional maximum number of selected albums.
+            album_ids: Explicit catalog scope or None for the missing-cover inventory.
+            cache_local: Cache the found cover locally when applying changes.
+
+        Returns:
+            Batch summary and the result for each selected album.
+        """
         results: list[ArtworkBackfillResult] = []
         summary = ArtworkBackfillSummary()
         stage = "select"
@@ -95,12 +107,20 @@ class ArtworkBackfillService:
 
     def _backfill_album(
         self,
-        catalog: AlbumCatalog,
+        catalog: ArtworkRepository,
         album: dict,
         *,
         apply: bool,
         cache_local: bool,
     ) -> ArtworkBackfillResult:
+        """Discover and optionally save the cover for a selected album.
+
+        Args:
+            catalog: Artwork repository used for the guarded write.
+            album: Detached artwork snapshot with the stable album ID and MBIDs.
+            apply: Save the prepared update when true.
+            cache_local: Cache the found cover locally when applying the update.
+        """
         album_id = album["id"]
         album_key = album["album_key"]
         release_mbid = album.get("release_mbid")

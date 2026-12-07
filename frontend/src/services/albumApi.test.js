@@ -74,3 +74,18 @@ describe("profile-scoped requests", () => {
     }));
   });
 });
+
+it("addresses repeated listens and import conflicts by stable ids", async () => {
+  const { deleteAlbumListen, updateAlbumListen, fetchImportReview, dismissImportReview, dismissLegacyImportReview } = await import("./albumApi");
+  const fetch = respondWith({});
+  await deleteAlbumListen("owner", 12, 31);
+  await updateAlbumListen("owner", 12, 32, "2022-03-04");
+  await fetchImportReview("owner", 8);
+  await dismissImportReview("owner", 8, 45);
+  await dismissLegacyImportReview("owner", 8, 46);
+  expect(fetch).toHaveBeenNthCalledWith(1, "/api/users/owner/albums/12/listens/31", expect.objectContaining({ method: "DELETE" }));
+  expect(fetch).toHaveBeenNthCalledWith(2, "/api/users/owner/albums/12/listens/32", expect.objectContaining({ method: "PATCH", body: JSON.stringify({ listened_at: "2022-03-04" }) }));
+  expect(fetch).toHaveBeenNthCalledWith(3, "/api/users/owner/imports/8/review", expect.any(Object));
+  expect(fetch).toHaveBeenNthCalledWith(4, "/api/users/owner/imports/8/review/45/dismiss", expect.objectContaining({ method: "POST" }));
+  expect(fetch).toHaveBeenNthCalledWith(5, "/api/users/owner/imports/8/review/legacy/46/dismiss", expect.objectContaining({ method: "POST" }));
+});
