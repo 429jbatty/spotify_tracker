@@ -18,9 +18,9 @@ run_as_repo_owner() {
     if [[ $EUID -eq 0 ]]; then
         local owner
         owner="$(stat -c '%U' "$REPO_DIR")"
-        runuser -u "$owner" -- bash -lc "cd '$REPO_DIR' && $cmd"
+        runuser -u "$owner" -- bash -lc 'cd "$1" && eval "$2"' _ "$REPO_DIR" "$cmd"
     else
-        bash -lc "cd '$REPO_DIR' && $cmd"
+        bash -lc 'cd "$1" && eval "$2"' _ "$REPO_DIR" "$cmd"
     fi
 }
 
@@ -70,7 +70,7 @@ deploy_failed() {
     trap - ERR
     echo "Deployment failed while $stage." >&2
     if $starting_services; then
-        as_root systemctl stop "$WORKER_TIMER" "$API_SERVICE" || true
+        as_root systemctl stop "$WORKER_TIMER" "$API_SERVICE" "$WORKER_SERVICE" || true
     fi
     systemctl --no-pager status "$API_SERVICE" "$WORKER_TIMER" "$WORKER_SERVICE" >&2 || true
     echo "See docs/deployment.md for recovery before starting the services." >&2
@@ -90,6 +90,8 @@ check_health() {
 
 # Parse the deployment steps before git pull can replace this script.
 main() {
+    local mode="${1:-deploy}"
+    case "$mode" in deploy|prepare|verify|resume) ;; *) echo "Usage: $0 [deploy|prepare|verify|resume]" >&2; exit 2 ;; esac
     trap 'deploy_failed "$?"' ERR
     # Stop new timer invocations and let old code finish before changing the checkout.
     echo "==> Stopping timer and API"
@@ -99,6 +101,31 @@ main() {
     stage="waiting for the worker"
     echo "==> Waiting for any active worker to finish"
     wait_for_worker
+
+    if [[ "$mode" == verify || "$mode" == resume ]]; then
+        stage="checking the cutover checkpoint"
+        if [[ "$mode" == verify ]]; then
+            run_with_api_environment -m deploy.listening_cutover verify
+            return
+        fi
+        run_with_api_environment -m deploy.listening_cutover check-resume
+        starting_services=true
+        stage="starting the API"
+        as_root systemctl start "$API_SERVICE"
+        stage="checking API health"
+        check_health
+        stage="starting the worker timer"
+        as_root systemctl start "$WORKER_TIMER"
+        stage="recording successful resume"
+        run_with_api_environment -m deploy.listening_cutover resumed
+        echo "Cutover resumed."
+        return
+    fi
+
+    if [[ "$mode" == deploy ]]; then
+        stage="checking the cutover checkpoint"
+        run_with_api_environment -m deploy.listening_cutover routine
+    fi
 
     stage="updating the repository"
     echo "==> Updating repository"
@@ -116,9 +143,26 @@ main() {
     echo "==> Building frontend"
     run_as_repo_owner "cd frontend && npm run build"
 
+    if [[ "$mode" == prepare ]]; then
+        stage="capturing the cutover baseline"
+        run_with_api_environment -m deploy.listening_cutover prepare
+        stage="upgrading the target to 0004"
+        run_with_api_environment -m alembic upgrade 0004
+        stage="capturing the 0004 reconciliation baseline"
+        run_with_api_environment -m deploy.listening_cutover capture-baseline
+    else
+        # Recheck after pulling: a new migration must never cross the 0005 gate.
+        run_with_api_environment -m deploy.listening_cutover routine
+    fi
+
     stage="applying database migrations"
     echo "==> Applying database migrations"
     run_with_api_environment -m alembic upgrade head
+
+    if [[ "$mode" == prepare ]]; then
+        echo "Migration finished. Services remain stopped; run verify, then resume."
+        return
+    fi
 
     stage="optimizing existing artwork"
     echo "==> Optimizing existing album artwork"
@@ -140,4 +184,4 @@ main() {
     echo "Deployment complete."
 }
 
-main
+main "$@"

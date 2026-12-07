@@ -118,18 +118,16 @@ or:
 sudo make deploy
 ```
 
-The deploy script stops the worker timer and API, then waits up to five minutes
-for a running or queued worker to finish. It fast-forwards the checkout,
-installs dependencies, builds the frontend, upgrades the database using the
-API service user and the checkout's `.env`, and optimizes existing local
-artwork. It starts the API and checks its health before starting the timer.
+The regular deploy command is available after the listening cutover has
+completed and its checkpoint is retained. It refuses a missing or incomplete
+checkpoint and databases other than revision `0005`. It stops the worker timer
+and API, drains queued or active workers, pulls, builds, migrates and runs artwork
+maintenance, then health-checks the API before starting the timer. A fresh
+installation should use the install procedure above.
 
-Use the [listening-model cutover procedure](#listening-model-cutover-to-0005)
-for the first deployment across revision `0005`. The regular deploy script
-runs Alembic migrations and starts processing after the health check.
-The listening-model cutover requires a separate reconciliation stop before
-API startup and background recovery.
-
+For the first deployment across `0005`, use the separate
+[listening-model cutover](#listening-model-cutover-to-0005); ordinary deploy
+cannot perform that cutover.
 Take a SQLite backup before deploying a release with schema changes. Keep
 manual jobs that write to the database stopped throughout the deployment.
 
@@ -254,23 +252,79 @@ Alembic environment.
    callbacks and imports. Drain the API and worker, then stop the API, timer,
    active worker and all standalone writers. Verify a fresh backup of the
    database, matching code and recoverable artifacts before migration.
-4. Run preflight on the fresh snapshot, apply the reviewed reconciliation and
-   convert to `0005` offline. Repeat integrity and reconciliation checks
-   before any API process starts. Keep writers gated while checking local
-   health and representative reads with `IMPORT_RECOVERY_ENABLED=false` in
-   the API environment. This suppresses startup recovery only; it does not
-   block new imports, other writers, or perform reconciliation. The default is
-   `true`; accepted values are `true/false`, `t/f`, `yes/no`, `y/n`,
-   `on/off`, or `1/0` (case-insensitive, with surrounding whitespace ignored).
-   Invalid values stop startup.
-5. Re-enable processing after the checks pass. Verify the recovery gate with
-   a queued import during rehearsal. Take a new backup or reconcile subsequent
-   writes before any restore once new records have been admitted.
+4. Bootstrap the **new** reviewed release before invoking its deploy script.
+   The old script does not understand `prepare`: it can ignore the argument,
+   migrate and restart services. Do not run the old `make deploy` or old
+   `deploy.sh`, even with `prepare`. With ingress gated, stop the old API and
+   timer, let the worker drain, and stop every standalone writer:
 
-The current deployment script couples API startup to migration and health.
-Phase 6 must implement and test the writer gate and reconciliation stop, and
-rehearse the recovery toggle with a queued import before using this procedure
-on production. See the [implementation plan](listening-data-model-implementation-plan.md#6-rehearse-the-complete-feature-and-prepare-deployment).
+   ```bash
+   cd /opt/spotify_tracker
+   sudo systemctl stop spotify-tracker-worker.timer
+   sudo systemctl stop spotify-tracker-api.service
+   systemctl show --property=ActiveState --value spotify-tracker-worker.service
+   systemctl list-jobs --no-pager --no-legend spotify-tracker-worker.service
+   ```
+
+   Wait until the worker is `inactive` or `failed`, with no queued jobs, and
+   verify all standalone writers have stopped. While services remain stopped,
+   fetch and fast-forward the checkout to the reviewed release. Set
+   `REVIEWED_COMMIT` to its full commit ID and verify it is both the checkout
+   and the upstream tip; keep that branch frozen during this operation because
+   the new `prepare` also runs `git pull --ff-only`:
+
+   ```bash
+   git fetch
+   git merge --ff-only "${REVIEWED_COMMIT:?set the reviewed full commit ID}"
+   test "$(git rev-parse HEAD)" = "$REVIEWED_COMMIT"
+   test "$(git rev-parse '@{upstream}')" = "$REVIEWED_COMMIT"
+   ```
+
+   Stop if either check fails. Only after confirming the new checkout contains
+   this checkpoint procedure, run its script with ingress still gated:
+
+
+   ```bash
+   sudo ./deploy/deploy.sh prepare
+   sudo ./deploy/deploy.sh verify
+   ```
+
+   `prepare` drains services, updates and builds the checkout, makes a fresh
+   SQLite backup at `data/listening-cutover/before.sqlite`, upgrades the actual
+   database to `0004`, captures a second snapshot, runs preflight, then upgrades
+   to head. The second snapshot is needed because `0002` creates profile UUIDs.
+   `verify` compares preserved fields and fingerprints, expected event counts,
+   integrity and foreign keys against that second snapshot. Both commands leave
+   services stopped. Keep the private checkpoint directory and reports secure;
+   they contain database records. Ensure sufficient disk for both snapshots and
+   the migration. A failed or interrupted prepare requires investigation and
+   restoration of the matching `0001` backup and code; do not delete evidence or
+   restart services. The checkpoint refuses existing state and unversioned
+   databases; use the reviewed offline adoption route on a copy, not a blind
+   stamp or an in-place conversion of an unversioned original.
+
+5. Review the private preflight and reconciliation results, and rehearse reads
+   on an isolated private copy with providers blocked and
+   `IMPORT_RECOVERY_ENABLED=false`. The setting defaults to `true`; false only
+   suppresses startup recovery, not imports, OAuth, or other writes. With ingress
+   still gated, explicitly resume the verified, unchanged database and checkout:
+
+   ```bash
+   sudo ./deploy/deploy.sh resume
+   ```
+
+   Resume checks the backup, baseline, database, code and environment binding,
+   starts the API, checks health, then starts the timer. A failed start or health
+   check stops both services. Release ingress only after confirming health. The
+   checkpoint is consumed; another resume requires a new verified cutover.
+   Retain `data/listening-cutover` for subsequent regular deploys; missing state
+   fails closed. Include this private directory in the deployment recovery bundle
+   alongside the matching database, code and media, and restore it to the same
+   checkout path. Never reuse a verified, unconsumed checkpoint for changed data. Verify queued-import recovery on the isolated rehearsal before
+   scheduling production. Take a new backup or reconcile subsequent writes
+   before restoring once new records have been admitted.
+
+See the [implementation plan](listening-data-model-implementation-plan.md#6-rehearse-the-complete-feature-and-prepare-deployment). No production cutover has been performed.
 
 ## Checks
 

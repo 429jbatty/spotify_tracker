@@ -543,8 +543,7 @@ the recorded-completion-time policy. These checks did not exercise the UI.
 An SQLite backup restored the pre-import snapshot in 85 seconds, reopened at
 `0005` with matching baseline counts and an identical file checksum. The full
 integrity and foreign-key checks were performed on the migrated source before
-the snapshot, not repeated on the restored file. Restoring matching deployment
-code and artwork artifacts remains to be rehearsed.
+the snapshot, not repeated on the restored file.
 
 A separate fresh profile imported the exact ZIP with resolution deferred. Its
 SHA-256 matches Jacob's completed historical Spotify import receipt. That receipt
@@ -568,14 +567,44 @@ the previous 24-request total is unchanged. Private per-event evidence and
 comparison reports remain in the NUC rehearsal workspace. This bounded pilot does
 not resolve the full backlog or establish a full-history comparison.
 
+### December 7 operational checks
+
+On a separate disposable copy, actual application startup with recovery disabled
+left a queued real one-row Spotify ZIP receipt untouched; enabled startup ran
+the real worker and accepted the row. Provider connections from the API process
+were blocked. Authenticated API checks covered health, owner history, import
+progress and review, and manual listen add, edit and removal. A bounded browser
+smoke rendered the public profile and dated history using the isolated API;
+missing local artwork caused 404s and a development-server font restriction
+remained. Browser outbound artwork requests were not independently blocked or
+verified.
+
+The restored `0005` database opened with matching baseline counts and the
+restored application archive passed health; all 420 archived code files matched
+the archive. One current cached artwork file referenced by the snapshot was
+copied read-only, matched its source checksum and was served by the restored app.
+The full artwork cache and its correspondence to the backup date were not
+verified. A matching database, code and complete artwork backup remains a
+cutover prerequisite.
+
+Five isolated, unprivileged checkpoint tests passed on the NUC. They exercised
+actual migration and reconciliation of a small populated fixture, refusal of
+missing or changed checkpoint evidence, and fake-service verify/resume behavior
+including health before timer startup. A separate unprivileged run exercised the
+actual deployment script end to end with a small populated fixture and fake
+service and setup commands: bare deploy was blocked before the checkpoint,
+prepare and verify left services stopped, a modified database blocked resume,
+and successful resume checked health before starting the timer. The populated
+original-backup migration above is separate evidence. No host service commands
+were run. Python 3.13 emitted SQLite connection ResourceWarnings during the
+checkpoint tests.
+
 Private aggregate reports, input hashes, selected-row provenance and the
 pre-import snapshot are under
 `/mnt/proxmox-usb-backup/albumary-phase6-rehearsal-20261206/` on the NUC.
-The full backlog was not resolved, a real legacy-overlap conflict was not
-observed, and app/UI smoke checks remain. Startup import recovery can be disabled
-with `IMPORT_RECOVERY_ENABLED=false`; a queued-import rehearsal is still needed.
-The deployment script still needs its writer gate and reconciliation stop; these
-are required before cutover.
+The full backlog was not resolved and a real legacy-overlap conflict was not
+observed. Full matched artwork restoration remains before deployment. Public
+and direct write ingress must remain gated during the actual cutover.
 
 | Step | Work | Required evidence |
 | --- | --- | --- |
@@ -594,10 +623,9 @@ the affected stages before marking this phase complete.
 At deployment, quiesce API, timer, running worker, imports, artwork maintenance and
 standalone writers; gate public and direct write ingress. Take and verify a fresh
 SQLite backup with matching code and recoverable artifacts. Repeat preflight on the
-frozen data. Add an explicit reconciliation stop to deployment: migrate and reconcile
-before starting the compatible API with startup import recovery disabled. Keep all
-writers gated during localhost health and representative smoke reads; re-enable
-processing explicitly only after checks pass. Test this gate with a queued import.
+frozen data. Add an explicit reconciliation stop to deployment: migrate and reconcile before any API starts. Exercise representative reads on a
+private copy with startup import recovery disabled, then explicitly resume the
+verified target and check health before reopening ingress. Test this gate with a queued import.
 Run allowed backfills in bounded batches and reconcile counts after retry.
 
 Schedule the cutover for a low-activity maintenance window and give a short notice
