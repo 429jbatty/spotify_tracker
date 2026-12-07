@@ -499,9 +499,26 @@ use the current registry. The obsolete Spotify URL fallback logging test was
 removed with that unused SDK wrapper; current provider-failure and retry-log
 coverage remains.
 
-## 6. Rehearse and deploy one compatible release
+## 6. Rehearse the complete feature and prepare deployment
 
-Follow the [deployment procedure](deployment.md) on an isolated copy of a verified production backup. Disable real provider calls and credentials for rehearsal. Run preflight, upgrade the offline copy using `./.venv/bin/python -m alembic upgrade head`, rerun compatible initialization and compare Phase 1's inventory. Require `PRAGMA integrity_check` to return `ok` and `PRAGMA foreign_key_check` to return no rows. Rehearse representative profile reads, preserved reviews, historical replay, new publication and backup restoration. Record runtime, temporary disk requirements, exceptions and recovery time.
+**Status: pending.** Use the production backup plus the owner's Spotify Extended
+Streaming History ZIP. The backup tests preservation; the ZIP supplies the song
+plays needed to test the new pipeline. Work only on disposable copies. Production
+deployment is a separate, explicitly scheduled action after rehearsal passes.
+
+| Step | Work | Required evidence |
+| --- | --- | --- |
+| 1. Inventory and isolate | Locate the ZIP and verified backup; inspect sizes and free space to choose Mac or NUC. Preserve originals, copy inputs, and disable copied credentials, schedulers and startup import recovery before launching the app. | Input checksums, schema revision, baseline counts and dates by profile, sufficient working space. |
+| 2. Rehearse migration | Run preflight and upgrade the backup copy from its actual revision to head; rerun initialization. | Preserved completed history, membership, date precision and reviews; archived/reset partials; integrity check `ok`, no foreign-key errors. |
+| 3. Process real song history | Import the ZIP through the normal application workflow into the migrated copy. Keep account polling disabled. Use retained MusicBrainz captures where applicable and paced read-only MusicBrainz requests for missing metadata; record which were used. | Accepted, duplicate, skipped, pending and conflict counts; completion counts; runtime, disk growth and failures. Pending metadata must not lose accepted plays. |
+| 4. Inspect and replay | Trace representative real album windows from raw events through matching, credited tracks and publication. Include legacy-overlap conflicts and new completions where the data permits. Reimport the same ZIP after the first pass has settled. | Expected qualification and timestamps, no duplicate plays or completed history from replay, removal remains final. Record scenarios absent from the real input; retain automated coverage for them. |
+| 5. Verify app and recovery | Exercise owner history, progress, import review, date edits and removal on the disposable copy. Rehearse queued-import startup gating and restore matching backup/code/artifacts. | Usable application reads/actions, reconciliation report, measured restoration time and deployment go/no-go. |
+
+Follow the [deployment procedure](deployment.md). Record input identifiers,
+commands, results, runtime, temporary disk needs and exceptions in the rehearsal
+report. Snapshot the migrated copy before ZIP ingestion so migration preservation
+and import effects can be compared separately. Fix demonstrated failures and rerun
+the affected stages before marking this phase complete.
 
 At deployment, quiesce API, timer, running worker, imports, artwork maintenance and
 standalone writers; gate public and direct write ingress. Take and verify a fresh
