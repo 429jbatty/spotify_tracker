@@ -96,4 +96,4 @@ def _stage_report(item):
         "replay_key": original.replay_key, "source_time": original.source_time,
         "time_semantics": original.time_semantics, "precision": original.precision,
         "original_report_json": report,
-    }, identity=identity)
+    }, identity=identity, native_replay_ignored_fields=original.native_replay_ignored_fields)

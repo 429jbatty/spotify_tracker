@@ -501,10 +501,80 @@ coverage remains.
 
 ## 6. Rehearse the complete feature and prepare deployment
 
-**Status: pending.** Use the production backup plus the owner's Spotify Extended
-Streaming History ZIP. The backup tests preservation; the ZIP supplies the song
-plays needed to test the new pipeline. Work only on disposable copies. Production
-deployment is a separate, explicitly scheduled action after rehearsal passes.
+**Status: in progress; not ready for deployment.** Work only on disposable
+copies. The supplied backup already contains historical Spotify song reports;
+the owner's ZIP overlaps those events. Production deployment is separate and
+requires the remaining operational controls and checks below.
+
+### December 6 isolated rehearsal
+
+A private NUC workspace used the December 3 backup and the owner's ZIP; no
+production service, copied credential, poller or startup recovery was activated.
+The original unversioned backup was reconciled through `0001` and `0004` to
+`0005` in a disposable copy. Same-run preservation assertions, SQLite integrity
+and foreign-key checks passed. An incorrectly shaped expected-results input
+caused a later `KeyError`; corrected fixture counts and two initializations
+passed separately. The pre-import snapshot had 8,741 legacy listens, 2,989
+memberships, 2,278 albums and 347,536 migrated Spotify events, of which 122,172
+were protected from completion. Migration conversion took 307 seconds.
+
+The full ZIP contained 163,717 audio rows. Initial replays found 135,212
+duplicates, 28,472 source skips and 33 false conflicts caused by auxiliary
+Spotify fields differing on otherwise matching source reports. After correcting
+replay comparison, the original ZIP replayed as 135,245 duplicates and 28,472
+skips, with no new plays or failures; a separate fresh sandbox import of 66
+unchanged real rows from the 33 conflicting pairs produced 33 accepted and 33
+duplicate plays. The first fresh sandbox full-ZIP import, before the correction,
+accepted 134,488 plays; the later corrected full replay added none. Each replay
+took approximately 24–26 seconds; the fresh import took 249 seconds. The
+migration directory peaked above 4.2 GiB, and the pre-import snapshot was 2.1 GB.
+
+For the migrated profile, eight real In Rainbows plays matched eight distinct
+positions and remained a partial against a ten-position reference and 90%
+threshold. A Donuts sample stayed pending after provider errors. The initial
+bounded pass used three retained real MusicBrainz HTTP captures and 24 live
+MusicBrainz requests (16 HTTP 200, eight HTTP 503); it made no Spotify or
+ListenBrainz requests. In a separate sandbox profile, ten unchanged real ZIP
+plays matched ten positions using shared metadata verified by those captures;
+nine credits produced a listen at the ninth play. Service-level owner history
+and receipt reads, manual date editing, automatic-listen removal and replay
+without resurrection passed. Automatic listen date editing was rejected under
+the recorded-completion-time policy. These checks did not exercise the UI.
+An SQLite backup restored the pre-import snapshot in 85 seconds, reopened at
+`0005` with matching baseline counts and an identical file checksum. The full
+integrity and foreign-key checks were performed on the migrated source before
+the snapshot, not repeated on the restored file. Restoring matching deployment
+code and artwork artifacts remains to be rehearsed.
+
+A separate fresh profile imported the exact ZIP with resolution deferred. Its
+SHA-256 matches Jacob's completed historical Spotify import receipt. That receipt
+records 4,337 processed listens; 4,332 across 1,192 albums remain saved with the
+same album ID and timestamp. The 2,796 saved listens on albums labeled
+`spotify_import` are a different, album-level cohort that includes later listens.
+
+A capture-only comparison processed all 383 accepted In Rainbows events: 381
+resolved and two remain pending. It published 27 listens against 26 saved receipt
+listens for the same MusicBrainz release group. All 26 pair on the same UTC day;
+new crossings occur 0.08–1.48 hours earlier. The additional listen and its nearby
+counterpart each credit nine distinct positions using disjoint events; both start
+at position one, with the second starting 17.92 hours after the first crossing.
+This repeat is supported by the new rules; the old importer's reason for saving
+one is not established. Neither pending event is within 48 hours of these two
+attempts. Date proximity is descriptive, not proof of identical timestamp semantics.
+Two further album histories had 11 saved receipt listens but insufficient resolved
+metadata to compare: 60 of 101 events remained pending in one, and all 218 in the
+other. These are unresolved, not missing listens. No new live requests were made;
+the previous 24-request total is unchanged. Private per-event evidence and
+comparison reports remain in the NUC rehearsal workspace. This bounded pilot does
+not resolve the full backlog or establish a full-history comparison.
+
+Private aggregate reports, input hashes, selected-row provenance and the
+pre-import snapshot are under
+`/mnt/proxmox-usb-backup/albumary-phase6-rehearsal-20261206/` on the NUC.
+The full backlog was not resolved, a real legacy-overlap conflict was not
+observed, and app/UI smoke checks remain. Startup import recovery cannot yet be
+disabled by an actual runtime gate, and the deployment script still needs its
+writer gate and reconciliation stop; these are required before cutover.
 
 | Step | Work | Required evidence |
 | --- | --- | --- |

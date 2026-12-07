@@ -462,6 +462,80 @@ class ListeningIngestionTests(ListeningIngestionFixture):
         counts = self.source(second.import_session_id).progress_json["counts"]
         self.assertEqual(counts, {"seen": 8, "duplicate": 3, "incognito": 1, "short_skip": 1, "not_music": 1, "invalid": 2})
 
+    def test_extended_reimport_ignores_only_adapter_fields_and_preserves_excluded_original(self):
+        originals = [zip_play(f"Song {i}", spotify_track_uri=f"spotify:track:track{i}",
+                              offline_timestamp=10, reason_start="trackdone", offline=False, ip_addr="old")
+                     for i in range(4)]
+        first, _ = self.queue_zip(originals)
+        self.run_import(first.import_session_id)
+        retained = self.events()
+        with self.sessions() as session, listening_write(session):
+            session.get(SongEvent, retained[0].id).excluded_from_completion = 1
+        changes = [{"offline_timestamp": 20}, {"reason_start": "clickrow"},
+                   {"offline": True}, {"ip_addr": "new"}]
+        rows = [{}] + [dict(raw, **change) for raw, change in zip(originals, changes)]
+        second, _ = self.queue_zip(rows, member="endsong_another.json")
+        with patch.object(entrypoints, "run_due_resolution") as resolution:
+            summary = self.run_import(second.import_session_id).summary
+        self.assertEqual((summary.new_event_rows, summary.duplicate_rows), (0, 4))
+        self.assertNotIn(retained[0].id, resolution.call_args.kwargs.get("preferred_ids", ()))
+        after = self.events()
+        self.assertEqual(len(after), 4)
+        self.assertEqual(after[0].original_report_json["source_payload"], originals[0])
+        self.assertEqual(after[0].ingestion_source_id, first.import_session_id)
+        self.assertEqual(after[0].excluded_from_completion, 1)
+
+    def test_extended_duplicate_positions_within_archive_and_across_checkpoints(self):
+        for name, write_size, batch_size in (("same batch", 300, 1000),
+                                             ("write boundary", 1, 1000),
+                                             ("checkpoint boundary", 300, 1)):
+            with self.subTest(name=name):
+                original = zip_play(name, spotify_track_uri="spotify:track:" + name.replace(" ", ""),
+                                    offline_timestamp=1, reason_start="trackdone", offline=False,
+                                    ip_addr="old", skipped=False, reason_end="trackdone")
+                duplicate = dict(original, offline_timestamp=2, reason_start="clickrow", offline=True, ip_addr="new")
+                conflict = dict(original, skipped=True)
+                receipt, _ = self.queue_zip([original, duplicate, conflict])
+                with patch("backend.app.database.repositories.song_event_repository.WRITE_CHUNK_ROWS", write_size), \
+                     patch("backend.app.services.imports.spotify.ZIP_BATCH_ROWS", batch_size):
+                    summary = self.run_import(receipt.import_session_id).summary
+                counts = self.source(receipt.import_session_id).progress_json["counts"]
+                self.assertEqual((summary.new_event_rows, summary.duplicate_rows), (1, 1))
+                self.assertEqual(counts["conflicting_key"], 1)
+                event = next(event for event in self.events() if event.ingestion_source_id == receipt.import_session_id)
+                self.assertEqual(event.original_report_json["source_payload"], original)
+                self.assertEqual(event.original_report_json["source_metadata"]["row_index"], 1)
+
+    def test_extended_replay_preflight_avoids_hydration_for_changed_receipt_fields(self):
+        raw = zip_play(None, offline_timestamp=10)
+        hydrated = SpotifyCatalogTrack(
+            track_uri=raw["spotify_track_uri"], track_id="abc123", track_name="Hydrated",
+            album_id=None, album_name=None, album_artist_name=None, album_total_tracks=None,
+            album_type=None, disc_number=None, track_number=None, album_images=[], album_release_date=None,
+            raw_payload={"artists": [{"name": "Artist"}]},
+        )
+        with patch("backend.app.services.imports.spotify.resolve_tracks_by_uri",
+                   return_value={raw["spotify_track_uri"]: hydrated}) as lookup:
+            first, _ = self.queue_zip([raw])
+            self.run_import(first.import_session_id)
+            second, _ = self.queue_zip([{}, dict(raw, offline_timestamp=20)], member="endsong_other.json")
+            self.assertEqual(self.run_import(second.import_session_id).summary.duplicate_rows, 1)
+            lookup.assert_called_once()
+        self.assertEqual(self.events()[0].original_report_json["source_payload"], raw)
+
+    def test_extended_meaningful_payload_changes_and_basic_reports_remain_strict(self):
+        original = zip_play("Song", skipped=False, reason_end="trackdone", extra=True)
+        basic = {"endTime": "2026-01-02 12:01", "msPlayed": 50000,
+                 "artistName": "Artist", "trackName": "Basic", "offline": False}
+        first, _ = self.queue_zip([original, basic])
+        self.run_import(first.import_session_id)
+        variants = [dict(original, skipped=True), dict(original, reason_end="fwdbtn"),
+                    dict(original, extra=1), dict(basic, offline=True)]
+        second, _ = self.queue_zip(variants, member="StreamingHistory1.json")
+        self.run_import(second.import_session_id)
+        self.assertEqual(self.source(second.import_session_id).progress_json["counts"]["conflicting_key"], 4)
+        self.assertEqual(len(self.events()), 2)
+
     def test_malformed_catalog_batch_retains_upload_for_retry_but_null_slots_are_absent(self):
         needed = [zip_play(None, spotify_track_uri="spotify:track:one"),
                   zip_play(None, spotify_track_uri="spotify:track:two")]

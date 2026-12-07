@@ -17,6 +17,9 @@ from backend.app.database.repositories.listening.transaction import listening_wr
 from backend.app.database.repositories.listening_catalog_repository import ListeningCatalogRepository, CacheCandidate, CacheResult
 from backend.app.database.repositories.listening.acquisition_batch import StagedReport
 from backend.app.database.listening_validation import submission_key
+from backend.app.services.listening.adapters.spotify import prepare_zip_play
+from backend.app.services.listening.ingestion import _stage_report
+from backend.app.services.listening.plays import validate_play
 from backend.app.database.repositories.listening_library_repository import ListeningLibraryRepository
 from backend.app.database.repositories.recording_mapping_repository import RecordingMappingRepository
 from backend.app.database.repositories.song_event_repository import SongEventRepository
@@ -83,6 +86,33 @@ class ListeningPersistenceTests(ListeningPersistenceFixture):
                 original_report_json={"source_payload": {"changed": True}}), identity=None)
             outcomes, _ = SongEventRepository(s).stage_batch(source, [report], now_us=NOW)
             self.assertEqual(outcomes, ["conflicting_key"])
+
+    def test_same_receipt_replay_and_local_key_conflicts_are_strict(self):
+        raw = {"ts": "2026-01-02T12:00:00Z", "ms_played": 50000,
+               "spotify_track_uri": "spotify:track:abc", "master_metadata_track_name": "Song",
+               "master_metadata_album_artist_name": "Artist", "offline": False}
+
+        def report(payload, member="a.json", index=1):
+            parsed = prepare_zip_play(payload, member=member, index=index, now_us=NOW)
+            return _stage_report(validate_play(parsed.candidate(), NOW))
+
+        with self.sessions() as s, listening_write(s):
+            source = IngestionSourceRepository(s).require(1, self.source_id)
+            repo = SongEventRepository(s)
+            outcomes, _ = repo.stage_batch(source, [report(raw)], now_us=NOW)
+            self.assertEqual(outcomes, ["accepted"])
+            # The exact item is strict, including normally incidental fields.
+            changed = report(dict(raw, offline=True))
+            self.assertEqual(repo.stage_batch(source, [changed], now_us=NOW)[0], ["conflicting_key"])
+            # Reusing the local key with a changed native digest is a conflict.
+            changed_key = report(dict(raw, master_metadata_track_name="Another"))
+            self.assertEqual(repo.stage_batch(source, [changed_key], now_us=NOW)[0], ["conflicting_key"])
+            for item in (changed, changed_key):
+                event = item.event
+                with self.assertRaises(SourceConflict):
+                    repo.replayed(1, source.id, event["item_key"], event["replay_key"],
+                                  event["listened_at_us"], event["original_report_json"]["source_payload"],
+                                  native_replay_ignored_fields=item.native_replay_ignored_fields)
 
     def test_staging_requires_an_owned_active_acquisition(self):
         with self.sessions() as s, listening_write(s):

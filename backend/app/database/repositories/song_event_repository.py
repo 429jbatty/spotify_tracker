@@ -80,7 +80,8 @@ class SongEventRepository:
             SongEvent.id == event.id, SongEvent.user_id == event.user_id, User.is_active.is_(True),
         )).one_or_none()
 
-    def replayed(self, user_id, source_id, item_key, replay_key, listened_at_us, payload):
+    def replayed(self, user_id, source_id, item_key, replay_key, listened_at_us, payload,
+                 *, native_replay_ignored_fields=frozenset()):
         """Find a source-key replay before resolving identity or hydrating names.
 
         Args:
@@ -90,6 +91,7 @@ class SongEventRepository:
             replay_key: Provider-native digest independent of receipt.
             listened_at_us: Normalized listening timestamp.
             payload: Original source report.
+            native_replay_ignored_fields: Adapter fields ignored for distinct native replay items.
 
         Returns:
             The retained song event, or None if neither native key was seen.
@@ -108,7 +110,8 @@ class SongEventRepository:
         original = replay or local
         if original is None:
             return None
-        verify_replay(vars(original), listened_at_us, payload)
+        verify_replay(vars(original), listened_at_us, payload, source_id=source_id, item_key=item_key, replay_key=replay_key,
+                      native_replay_ignored_fields=native_replay_ignored_fields)
         return original
 
     def stage_batch(self, source, reports, *, now_us):

@@ -268,7 +268,8 @@ def spotify_zip_import(session):
             for original in originals:
                 try:
                     replay = events.replayed(snapshot.user_id, snapshot.source_id, original.item_key,
-                                             original.replay_key, original.listened_at_us, original.payload)
+                                             original.replay_key, original.listened_at_us, original.payload,
+                                             native_replay_ignored_fields=original.native_replay_ignored_fields)
                 except SourceConflict:
                     hints.add(original.item_key)
                 else:

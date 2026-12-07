@@ -18,6 +18,9 @@ SKIP_REASONS = {
     "playbtn", "popup", "remote", "trackerror", "unexpected-exit",
     "unexpected-exit-while-paused", "unknown",
 }
+# Spotify can vary these incidental fields for the same play at different archive
+# positions or in later exports. The first report is preserved; an exact item is strict.
+EXTENDED_NATIVE_REPLAY_IGNORED_FIELDS = frozenset({"offline_timestamp", "reason_start", "offline", "ip_addr"})
 SHORT_SKIP_MS = 30_000
 _ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,6}))?(?:Z|[+-]\d{2}:\d{2})")
 _TRACK_URI = re.compile(r"spotify:track:[A-Za-z0-9]+")
@@ -195,7 +198,10 @@ def prepare_zip_play(raw, *, member, index, now_us) -> ParsedZipPlay | SkippedPl
             album = None
             parts = ["spotify-basic-v1", time, title, artist, played]
         moment, precision = _time(time, basic=not extended)
-        original = OriginalPlay(f"{member}:{index}", stable_key(parts), time, moment, "end", precision, raw)
+        original = OriginalPlay(
+            f"{member}:{index}", stable_key(parts), time, moment, "end", precision, raw,
+            native_replay_ignored_fields=EXTENDED_NATIVE_REPLAY_IGNORED_FIELDS if extended else frozenset(),
+        )
         original.validate(now_us)
         return ParsedZipPlay(original, title, artist, album, uri, played, member, index,
                        "extended" if extended else "basic")

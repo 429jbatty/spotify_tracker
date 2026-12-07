@@ -263,8 +263,14 @@ stable original-field projection. A key must not depend on fetched metadata.
 On duplicate event/source identity, keep the existing event and first origin.
 Do not copy a second report, change the original import, merge its supplied claims,
 or create source support. Conflicting stable keys are diagnosed/skipped rather than
-silently rewriting an existing event. Different time/UUID can still produce
-cross-feed duplicates: inherit that limitation until demonstrated need warrants more.
+silently rewriting an existing event. Extended Spotify ZIP replays from different
+archive positions (within one receipt or across receipts) may differ only in `offline_timestamp`, `reason_start`, `offline`, or
+`ip_addr` when the native replay key and timestamp agree. The adapter supplies
+this comparison policy to both preflight and the atomic writer. All other native
+fields remain strict, including `skipped`, `reason_end`, and `incognito_mode`;
+rereading the same receipt/member/row is always strict. Retain the first payload and exclusion
+state. Different time/UUID can still produce cross-feed duplicates: inherit that
+limitation until demonstrated need warrants more.
 [Upstream event key](https://github.com/metabrainz/listenbrainz-server/blob/15fb4f9c5612298d56731539d34d098b1e76a917/listenbrainz/db/listens.py#L22-L31)
 
 ### Attempts, completion and library provenance

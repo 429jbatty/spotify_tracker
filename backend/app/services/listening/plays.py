@@ -108,8 +108,10 @@ class OriginalPlay:
     time_semantics: str
     precision: str
     _payload_json: str = field(repr=False)
+    native_replay_ignored_fields: frozenset[str] = frozenset()
 
-    def __init__(self, item_key, replay_key, source_time, listened_at_us, time_semantics, precision, payload):
+    def __init__(self, item_key, replay_key, source_time, listened_at_us, time_semantics, precision, payload,
+                 *, native_replay_ignored_fields: frozenset[str] = frozenset()):
         """Capture detached native evidence before required hydration.
 
         Args:
@@ -120,6 +122,7 @@ class OriginalPlay:
             time_semantics: Meaning of the provider timestamp.
             precision: Precision represented by the provider timestamp.
             payload: Decoded native JSON object.
+            native_replay_ignored_fields: Adapter-defined top-level fields ignored for distinct native replay items.
 
         Raises:
             ValueError: The payload is malformed or contains invalid text.
@@ -130,7 +133,7 @@ class OriginalPlay:
         for name, value in (
             ("item_key", item_key), ("replay_key", replay_key), ("source_time", source_time),
             ("listened_at_us", listened_at_us), ("time_semantics", time_semantics), ("precision", precision),
-            ("_payload_json", _encode(payload)),
+            ("_payload_json", _encode(payload)), ("native_replay_ignored_fields", native_replay_ignored_fields),
         ):
             object.__setattr__(self, name, value)
 

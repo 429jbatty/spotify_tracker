@@ -27,21 +27,33 @@ class StagedReport:
 
     event: dict
     identity: dict | None
+    native_replay_ignored_fields: frozenset[str] = frozenset()
 
 
-def verify_replay(original, listened_at_us, payload):
+def verify_replay(original, listened_at_us, payload, *, source_id, item_key, replay_key,
+                  native_replay_ignored_fields=frozenset()):
     """Reject conflicting data before treating an existing original as a replay.
 
     Args:
         original: Original event column mapping.
         listened_at_us: UTC microseconds reported by the new input.
         payload: Native payload reported by the new input.
+        source_id: Incoming receipt or connection identifier.
+        item_key: Incoming source-local item identifier.
+        replay_key: Incoming native identity digest.
+        native_replay_ignored_fields: Top-level adapter fields ignored for distinct native replay items.
     """
     # Sorted JSON preserves object-key independence and distinguishes booleans
     # from numbers; 1 and 1.0 also differ under this exact serialization policy.
-    retained_json = json.dumps(original["original_report_json"]["source_payload"], sort_keys=True, allow_nan=False)
+    retained = original["original_report_json"]["source_payload"]
+    same_item = original["ingestion_source_id"] == source_id and original["item_key"] == item_key
+    if not same_item:
+        retained = {key: value for key, value in retained.items() if key not in native_replay_ignored_fields}
+        payload = {key: value for key, value in payload.items() if key not in native_replay_ignored_fields}
+    retained_json = json.dumps(retained, sort_keys=True, allow_nan=False)
     reported_json = json.dumps(payload, sort_keys=True, allow_nan=False)
-    if original["listened_at_us"] != listened_at_us or retained_json != reported_json:
+    if (original["replay_key"] != replay_key or original["listened_at_us"] != listened_at_us
+            or retained_json != reported_json):
         raise SourceConflict("Stable source key conflicts with original report")
 
 
@@ -123,7 +135,9 @@ def stage_chunk(session, source, reports, *, now_us):
         existing = replay or local
         if existing is not None:
             try:
-                verify_replay(existing, moment, row["original_report_json"]["source_payload"])
+                verify_replay(existing, moment, row["original_report_json"]["source_payload"],
+                              source_id=source.id, item_key=row["item_key"], replay_key=row["replay_key"],
+                              native_replay_ignored_fields=item.native_replay_ignored_fields)
             except SourceConflict:
                 outcomes.append("conflicting_key")
                 continue

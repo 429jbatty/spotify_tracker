@@ -265,7 +265,7 @@ Alembic environment.
 The current deployment script couples API startup to migration and health.
 Phase 6 must implement and test the writer gate, the reconciliation stop and
 the ability to disable startup import recovery before using this procedure on
-production. See the [implementation plan](listening-data-model-implementation-plan.md#6-rehearse-and-deploy-one-compatible-release).
+production. See the [implementation plan](listening-data-model-implementation-plan.md#6-rehearse-the-complete-feature-and-prepare-deployment).
 
 ## Checks
 
