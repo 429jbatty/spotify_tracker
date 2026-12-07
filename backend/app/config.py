@@ -1,8 +1,11 @@
+"""Load application settings from the environment."""
+
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
+from sqlalchemy.util import asbool
 
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -32,6 +35,23 @@ class Settings:
     spotify_import_max_zip_bytes: int = 250 * 1024 * 1024
     spotify_import_max_uncompressed_bytes: int = 2 * 1024 * 1024 * 1024
     spotify_import_max_zip_entries: int = 200
+    import_recovery_enabled: bool = True
+
+
+def _environment_bool(name: str, default: bool) -> bool:
+    """Parse a boolean environment setting or reject an invalid value.
+
+    Args:
+        name: Environment variable to read.
+        default: Value to use when the variable is absent.
+    """
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    try:
+        return asbool(value.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a boolean (true/false, t/f, yes/no, y/n, on/off, or 1/0)") from exc
 
 
 def get_settings() -> Settings:
@@ -52,6 +72,7 @@ def get_settings() -> Settings:
             Settings.frontend_origin,
         ),
         media_dir=media_dir,
+        import_recovery_enabled=_environment_bool("IMPORT_RECOVERY_ENABLED", Settings.import_recovery_enabled),
         lastfm_api_key=os.environ.get("LASTFM_API_KEY"),
         google_client_id=os.environ.get("GOOGLE_CLIENT_ID"),
         google_client_secret=os.environ.get("GOOGLE_CLIENT_SECRET"),

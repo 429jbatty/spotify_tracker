@@ -1,3 +1,5 @@
+"""Create the API application and manage its startup and shutdown."""
+
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -49,7 +51,8 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         try:
-            imports.resume_interrupted_imports(session_factory)
+            if settings.import_recovery_enabled:
+                imports.resume_interrupted_imports(session_factory)
             yield
         finally:
             engine.dispose()

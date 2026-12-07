@@ -572,9 +572,10 @@ Private aggregate reports, input hashes, selected-row provenance and the
 pre-import snapshot are under
 `/mnt/proxmox-usb-backup/albumary-phase6-rehearsal-20261206/` on the NUC.
 The full backlog was not resolved, a real legacy-overlap conflict was not
-observed, and app/UI smoke checks remain. Startup import recovery cannot yet be
-disabled by an actual runtime gate, and the deployment script still needs its
-writer gate and reconciliation stop; these are required before cutover.
+observed, and app/UI smoke checks remain. Startup import recovery can be disabled
+with `IMPORT_RECOVERY_ENABLED=false`; a queued-import rehearsal is still needed.
+The deployment script still needs its writer gate and reconciliation stop; these
+are required before cutover.
 
 | Step | Work | Required evidence |
 | --- | --- | --- |

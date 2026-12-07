@@ -257,15 +257,20 @@ Alembic environment.
 4. Run preflight on the fresh snapshot, apply the reviewed reconciliation and
    convert to `0005` offline. Repeat integrity and reconciliation checks
    before any API process starts. Keep writers gated while checking local
-   health and representative reads with import recovery disabled.
+   health and representative reads with `IMPORT_RECOVERY_ENABLED=false` in
+   the API environment. This suppresses startup recovery only; it does not
+   block new imports, other writers, or perform reconciliation. The default is
+   `true`; accepted values are `true/false`, `t/f`, `yes/no`, `y/n`,
+   `on/off`, or `1/0` (case-insensitive, with surrounding whitespace ignored).
+   Invalid values stop startup.
 5. Re-enable processing after the checks pass. Verify the recovery gate with
    a queued import during rehearsal. Take a new backup or reconcile subsequent
    writes before any restore once new records have been admitted.
 
 The current deployment script couples API startup to migration and health.
-Phase 6 must implement and test the writer gate, the reconciliation stop and
-the ability to disable startup import recovery before using this procedure on
-production. See the [implementation plan](listening-data-model-implementation-plan.md#6-rehearse-the-complete-feature-and-prepare-deployment).
+Phase 6 must implement and test the writer gate and reconciliation stop, and
+rehearse the recovery toggle with a queued import before using this procedure
+on production. See the [implementation plan](listening-data-model-implementation-plan.md#6-rehearse-the-complete-feature-and-prepare-deployment).
 
 ## Checks
 
