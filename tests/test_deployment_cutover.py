@@ -1,6 +1,10 @@
 """Exercise the offline cutover with a real populated legacy database."""
 import json
+import os
+import shutil
 import sqlite3
+import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -92,16 +96,19 @@ class DeploymentCutoverTests(unittest.TestCase):
 
 
 class DeploymentServiceBoundaryTests(unittest.TestCase):
-    def test_verify_never_starts_services_and_failed_resume_stays_stopped(self):
-        import os
-        import subprocess
-
-        script = Path(__file__).resolve().parents[1] / 'deploy/deploy.sh'
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            log = root / 'commands'
-            for name, body in {
+    def fake_commands(self, root):
+        """Isolate service, package and login-shell commands from the host."""
+        log = root / 'commands'
+        for name, body in {
                 'sudo': 'if [[ "$1" == -n ]]; then shift; fi; exec "$@"',
+                'runuser': 'shift 2; [[ "$1" != -- ]] || shift; exec "$@"',
+                'bash': 'if [[ "$1" == -lc ]]; then shift; exec /bin/bash -c "$@"; fi; exec /bin/bash "$@"',
+                'git': 'exit 0',
+                'npm': '''if [[ "$*" == 'run build' ]]; then
+mkdir -p dist/assets
+printf '<html>fixture</html>' > dist/index.html
+printf 'body {}' > dist/assets/new.css
+fi''',
                 'curl': 'echo curl >> "$COMMAND_LOG"; exit "${FAIL_HEALTH:-0}"',
                 'sleep': 'exit 0',
                 'systemctl': '''echo "systemctl $*" >> "$COMMAND_LOG"
@@ -110,14 +117,22 @@ if [[ "$1" == show && "$*" == *User* ]]; then echo fixture; fi
 if [[ "$1" == start && "$*" == *api* ]]; then echo consumed > "$QUEUED_IMPORT"; fi
 exit 0''',
                 'systemd-run': '''echo "systemd-run $*" >> "$COMMAND_LOG"
+if [[ -n "${PRIVATE_MARKER:-}" ]]; then : > "$PRIVATE_MARKER"; fi
 if [[ "${FAIL_CHECK:-0}" == 1 && ( "$*" == *check-resume* || "$*" == *listening_cutover\\ verify* ) ]]; then exit 1; fi
 exit 0''',
             }.items():
-                path = root / name
-                path.write_text('#!/usr/bin/env bash\n' + body + '\n')
-                path.chmod(0o755)
-            env = {**os.environ, 'PATH': str(root) + ':' + os.environ['PATH'],
+            path = root / name
+            path.write_text('#!/bin/bash\n' + body + '\n')
+            path.chmod(0o755)
+        env = {**os.environ, 'PATH': str(root) + ':' + os.environ['PATH'],
                    'COMMAND_LOG': str(log), 'QUEUED_IMPORT': str(root / 'queued'), 'FAIL_CHECK': '1'}
+        return log, env
+
+    def test_verify_never_starts_services_and_failed_resume_stays_stopped(self):
+        script = Path(__file__).resolve().parents[1] / 'deploy/deploy.sh'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log, env = self.fake_commands(root)
             for mode in ('verify', 'resume'):
                 result = subprocess.run(['bash', str(script), mode], env=env, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0, result.stderr)
@@ -138,3 +153,40 @@ exit 0''',
             commands = log.read_text()
             self.assertLess(commands.index('check-resume'), commands.index('systemctl start spotify-tracker-api.service'))
             self.assertLess(commands.index('curl'), commands.index('systemctl start spotify-tracker-worker.timer'))
+
+    def test_executable_prepare_repairs_public_build_without_relaxing_private_files(self):
+        script = Path(__file__).resolve().parents[1] / 'deploy/deploy.sh'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log, env = self.fake_commands(root)
+            repo = root / 'repo'
+            (repo / 'deploy').mkdir(parents=True)
+            shutil.copy2(script, repo / 'deploy/deploy.sh')
+            (repo / '.venv/bin').mkdir(parents=True)
+            python = repo / '.venv/bin/python'
+            python.write_text('#!/bin/bash\nexit 0\n')
+            python.chmod(0o755)
+            assets = repo / 'frontend/dist/assets'
+            assets.mkdir(parents=True)
+            for path in (assets.parent, assets):
+                path.chmod(0o700)
+            old_asset = assets / 'old.css'
+            old_asset.write_text('old fixture')
+            old_asset.chmod(0o600)
+            private = repo / '.env'
+            private.write_text('PRIVATE_FIXTURE=true\n')
+            private.chmod(0o600)
+            marker = root / 'private-checkpoint'
+            env.update(FAIL_CHECK='0', PRIVATE_MARKER=str(marker))
+            # Execute the actual entry point, with an operator's restrictive mask.
+            result = subprocess.run(['/bin/bash', '-c', 'umask 077; exec "$@"', '_',
+                                     str(repo / 'deploy/deploy.sh'), 'prepare'],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for path in (assets.parent, assets):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o755)
+            for path in (old_asset, assets / 'new.css', assets.parent / 'index.html'):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+            for path in (private, marker):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertNotIn('systemctl start', log.read_text())
