@@ -501,10 +501,33 @@ coverage remains.
 
 ## 6. Rehearse the complete feature and prepare deployment
 
-**Status: in progress; not ready for deployment.** Work only on disposable
-copies. The supplied backup already contains historical Spotify song reports;
-the owner's ZIP overlaps those events. Production deployment is separate and
-requires the remaining operational controls and checks below.
+**Status: complete; deployed December 7, 2026.** Production is on reviewed commit
+`8dccdbe`, schema `0005`, checkpoint `resumed`. The one-time cutover must not be
+repeated. Routine updates follow [deployment guidance](deployment.md#updates).
+
+### Production cutover result
+
+The live unversioned database matched the rehearsed layout. Independent row
+fingerprints approved adoption of a fresh frozen copy into exact `0001`, allowing
+only the two known null-tag normalizations and archiving the legacy app-state row.
+A second independent gate verified the actual `0004` baseline against `0005`:
+8,750 completed listens, 2,990 memberships, 2,278 albums and all 10 profile UUIDs
+survived; 347,536 canonical song events were retained, 122,172 protected from
+completion. The 60 incomplete old progress rows were archived/reset as approved.
+Integrity and foreign-key checks passed. All 7,724 media files were restored and
+matched by SHA-256. Public API/assets and browser history checks passed; API and
+tracking timer resumed. Downtime was approximately 27 minutes.
+
+CT105's primary disk was expanded from 16 to 32 GiB with user approval. The old
+checkout's directory ownership was repaired after preserving partial checkout
+state. Bash was used for the non-executable script, and public build permissions
+were repaired without changing private file permissions. The follow-up hardens
+those two script behaviors. No database/model changes were required.
+
+Complete private recovery artifacts, checksums, status and independent gate
+reports: `/mnt/proxmox-usb-backup/albumary-cutover-20261207/` on the NUC.
+Earlier rehearsal limits below describe evidence available at those dates;
+production verification supersedes their incomplete media/cutover checks.
 
 ### December 6 isolated rehearsal
 
@@ -603,8 +626,8 @@ Private aggregate reports, input hashes, selected-row provenance and the
 pre-import snapshot are under
 `/mnt/proxmox-usb-backup/albumary-phase6-rehearsal-20261206/` on the NUC.
 The full backlog was not resolved and a real legacy-overlap conflict was not
-observed. Full matched artwork restoration remains before deployment. Public
-and direct write ingress must remain gated during the actual cutover.
+observed. The later production cutover verified full artwork restoration. Public and direct
+write ingress were gated through migration and verification, then restored.
 
 | Step | Work | Required evidence |
 | --- | --- | --- |

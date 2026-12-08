@@ -10,11 +10,27 @@ This section is the handoff for a human or a new AI session. Read the detailed
 [cutover commands](#listening-model-cutover-to-0005) in this same file before
 running them. The implementation history is not needed to perform the upgrade.
 
-**Current state:** implementation and isolated rehearsals passed; production has
-not been upgraded. Merge the reviewed PR into `main` first. There is no automatic
-deployment on merge. Production is expected at Alembic `0001`; verify this rather
-than assuming the old backup's revision. That backup was unversioned and needed
-separate adoption. Do not stamp an unknown database.
+**Current state: cutover completed December 7, 2026.** Production runs reviewed
+commit `8dccdbe` at Alembic `0005`, with checkpoint `resumed`. Do not rerun the
+one-time prepare/verify/resume sequence. Future updates use [Updates](#updates).
+There is no automatic deployment on merge.
+
+The live database was unversioned, not `0001`. Its schema matched the rehearsed
+snapshot: a fresh frozen copy was reconciled into exact `0001` and independently
+row-checked before installation. The subsequent migration preserved 8,750
+historical listens and 2,990 memberships. The full artwork restore matched all
+7,724 files (4,092,912,153 bytes). API, timer, public assets and browser history
+checks passed. The outage was approximately 27 minutes. Recovery artifacts and
+independent gate reports are private on the NUC:
+`/mnt/proxmox-usb-backup/albumary-cutover-20261207/`.
+
+CT105 was expanded from 16 to 32 GiB with approval. Old code-directory ownership
+blocked the initial checkout; that partial state was archived before repair.
+The reviewed script lacked its executable bit and was run through Bash during
+cutover. A restrictive build umask also produced unreadable static files; their
+public permissions were repaired. The follow-up makes the script executable and
+limits `umask 022` plus permission repair to public frontend output. Configuration,
+databases and recovery artifacts must retain their private permissions.
 
 **Scope:** a planned outage is acceptable, along with restarting incomplete album
 progress and a small listening-data gap if recovery is needed. Existing completed
@@ -42,8 +58,8 @@ Record its absolute path. Create the bundle while **all writers are stopped**:
 - The old full Git commit ID and a code archive; preserve the old frontend build
   and Python environment as well, so rollback does not depend on rebuilding them.
 - A complete copy/archive of configured `MEDIA_DIR`, including artwork. Check
-  extracted file counts/checksums. A single restored image has been rehearsed;
-  a complete media restore still needs verification.
+  extracted file counts/checksums. The full production media restore was verified during cutover; verify each
+  fresh recovery copy rather than relying on that historical result.
 - Protected configuration, including `.env`, and any pre-existing checkpoint
   directory. Keep permissions private; never paste credentials into chat/Git.
 - A short manifest: paths, code revision, archive checksums and validation results.
@@ -402,7 +418,7 @@ Alembic environment.
    scheduling production. Take a new backup or reconcile subsequent writes
    before restoring once new records have been admitted.
 
-See the [implementation plan](listening-data-model-implementation-plan.md#6-rehearse-the-complete-feature-and-prepare-deployment). No production cutover has been performed.
+See the [implementation plan](listening-data-model-implementation-plan.md#6-rehearse-the-complete-feature-and-prepare-deployment). The production cutover completed December 7, 2026; retain this sequence as historical recovery guidance, not a routine deployment command.
 
 ## Checks
 

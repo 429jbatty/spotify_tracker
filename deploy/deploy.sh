@@ -141,7 +141,12 @@ main() {
 
     stage="building the frontend"
     echo "==> Building frontend"
-    run_as_repo_owner "cd frontend && npm run build"
+    # Operators may use umask 077 for private backups. Only public build output
+    # needs broader access; also repair dist directories left by an earlier build.
+    run_as_repo_owner 'cd frontend &&
+        umask 022 && npm run build &&
+        find dist -type d -exec chmod 0755 {} + &&
+        find dist -type f -exec chmod 0644 {} +'
 
     if [[ "$mode" == prepare ]]; then
         stage="capturing the cutover baseline"
