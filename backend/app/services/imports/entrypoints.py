@@ -140,6 +140,8 @@ def _acquire_import_session(session: Session, import_session_id: int):
     factory = _handler_for(row) if row is not None else None
     if factory is None:
         raise KeyError("Import receipt not found.")
+    set_fields(user_id=row.user_id, source_id=row.id, source_provider=row.provider,
+               source_transport=row.transport)
     if row.import_status in ("completed", "failed"):
         current_operation().outcome = "no_work"
         return receipt_summary(row), None, ()

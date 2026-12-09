@@ -1,6 +1,6 @@
 # Operation observability implementation plan
 
-**Status:** implemented; preparing PR. Backend rollout remains separate. Development Grafana verified. Worktree:
+**Status:** implemented and reviewed; PR preparation complete. Backend rollout remains separate. Development Grafana verified. Worktree:
 `codex/sync-import-observability`, based on `5759099`. Existing dashboard edits
 repair stale import queries.
 
@@ -100,7 +100,9 @@ scope. Use exact-match text filters for operation/receipt/profile IDs; links car
 environment and sufficient time range. Distinguish no samples from zero. Prototype
 bounded start/finish matching by ID; window boundaries/log loss are not job state.
 Use terminal summaries for aggregates and avoid counting compatibility events twice.
-Keep only environment, workflow and outcome visible in the toolbar. Application
+Keep environment, workflow, outcome and an optional Profile ID visible in the toolbar.
+Profile filtering includes only explicitly attributed work; shared matching runs
+without a singular profile are excluded. Application
 warnings remain available through a scoped Explore link. See the runbook for
 the implemented layout; omit percentile trends until comparable samples justify them.
 
@@ -140,3 +142,29 @@ and real dashboard validation. This is a task assessment, not a capability guara
 Add tracing later if investigations repeatedly need exact call order, parallel
 critical paths, or cross-service timelines; consider metrics if log queries become
 unsuitable for frequent alerts or long-range trends.
+
+## Final validation and rollout
+
+- `make test` passes 418 tests, including real SQLite regressions for summary
+  profile attribution and no-work import identity.
+- Isolated development exercised actual HTTP sync/import routes, real worker
+  threads, scheduled polling, matching outage/retry and successful owner refresh.
+  Provider boundaries were mocked; zero live HTTP attempts. Seven source events
+  belonged to profile 1, none to profile 2; refresh preserved its completed listen.
+- Production JSON formatting produced 362 records (19 terminal attempts), maximum
+  1,301 bytes. Optional development Alloy forwarded these to Loki; Grafana
+  overview/profile filter and operation detail were checked against real output.
+- Dashboard queries passed with All, blank, a known profile and an absent profile.
+  Provider detail labels are rendered in Grafana to keep query URLs within the
+  deployed reverse proxy limit. Independent reviews found no remaining blockers.
+
+Backend deployment remains separate. After merge, use the normal deployment
+procedure; watch one sync and a small import in production, including matching,
+then verify terminal counts, source/profile attribution and database/API timing
+against the application result. The dashboard is already provisioned but new
+operation panels require this backend version to populate. Operator commands
+require opt-in stderr collection. Disable new telemetry with
+`ALBUMARY_OPERATION_LOGGING_ENABLED=false` in both API and worker service
+environments and restart through the normal procedure if needed. Existing logs
+continue. Revert/redeploy the application commit for a full rollback; restore
+the prior dashboard JSON and rerun `update-dashboard.sh` for dashboard rollback.

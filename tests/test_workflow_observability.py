@@ -15,6 +15,31 @@ from tests.test_operation_observability import events, finished
 
 
 class WorkflowObservabilityTests(ListeningIngestionFixture):
+    def test_sync_summaries_keep_final_profile_after_inner_context_restores(self):
+        self.connect()
+        provider = Mock()
+        provider.account_id.return_value = 'spotify-fixture'
+        provider.fetch_recent_plays.return_value = [poll_play('Song')]
+        with events() as logs, patch.object(spotify, 'create_user_spotify_client', return_value=provider):
+            spotify.sync_owned_spotify(self.profile, open_session=self.sessions)
+        terminal = finished(logs, 'acquisition')[0]
+        summaries = [row for row in logs if row['event'].endswith('_summary')
+                     and row['operation_id'] == terminal['operation_id']]
+        self.assertTrue(summaries)
+        for row in summaries:
+            self.assertEqual(row['user_id'], self.profile.profile_id)
+            self.assertEqual(row['source_id'], terminal['source_id'])
+
+    def test_completed_import_no_work_keeps_known_profile_and_source(self):
+        receipt, _ = self.queue_zip([zip_play('Song')])
+        self.run_import(receipt.import_session_id)
+        with events() as logs:
+            self.run_import(receipt.import_session_id)
+        terminal = finished(logs, 'acquisition')[0]
+        self.assertEqual(terminal['outcome'], 'no_work')
+        self.assertEqual(terminal['user_id'], self.profile.profile_id)
+        self.assertEqual(terminal['source_id'], receipt.import_session_id)
+
     def test_sync_failure_after_commit_keeps_effects_and_failing_stage(self):
         self.connect()
         provider = Mock()

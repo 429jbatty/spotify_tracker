@@ -168,8 +168,11 @@ def operation(operation_type, *, trigger=None, **fields):
         finally:
             try:
                 elapsed = round((time.perf_counter() - started) * 1000, 3)
-                for (family, dims), values in op.summaries.items():
-                    emit(f"operation_{family}_summary", outcome=op.outcome, **dict(dims), **dict(values))
+                # Inner workflow scopes may already have restored older context.
+                # Summaries belong to the operation's final known identity.
+                with bound_contextvars(**{key: op.fields.get(key) for key in _IDENTITY}):
+                    for (family, dims), values in op.summaries.items():
+                        emit(f"operation_{family}_summary", outcome=op.outcome, **dict(dims), **dict(values))
                 emit("operation_finished", **{**op.fields, **dict(op.counters),
                      "outcome": op.outcome, "duration_ms": elapsed})
             except Exception:

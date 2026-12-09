@@ -109,13 +109,17 @@ sensitive application output and should remain outside the repository.
 
 [Albumary Operations](grafana/dashboards/albumary-operations.json) keeps the
 `albumary-operations` UID and opens on **Overview**. **Environment**,
-**Workflow**, **Outcome**, and the Grafana time picker control the summary views.
+**Workflow**, **Outcome**, **Profile ID**, and the Grafana time picker control the summary views.
 
 - **Overview** shows workflow outcomes, recent runs that need attention, new
   plays saved by source, and observed album-matching decisions. Hover over the
   outcome bars for counts. Use **Show all recent runs** to find successful or
   cancelled attempts. Expand **Matching details and reading guide** for reasons
   matching was deferred.
+- **Profile ID** accepts an internal ID, **All**, or blank. It filters Overview
+  and Performance to explicitly attributed work. Shared multi-profile matching
+  runs have no single profile and are excluded when an ID is selected. Exact-ID
+  details remain independent of summary filters.
 - **Performance** shows individual finished-run durations and measured totals
   for steps, external services, and database work. Expand **Compare runs by
   source or trigger** to narrow the cohort to work such as scheduled Spotify sync
