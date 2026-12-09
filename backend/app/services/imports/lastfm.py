@@ -2,6 +2,9 @@
 
 from dataclasses import dataclass
 
+from backend.app.observability import observed, stage, count
+from backend.app.observability.measurements import measured
+
 from sqlalchemy.orm import Session
 
 from backend.app.authorization import AuthorizedProfile
@@ -54,6 +57,7 @@ def _trusted_boundary(session, user_id, account_key):
     return IngestionSourceRepository(session).lastfm_watermark(user_id, account_key)
 
 
+@observed("import_preview", context=lambda profile, sessions, request: {"user_id": profile.profile_id, "source_provider": "lastfm", "source_kind": "import", "source_transport": "poll"})
 def preview_import(profile: AuthorizedProfile, sessions: SessionFactory,
                    request: ImportPreviewRequest) -> ImportPreviewResponse:
     """Preview valid/unresolved plays without writing or contacting MusicBrainz.
@@ -65,45 +69,52 @@ def preview_import(profile: AuthorizedProfile, sessions: SessionFactory,
     """
     username = _username(request)
     account_key = username.casefold()
-    with sessions() as session:
-        user = read_profile_snapshot(session, profile)
-        boundary = _trusted_boundary(session, user.id, account_key)
+    with stage("read_snapshot", detail=True):
+        with sessions() as session:
+            user = read_profile_snapshot(session, profile)
+            boundary = _trusted_boundary(session, user.id, account_key)
 
-    result = fetch_lastfm_recent_tracks(
-        username, lastfm_api_key(), iso_time(boundary) if boundary is not None else None,
-        max_pages=5, max_rows=1000,
-    )
+    with stage("fetch_source", detail=True):
+        result = fetch_lastfm_recent_tracks(
+            username, lastfm_api_key(), iso_time(boundary) if boundary is not None else None,
+            max_pages=5, max_rows=1000,
+        )
     now_us = utc_us()
     summary = empty_summary()
     summary.total_rows = result.total_available if result.total_available is not None else len(result.rows)
     preview = []
     seen = set()
-    with sessions() as session:
-        user = read_profile_snapshot(session, profile)
-        events = SongEventRepository(session)
-        for raw in result.rows:
-            item = _validate_scrobble(parse_scrobble(raw, account_key=account_key), now_us)
-            if not isinstance(item, AcceptedPlay):
-                if item.reason is SkipReason.INVALID:
-                    summary.failed_rows += 1
-                continue
-            moment = item.original.listened_at_us
-            key = (moment, item.identity_key())
-            duplicate = key in seen or events.playback_exists(user.id, *key)
-            seen.add(key)
-            if duplicate:
-                summary.duplicate_rows += 1
-            else:
-                summary.new_event_rows += 1
-                summary.missing_album_rows += item.release_name is None
-            if len(preview) < 100:
-                preview.append(ImportPreviewRow(
-                    listened_at=iso_time(moment), artist=item.artist, album=item.release_name, track=item.title,
-                    source_label="lastfm", status="duplicate" if duplicate else "pending",
-                    status_detail="This scrobble is already stored." if duplicate else "Ready to acquire.",
-                ))
+    with stage("prepare_source", detail=True):
+        with sessions() as session:
+            user = read_profile_snapshot(session, profile)
+            events = SongEventRepository(session)
+            for raw in result.rows:
+                item = _validate_scrobble(parse_scrobble(raw, account_key=account_key), now_us)
+                if not isinstance(item, AcceptedPlay):
+                    if item.reason is SkipReason.INVALID:
+                        summary.failed_rows += 1
+                    continue
+                moment = item.original.listened_at_us
+                key = (moment, item.identity_key())
+                duplicate = key in seen or events.playback_exists(user.id, *key)
+                seen.add(key)
+                if duplicate:
+                    summary.duplicate_rows += 1
+                else:
+                    summary.new_event_rows += 1
+                    summary.missing_album_rows += item.release_name is None
+                if len(preview) < 100:
+                    preview.append(ImportPreviewRow(
+                        listened_at=iso_time(moment), artist=item.artist, album=item.release_name, track=item.title,
+                        source_label="lastfm", status="duplicate" if duplicate else "pending",
+                        status_detail="This scrobble is already stored." if duplicate else "Ready to acquire.",
+                    ))
     summary.valid_rows = summary.new_event_rows + summary.duplicate_rows
     summary.unresolved_rows = summary.new_event_rows
+    count("source_rows_seen", len(result.rows))
+    count("preview_new_rows", summary.new_event_rows)
+    count("preview_duplicate_rows", summary.duplicate_rows)
+    count("preview_invalid_rows", summary.failed_rows)
     return ImportPreviewResponse(
         source="lastfm", source_user_id=username, session_name=request.session_name, summary=summary, rows=preview,
     )
@@ -192,24 +203,28 @@ class LastfmImport:
             snapshot = change_progress(session, snapshot, now_us=utc_us(), phase="fetching")
             boundary = _trusted_boundary(session, snapshot.user_id, account_key)
 
-        result = self.fetch(
-            username, lastfm_api_key(), LastfmRange(boundary).request_boundary(),
-        )
-        now_us = utc_us()
-        prepared = [_validate_scrobble(self.parse(raw, account_key=account_key), now_us) for raw in result.rows]
-        high = max((item.original.listened_at_us for item in prepared if isinstance(item, AcceptedPlay)), default=boundary)
-        if high is not None and boundary is not None:
-            high = max(high, boundary)
+        with stage("fetch_source", detail=True):
+            result = self.fetch(
+                username, lastfm_api_key(), LastfmRange(boundary).request_boundary(),
+            )
+        count("source_rows_seen", len(result.rows))
+        with stage("prepare_source", detail=True):
+            now_us = utc_us()
+            prepared = [_validate_scrobble(self.parse(raw, account_key=account_key), now_us) for raw in result.rows]
+            high = max((item.original.listened_at_us for item in prepared if isinstance(item, AcceptedPlay)), default=boundary)
+            if high is not None and boundary is not None:
+                high = max(high, boundary)
 
         # The acquired marker and all raw rows have one commit. Recovery can detect
         # that marker without interpreting the import's overall terminal status.
-        with listening_write(session):
-            staged = self.writer(
-                session, snapshot, AcquisitionBatch(prepared), now_us=now_us,
-                checkpoint=LastfmRange(high).checkpoint(),
-                progress={"phase": "acquired", "source_rows_reported": result.total_available}, import_status="running",
-            )
-            return staged
+        with stage("persist_acquisition", detail=True):
+            with listening_write(session):
+                staged = self.writer(
+                    session, snapshot, AcquisitionBatch(prepared), now_us=now_us,
+                    checkpoint=LastfmRange(high).checkpoint(),
+                    progress={"phase": "acquired", "source_rows_reported": result.total_available}, import_status="running",
+                )
+                return staged
 
     def release_artifact(self, receipt):
         """Complete the cleanup step for a receipt with no local artifact.

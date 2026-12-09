@@ -20,6 +20,8 @@ maintenance.
 - `backend/app/services/`: app services for Spotify tracking/OAuth, artwork
   cache, imports, profile library actions, public activity, and user administration.
 - `backend/app/jobs/`: scheduled or manual tracking entrypoints.
+- `backend/app/observability/`: generic attempt context, bounded timing/counter
+  summaries and committed-effect observation. See [Logging](logging.md#operation-measurements).
 
 ## Services
 

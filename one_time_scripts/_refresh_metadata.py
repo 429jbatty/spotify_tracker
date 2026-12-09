@@ -7,6 +7,7 @@ from pathlib import Path
 from backend.app.config import get_settings
 from backend.app.job_database import job_session_factory
 from backend.app.logging_config import configure_logging
+from backend.app.observability import observed, stage, set_fields, count
 from backend.app.services.metadata import entrypoints as refresh
 
 # Edit these values, then run:
@@ -108,11 +109,13 @@ def _configured_selections(session, profile):
             yield selection, spotify_url
 
 
+@observed("metadata_refresh_batch", trigger="operator")
 def refresh_configured_albums(user_slug: str):
     results = []
     with job_session_factory() as sessions:
         with sessions() as session:
             profile = refresh.pin_operator_profile(session, user_slug)
+            set_fields(user_id=profile.id)
             if REFRESH_ALL:
                 planned = [(selection, None) for selection in refresh.select_operator_library(session, profile)]
             else:
@@ -122,6 +125,7 @@ def refresh_configured_albums(user_slug: str):
             if isinstance(selection, SelectionFailure):
                 if not CONTINUE_ON_ERROR:
                     raise selection.error
+                count("refresh_selection_failed_count")
                 results.append(selection.result)
                 continue
             try:
@@ -131,8 +135,10 @@ def refresh_configured_albums(user_slug: str):
                     raise
                 failed = _failure(selection.target.album_key, selection.artist, selection.title, exc)
                 failed.album_id = selection.target.album_id
+                count("refresh_failed_album_count")
                 results.append(failed)
             else:
+                count("refresh_succeeded_album_count")
                 record = result.record
                 results.append(RefreshResult(
                     record["album_key"], record["artist"], record["name"], True,

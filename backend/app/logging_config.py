@@ -4,6 +4,7 @@ import re
 import sys
 
 import structlog
+from backend.app.observability.limits import bound_event
 
 # These expressions are a best-effort safety net for formatted messages and
 # exception text from external libraries. Avoid logging secrets in the first place.
@@ -62,6 +63,7 @@ def configure_logging() -> None:
             structlog.processors.StackInfoRenderer(),
             structlog.processors.format_exc_info,
             _sanitize_event,
+            bound_event,
             structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
         ],
         wrapper_class=structlog.stdlib.BoundLogger,

@@ -88,8 +88,12 @@ class DiagnosticLoggingTests(unittest.TestCase):
         with patch.object(tracking_spotify.SpotifyPoll, '_acquire', side_effect=SpotifyException(429, -1, 'rate limit')), capture_logs() as events:
             with self.assertRaises(TrackingFailed):
                 tracking_spotify.sync_owned_spotify(AuthorizedProfile(1, 'uuid', 'fixture', 1), open_session=nullcontext)
-        self.assertEqual(len(events), 1)
-        self.assertEqual((events[0]['event'], events[0]['failure_category'], events[0]['status_code']), ('spotify_sync_failed', 'rate_limited', 429))
+        failures = [event for event in events if event['event'] == 'spotify_sync_failed']
+        self.assertEqual(len(failures), 1)
+        self.assertEqual((failures[0]['failure_category'], failures[0]['status_code']), ('rate_limited', 429))
+        terminal = next(event for event in events if event['event'] == 'operation_finished')
+        self.assertEqual((terminal['failure_category'], terminal['status_code'], terminal['error_type']),
+                         ('rate_limited', 429, 'SpotifyException'))
 
     def test_musicbrainz_exhausted_retries_emit_once(self):
         operation = Mock(side_effect=musicbrainzngs.NetworkError('secret'))

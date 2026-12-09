@@ -5,6 +5,7 @@ from spotipy.cache_handler import MemoryCacheHandler
 from spotipy.oauth2 import SpotifyOAuth
 
 from backend.app.config import get_settings
+from backend.app.observability.measurements import remote
 
 
 RECENT_PLAY_LIMIT = 50
@@ -31,6 +32,7 @@ def create_spotify_oauth(*, show_dialog: bool = False) -> SpotifyOAuth:
     )
 
 
+@remote("spotify", "refresh_token")
 def create_user_spotify_client(refresh_token: str) -> "SpotifyUserClient":
     token_info = create_spotify_oauth().refresh_access_token(refresh_token)
     return SpotifyUserClient(Spotify(auth=token_info["access_token"]))
@@ -40,6 +42,7 @@ class SpotifyUserClient:
     def __init__(self, spotify: Spotify):
         self.spotify = spotify
 
+    @remote("spotify", "account_identity")
     def account_id(self) -> str:
         """Read the provider account bound to the currently refreshed token."""
         account_id = self.spotify.current_user().get("id")
@@ -47,6 +50,7 @@ class SpotifyUserClient:
             raise ValueError("Spotify did not return a usable account identity.")
         return account_id
 
+    @remote("spotify", "recent_plays")
     def fetch_recent_plays(self) -> list[dict]:
         """Read one native page without mutating source timestamps or payloads."""
         results = self.spotify.current_user_recently_played(limit=RECENT_PLAY_LIMIT)

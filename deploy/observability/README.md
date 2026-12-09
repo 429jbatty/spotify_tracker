@@ -107,17 +107,44 @@ sensitive application output and should remain outside the repository.
 
 ## Grafana dashboard
 
-Grafana provisions the [Albumary Operations dashboard](grafana/dashboards/albumary-operations.json)
-with native **Overview**, **User activity**, and **Diagnostics** tabs. The
-existing `albumary-operations` UID and URL are unchanged. Environment, time
-range, and optional Grafana filters are shared; the activity and diagnostic text
-filters are scoped to their respective tabs.
+[Albumary Operations](grafana/dashboards/albumary-operations.json) keeps the
+`albumary-operations` UID and opens on **Overview**. **Environment**,
+**Workflow**, **Outcome**, and the Grafana time picker control the summary views.
 
-The dashboard uses Grafana's v2 resource format and requires Grafana 13 or newer.
-The central homelab Grafana file provider reads it from its dedicated Albumary
-dashboard directory, prevents UI saves, and retains the database copy if the
-file disappears. Its `albumary-loki` datasource UID is part of the dashboard
-contract and must remain unchanged.
+- **Overview** shows workflow outcomes, recent runs that need attention, new
+  plays saved by source, and observed album-matching decisions. Hover over the
+  outcome bars for counts. Use **Show all recent runs** to find successful or
+  cancelled attempts. Expand **Matching details and reading guide** for reasons
+  matching was deferred.
+- **Performance** shows individual finished-run durations and measured totals
+  for steps, external services, and database work. Expand **Compare runs by
+  source or trigger** to narrow the cohort to work such as scheduled Spotify sync
+  or Spotify ZIP import. Source-specific cohorts omit runs without a single
+  recorded source. Saved links can also set `var-workflow_source`,
+  `var-workflow_kind`, `var-workflow_trigger`, and `var-workflow_transport`.
+  Use similar work sizes and outcomes when comparing durations. Step, service, and database measurements can overlap. Expand **External calls,
+  waits and lookup reuse** for provider counters, waits, and separate cache populations.
+- **Run details** appears when an exact Run ID, import receipt, or profile ID is
+  selected. Click a **Run ID** to inspect its terminal result, saved changes,
+  steps, timeline, and related runs. A run is one attempt. A retry gets a new
+  Run ID and keeps the same import receipt. **No finish observed in this window**
+  describes the available logs. Widen the time window to look for more events.
+  Use **Raw logs** or **Open raw run logs** for structured event details.
+- **Application warnings** opens Explore with a time- and environment-scoped
+  query covering HTTP errors, access, artwork and other application warnings.
+
+The charts summarize observed events. New plays are successfully committed
+source-event deltas, including batches saved before a later failure. Matching
+decisions can repeat across attempts. Current queue size and application
+health require separate runtime signals. Production logs are retained for 30
+days and development logs for three days. Standalone maintenance command output
+requires explicit collection.
+
+### Provisioning
+
+The dashboard uses Grafana's v2 resource format and requires Grafana 13 or
+newer. The central file provider prevents UI saves and retains the database
+copy if the file disappears. Its datasource UID is `albumary-loki`.
 
 Update the file from a checkout with SSH access to the Proxmox host:
 
@@ -125,18 +152,27 @@ Update the file from a checkout with SSH access to the Proxmox host:
 ./deploy/observability/update-dashboard.sh PROXMOX_SSH_HOST GRAFANA_CT_ID
 ```
 
-For this homelab, the arguments are `nuc 108`. The script validates the v2
-resource and UID, then replaces the file atomically in CT `108`'s dedicated
-Albumary dashboard directory. Grafana polls for updates every 30 seconds. This
-requires the central Grafana's `albumary-loki` datasource and Albumary dashboard
-provider to be installed first. To roll back, restore an earlier dashboard file
+For this homelab, use `nuc 108`. The script validates the v2 resource and UID
+and replaces the file atomically in CT `108`'s dedicated dashboard directory.
+Grafana polls for updates every 30 seconds. The datasource and dashboard
+provider must already exist. To roll back, restore an earlier dashboard file
 in the checkout and rerun the script.
 
-Select **Environment** and a time range to inspect events. Counts represent
-observed log events, not live health, unique incidents, or guaranteed audit
-records. Production logs retain 30 days; development logs retain three days and
-can contain simulated validation events. Use Explore for full event details.
-Standalone maintenance command output is not collected by default.
+### Development example
+
+Start the optional development collector, then run:
+
+```sh
+python -m scripts.observability_demo 2>> "$ALBUMARY_LOG_DIR/worker.log"
+```
+
+The command prints the example run ID and individual operation IDs. It uses
+mocked providers and an in-memory SQLite database. Select **development** in
+Grafana and add `var-validation_run=PRINTED_RUN_ID` to isolate the example run.
+The scenarios cover collection, partial failure and recovery, matching,
+metadata refresh, and a demo-only housekeeping job. Timings are illustrative.
+Operator command output requires the same explicit development file forwarding
+or a separately configured journal collector.
 
 ## Verify and update
 

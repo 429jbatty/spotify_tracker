@@ -4,6 +4,9 @@ This is the application logging guide for contributors and agents. For setup,
 service management, access, and recovery, see the
 [observability runbook](../deploy/observability/README.md).
 
+For the provider-neutral operation logging and Grafana implementation plan,
+see the [implementation plan](operation-observability-implementation.md). The plan separates implementation gates from deployment verification.
+
 ## Status and infrastructure
 
 The API and worker configure structlog and Python logging to emit JSON lines.
@@ -92,6 +95,47 @@ the source, canonical intent, outcome, and confidence when a match is returned.
 The MusicBrainz client emits one
 `musicbrainz_request_failed` warning when a Cover Art Archive request exhausts
 its network retries. This warning omits the original query and provider payload.
+
+## Operation measurements
+
+`backend/app/observability/` provides provider-neutral `operation`, `stage`,
+`provider_call`, `wait`, and bounded counters. It does not import feature services.
+An operation is one attempt, with a new UUID; import receipts remain stable across
+attempts. Acquisition, metadata resolution, and refresh have separate outcomes.
+Mixed-source resolution omits singular origin fields; `caused_by_operation_id`
+links the initiating attempt when known. Import threads receive context explicitly.
+
+Schema v1 emits `operation_started`, `operation_finished`, coarse stage boundaries,
+throttled committed progress, and bounded `operation_*_summary` rows for stages,
+providers, statement categories, caches and resolution reasons. Terminal records
+include elapsed time and committed-effect counts. Query `operation_finished` for
+attempt totals; compatibility events remain and must not be counted a second time.
+Repeated stages/queries aggregate in memory, with no per-row info logs. New records
+are limited to 16 KiB after context merging/redaction and optional detail is omitted
+with `detail_truncated=true`. New IDs remain JSON fields, never Loki stream labels. Set
+`ALBUMARY_OPERATION_LOGGING_ENABLED=false` to disable new operation records and
+measurements while retaining existing application logs; this also supports
+controlled overhead comparisons.
+
+Acquisition counters are attempt deltas recorded after successful transaction exit;
+`receipt_total_*` fields are cumulative and must not be summed across attempts.
+Status-only writes are not acquisition checkpoints. A failed attempt can retain
+prior committed batches. Commit-exit exceptions record unknown checkpoint state
+without querying/retrying writes; logs can undercount a crash after commit. Pending
+metadata decisions are counted separately from resolved events and completed listens.
+
+Statement timings measure cursor execution, not row counts or complete DB latency.
+Lock-acquisition, pool checkout, flush and transaction-exit timings are distinct.
+Stage, provider and database durations overlap and are not additive. Opaque SDK
+retries remain unmeasured HTTP attempts; explicit HTTP attempts and waits are
+separate. Durable cache summaries describe stored envelope freshness/status, policy
+summaries describe usable results, and memo summaries describe in-pass reuse.
+
+Manual/scheduled Spotify, import dispatch/preview/acquisition, standalone retained
+resolution and owner/operator refresh use this contract. A scheduler pass can resolve
+retained work without any connected source. Operator command JSON goes to stderr;
+it requires opt-in collection as described in the observability runbook. A missing
+terminal log means “no terminal observed,” not a durable active/failed job state.
 
 ## Bind context to a unit of work
 

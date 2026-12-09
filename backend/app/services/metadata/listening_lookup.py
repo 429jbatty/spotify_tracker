@@ -6,6 +6,7 @@ import hashlib
 import re
 
 from backend.app.clients import musicbrainz as mb
+from backend.app.observability import count, cache_lookup
 from backend.app.database.repositories.listening_catalog_repository import CacheCandidate
 from backend.app.services.listening.plays import stable_key
 
@@ -60,13 +61,18 @@ class BatchBudget:
         key = operation, args, tuple(sorted(kwargs.items()))
         if key not in self.results:
             if not self.remaining:
+                count("metadata_budget_deferred_count")
                 raise LookupDeferred("batch_budget")
             self.remaining -= 1
+            count("metadata_budget_used_count")
+            cache_lookup("provider_pass_memo", "miss")
             try:
                 value = operation(*args, **kwargs)
             except mb.MetadataUnavailable as exc:
                 value = exc
             self.results[key] = value
+        else:
+            cache_lookup("provider_pass_memo", "memo_hit")
         result = self.results[key]
         if isinstance(result, mb.MetadataUnavailable):
             raise result
@@ -287,15 +293,18 @@ class ListeningAlbumLookup:
         key = stable_key(["spotify-album-v2", context.spotify_album])
         cached = self.catalog("cache", "provider_album", key)
         if cached and cached.status == "no_match" and cached.current(self.now_us):
+            cache_lookup("provider_album_policy", "usable_negative")
             return None
         if cached and cached.status == "verified" and cached.album_id and cached.result == {}:
             album = self.catalog("album", cached.album_id)
             group = album.group if album else None
             if group and _provider_plausible(group, None, context):
+                cache_lookup("provider_album_policy", "usable_positive")
                 return group["id"], cached.release_mbid
             # Some provider titles differ from the canonical group and its aliases.
             release = self._release(cached.release_mbid) if cached.release_mbid else None
             if group and _provider_plausible(group, release, context):
+                cache_lookup("provider_album_policy", "usable_positive")
                 return group["id"], cached.release_mbid
             raise IdentityConflict("provider_album_metadata_conflict")
 
@@ -440,9 +449,11 @@ class ListeningAlbumLookup:
                 return local
         if existing and existing.current(self.now_us):
             if existing.status == "no_match" and existing.result == {}:
+                cache_lookup("text_search_policy", "usable_negative")
                 return local
             entries = existing.candidates()
             if entries:
+                cache_lookup("text_search_policy", "usable_candidates")
                 verified = [self._known_group(candidate.group_mbid) for candidate in entries]
                 return _context_candidates(_unique_groups([*verified, *local]), context, vetted=True)
 

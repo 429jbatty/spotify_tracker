@@ -2,12 +2,16 @@
 
 import logging
 import threading
+import time
 import uuid
 from pathlib import Path
 
 import structlog
 from fastapi import APIRouter, File, HTTPException, UploadFile, status
-from structlog.contextvars import bound_contextvars
+from structlog.contextvars import bound_contextvars, get_contextvars
+
+from backend.app.observability import observed, current_operation, set_fields
+from backend.app.observability.measurements import measured
 
 from backend.app.config import get_settings
 from backend.app.database.engine import SessionFactory
@@ -32,8 +36,8 @@ SPOTIFY_ZIP_CONTENT_TYPES = {
 }
 
 
-def _run_import_background_worker(import_session_id: int, session_factory: SessionFactory) -> None:
-    with bound_contextvars(import_session_id=import_session_id):
+def _run_import_background_worker(import_session_id: int, session_factory: SessionFactory, context=None) -> None:
+    with bound_contextvars(import_session_id=import_session_id, **(context or {})):
         try:
             with session_factory() as session:
                 import_service.run_import_session(session, import_session_id)
@@ -43,9 +47,14 @@ def _run_import_background_worker(import_session_id: int, session_factory: Sessi
 
 
 def _start_import_background_worker(import_session_id: int, session_factory: SessionFactory) -> None:
+    parent = current_operation()
+    bound = get_contextvars()
+    context = {"trigger": bound.get("trigger", "import"), "request_id": bound.get("request_id"),
+               "caused_by_operation_id": parent.operation_id if parent else None,
+               "dispatch_started_monotonic": time.perf_counter()}
     thread = threading.Thread(
         target=_run_import_background_worker,
-        args=(import_session_id, session_factory),
+        args=(import_session_id, session_factory, context),
         daemon=True,
     )
     thread.start()
@@ -56,7 +65,8 @@ def resume_interrupted_imports(session_factory: SessionFactory) -> None:
         import_session_ids = import_service.resumable_import_session_ids(session)
     for import_session_id in import_session_ids:
         logger.info("Auto-resuming import session %s.", import_session_id)
-        _start_import_background_worker(import_session_id, session_factory)
+        with bound_contextvars(trigger="recovery"):
+            _start_import_background_worker(import_session_id, session_factory)
 
 
 @router.post("/preview", response_model=ImportPreviewResponse)
@@ -74,6 +84,7 @@ def preview_user_import(
 
 
 @router.post("/commit", response_model=ImportCommitResponse)
+@observed("import_dispatch", trigger="import", context=lambda session, session_factory, profile, request: {"user_id": profile.profile_id, "source_provider": "lastfm", "source_kind": "import", "source_transport": "poll"})
 def commit_user_import(
     session: AppSession,
     session_factory: AppSessions,
@@ -82,6 +93,7 @@ def commit_user_import(
 ) -> ImportCommitResponse:
     try:
         response = import_service.commit_import(session, profile, request)
+        set_fields(import_session_id=response.import_session_id)
         _start_import_background_worker(response.import_session_id, session_factory)
         return response
     except KeyError as exc:
@@ -91,6 +103,7 @@ def commit_user_import(
 
 
 @router.post("/spotify/upload", response_model=ImportCommitResponse)
+@observed("import_dispatch", trigger="import", context=lambda profile, session_factory, file: {"user_id": profile.profile_id, "source_provider": "spotify", "source_kind": "import", "source_transport": "upload"})
 def upload_spotify_import(
     profile: DetachedOwnedProfile,
     session_factory: AppSessions,
@@ -118,6 +131,7 @@ def upload_spotify_import(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
+    set_fields(import_session_id=response.import_session_id)
     _start_import_background_worker(response.import_session_id, session_factory)
     if response.duplicate_of_import_session_id is not None:
         structlog.get_logger(__name__).warning(
@@ -159,6 +173,7 @@ def list_user_import_logs(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
 
+@measured("store_upload", detail=True)
 def _store_spotify_zip_upload(file: UploadFile) -> Path:
     """Copy a size-limited upload to a unique temporary artifact.
 
