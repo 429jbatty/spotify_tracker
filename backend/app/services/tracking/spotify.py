@@ -213,7 +213,11 @@ class SpotifyPoll:
                 run_due_resolution(session, user_id=profile.profile_id, preferred_ids=acquired.event_ids)
         return acquired.counts
 
-    @observed("acquisition", context=lambda self, target: {"source_kind": "connection", "source_provider": "spotify", "source_transport": "poll"})
+    @observed("acquisition", context=lambda self, target: {
+        "source_kind": "connection", "source_provider": "spotify", "source_transport": "poll",
+        "user_id": target.profile_id if isinstance(target, AuthorizedProfile) else target.user_id,
+        "source_id": target.source_id if isinstance(target, ScheduledPollTarget) else None,
+    })
     def _sync(self, target: AuthorizedProfile | ScheduledPollTarget) -> PollAcquisition:
         """Log a Spotify run and sanitize unexpected failures.
 
@@ -230,7 +234,8 @@ class SpotifyPoll:
         set_fields(checkpoint_committed=False)
         started = time.perf_counter()
         with bound_contextvars(
-            sync_run_id=uuid.uuid4().hex, user_id=None, sync_phase="initialize", checkpoint_committed=False,
+            sync_run_id=uuid.uuid4().hex, user_id=current_operation().fields["user_id"],
+            sync_phase="initialize", checkpoint_committed=False,
         ):
             try:
                 result = self._acquire(target)

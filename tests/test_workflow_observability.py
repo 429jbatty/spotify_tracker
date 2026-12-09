@@ -1,6 +1,8 @@
 """Committed workflow effects and resumptions through real SQLite boundaries."""
 from contextlib import ExitStack
 from unittest.mock import Mock, patch
+from structlog.contextvars import bound_contextvars
+from backend.app.services.tracking.models import ScheduledPollTarget
 
 from backend.app.clients import musicbrainz as mb
 from backend.app.clients.spotify_catalog import SpotifyCatalogUnavailable
@@ -15,6 +17,28 @@ from tests.test_operation_observability import events, finished
 
 
 class WorkflowObservabilityTests(ListeningIngestionFixture):
+    def test_initial_sync_read_failure_keeps_manual_and_scheduled_target_profile(self):
+        for target in (self.profile, ScheduledPollTarget(2, 99, 'spotify', 'poll', 'fixture', 1)):
+            expected_profile = target.profile_id if target is self.profile else target.user_id
+            with self.subTest(profile=expected_profile), events() as logs, \
+                 bound_contextvars(user_id=999), \
+                 patch.object(spotify, '_load_snapshot', side_effect=RuntimeError('secret')), \
+                 self.assertRaises(spotify.TrackingFailed):
+                worker = spotify.spotify_poll(self.sessions)
+                worker.sync_owned(target) if target is self.profile else worker.poll(target)
+            terminal = finished(logs, 'acquisition')[0]
+            self.assertEqual(terminal['user_id'], expected_profile)
+            self.assertEqual(terminal['failed_stage'], 'read_snapshot')
+            self.assertEqual(terminal['outcome'], 'failed')
+            self.assertFalse(terminal['checkpoint_committed'])
+            self.assertNotIn('secret', repr(logs))
+            failures = [row for row in logs if row['event'] == 'spotify_sync_failed']
+            self.assertEqual(len(failures), 1)
+            self.assertEqual(failures[0]['user_id'], expected_profile)
+            self.assertEqual(failures[0]['sync_phase'], 'read_snapshot')
+            started = next(row for row in logs if row['event'] == 'operation_started')
+            self.assertEqual(started['user_id'], expected_profile)
+
     def test_sync_summaries_keep_final_profile_after_inner_context_restores(self):
         self.connect()
         provider = Mock()

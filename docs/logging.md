@@ -74,7 +74,10 @@ Name counts for their actual units. In the listening-model acquisition flows
 `import_acquired` reports accepted and duplicate source rows and a bounded pending
 batch count. Durable receipt progress records fixed-category skip counts. Source
 transport failures record the error type without native payloads, artifact paths
-or provider exception text. The Spotify poll workflow emits
+or provider exception text. Spotify attempts bind the known target profile before reading sync state, so
+early failures retain user attribution. The dashboard attention list and run
+summary show Profile ID alongside the recorded failed step/reason.
+The Spotify poll workflow emits
 `spotify_recent_plays_page_full` when all 50 fetched plays may fall on or after
 the saved checkpoint. Sync outcomes include `sync_phase` and
 `checkpoint_committed`. The checkpoint commits accepted plays, counts, cursor

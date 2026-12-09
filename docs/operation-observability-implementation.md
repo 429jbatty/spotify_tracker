@@ -145,8 +145,8 @@ unsuitable for frequent alerts or long-range trends.
 
 ## Final validation and rollout
 
-- `make test` passes 418 tests, including real SQLite regressions for summary
-  profile attribution and no-work import identity.
+- `make test` passes 419 tests, including real SQLite regressions for summary
+  profile attribution, early manual/scheduled Spotify failures and no-work import identity.
 - Isolated development exercised actual HTTP sync/import routes, real worker
   threads, scheduled polling, matching outage/retry and successful owner refresh.
   Provider boundaries were mocked; zero live HTTP attempts. Seven source events

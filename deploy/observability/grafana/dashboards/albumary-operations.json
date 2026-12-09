@@ -249,7 +249,7 @@
                       },
                       "spec": {
                         "editorMode": "code",
-                        "expr": "{app=\"albumary\",environment=\"$environment\"} | json | __error__=\"\" | label_format profile_selected=`{{if or (eq ${profile_filter:doublequote} \"All\") (eq ${profile_filter:doublequote} \"\") (eq .user_id ${profile_filter:doublequote})}}yes{{else}}no{{end}}` | profile_selected=\"yes\" | validation_run_id=~\"${validation_run:regex}\" | event=\"operation_finished\" | operation_type=~\"${workflow_type:regex}\" | outcome=~\"${workflow_outcome:regex}\" | outcome=~\"failed|conflict|deferred\" | label_format workflow=`{{if eq .operation_type \"acquisition\"}}Collect listening data{{else if eq .operation_type \"metadata_resolution\"}}Match listening events{{else if eq .operation_type \"metadata_refresh\"}}Refresh album metadata{{else if eq .operation_type \"import_dispatch\"}}Start an import{{else if eq .operation_type \"import_preview\"}}Preview an import{{else if eq .operation_type \"poll_batch\"}}Check connected accounts{{else if eq .operation_type \"example_maintenance\"}}Housekeeping example{{else}}{{ title (replace \"_\" \" \" .operation_type) }}{{end}}` | label_format result=`{{if eq .outcome \"succeeded\"}}Completed{{else if eq .outcome \"no_work\"}}Nothing new{{else if eq .outcome \"deferred\"}}Work remaining{{else if eq .outcome \"conflict\"}}Needs attention{{else if eq .outcome \"failed\"}}Failed{{else if eq .outcome \"cancelled\"}}Cancelled{{else}}{{ title (replace \"_\" \" \" .outcome) }}{{end}}` | label_format source=`{{if eq .source_provider \"spotify\"}}Spotify{{if eq .source_kind \"connection\"}} sync{{else if eq .source_transport \"upload\"}} ZIP{{end}}{{else if eq .source_provider \"lastfm\"}}Last.fm{{else if .source_provider}}{{ title (replace \"_\" \" \" .source_provider) }}{{else}}{{end}}` | label_format failed_step=`{{if .failed_stage}}{{if eq .failed_stage \"read_snapshot\"}}Read saved sync state{{else if eq .failed_stage \"fetch_source\"}}Fetch listening history{{else if eq .failed_stage \"hydrate_source\"}}Look up source album details{{else if eq .failed_stage \"prepare_source\"}}Prepare listening records{{else if eq .failed_stage \"persist_acquisition\"}}Save listening records{{else if eq .failed_stage \"select_due\"}}Select events needing matching{{else if eq .failed_stage \"prepare_matches\"}}Find album matches{{else if eq .failed_stage \"apply_matches\"}}Save matching decisions{{else if eq .failed_stage \"prepare_metadata\"}}Fetch updated metadata{{else if eq .failed_stage \"persist_metadata\"}}Save album metadata{{else if eq .failed_stage \"inspect_local_state\"}}Inspect local data{{else}}{{ title (replace \"_\" \" \" .failed_stage) }}{{end}}{{end}}` | label_format friendly_error=`{{if .error_type}}{{if eq .error_type \"TimeoutError\"}}Timed out{{else if eq .error_type \"ReadTimeout\"}}Timed out{{else if eq .error_type \"ConnectTimeout\"}}Connection timed out{{else if eq .error_type \"OperationalError\"}}Database error{{else if eq .error_type \"IntegrityError\"}}Database constraint error{{else}}{{.error_type}}{{end}}{{end}}` | label_format problem=`{{if .failed_step}}{{.failed_step}}{{if .friendly_error}} \u00b7 {{.friendly_error}}{{end}}{{else if .failure_category}}{{ title (replace \"_\" \" \" .failure_category) }}{{else if .friendly_error}}{{.friendly_error}}{{else if and .resolution_pending_events (ne .resolution_pending_events \"0\")}}{{.resolution_pending_events}} listening events awaiting matching{{end}}` | line_format `{\"workflow\":{{printf \"%q\" .workflow}},\"source\":{{printf \"%q\" .source}},\"result\":{{printf \"%q\" .result}},\"problem\":{{printf \"%q\" .problem}},\"operation_id\":{{printf \"%q\" .operation_id}}}`",
+                        "expr": "{app=\"albumary\",environment=\"$environment\"} | json | __error__=\"\" | label_format profile_selected=`{{if or (eq ${profile_filter:doublequote} \"All\") (eq ${profile_filter:doublequote} \"\") (eq .user_id ${profile_filter:doublequote})}}yes{{else}}no{{end}}` | profile_selected=\"yes\" | validation_run_id=~\"${validation_run:regex}\" | event=\"operation_finished\" | operation_type=~\"${workflow_type:regex}\" | outcome=~\"${workflow_outcome:regex}\" | outcome=~\"failed|conflict|deferred\" | label_format workflow=`{{if eq .operation_type \"acquisition\"}}Collect listening data{{else if eq .operation_type \"metadata_resolution\"}}Match listening events{{else if eq .operation_type \"metadata_refresh\"}}Refresh album metadata{{else if eq .operation_type \"import_dispatch\"}}Start an import{{else if eq .operation_type \"import_preview\"}}Preview an import{{else if eq .operation_type \"poll_batch\"}}Check connected accounts{{else if eq .operation_type \"example_maintenance\"}}Housekeeping example{{else}}{{ title (replace \"_\" \" \" .operation_type) }}{{end}}` | label_format result=`{{if eq .outcome \"succeeded\"}}Completed{{else if eq .outcome \"no_work\"}}Nothing new{{else if eq .outcome \"deferred\"}}Work remaining{{else if eq .outcome \"conflict\"}}Needs attention{{else if eq .outcome \"failed\"}}Failed{{else if eq .outcome \"cancelled\"}}Cancelled{{else}}{{ title (replace \"_\" \" \" .outcome) }}{{end}}` | label_format source=`{{if eq .source_provider \"spotify\"}}Spotify{{if eq .source_kind \"connection\"}} sync{{else if eq .source_transport \"upload\"}} ZIP{{end}}{{else if eq .source_provider \"lastfm\"}}Last.fm{{else if .source_provider}}{{ title (replace \"_\" \" \" .source_provider) }}{{else}}{{end}}` | label_format failed_step=`{{if .failed_stage}}{{if eq .failed_stage \"read_snapshot\"}}Read saved sync state{{else if eq .failed_stage \"fetch_source\"}}Fetch listening history{{else if eq .failed_stage \"hydrate_source\"}}Look up source album details{{else if eq .failed_stage \"prepare_source\"}}Prepare listening records{{else if eq .failed_stage \"persist_acquisition\"}}Save listening records{{else if eq .failed_stage \"select_due\"}}Select events needing matching{{else if eq .failed_stage \"prepare_matches\"}}Find album matches{{else if eq .failed_stage \"apply_matches\"}}Save matching decisions{{else if eq .failed_stage \"prepare_metadata\"}}Fetch updated metadata{{else if eq .failed_stage \"persist_metadata\"}}Save album metadata{{else if eq .failed_stage \"inspect_local_state\"}}Inspect local data{{else}}{{ title (replace \"_\" \" \" .failed_stage) }}{{end}}{{end}}` | label_format friendly_error=`{{if .error_type}}{{if eq .error_type \"TimeoutError\"}}Timed out{{else if eq .error_type \"ReadTimeout\"}}Timed out{{else if eq .error_type \"ConnectTimeout\"}}Connection timed out{{else if eq .error_type \"OperationalError\"}}Database error{{else if eq .error_type \"IntegrityError\"}}Database constraint error{{else}}{{.error_type}}{{end}}{{end}}` | label_format problem=`{{if .failed_step}}{{.failed_step}}{{if .friendly_error}} \u00b7 {{.friendly_error}}{{end}}{{else if .failure_category}}{{ title (replace \"_\" \" \" .failure_category) }}{{else if .friendly_error}}{{.friendly_error}}{{else if and .resolution_pending_events (ne .resolution_pending_events \"0\")}}{{.resolution_pending_events}} listening events awaiting matching{{end}}` | line_format `{\"user_id\":{{printf \"%q\" .user_id}},\"workflow\":{{printf \"%q\" .workflow}},\"source\":{{printf \"%q\" .source}},\"result\":{{printf \"%q\" .result}},\"problem\":{{printf \"%q\" .problem}},\"operation_id\":{{printf \"%q\" .operation_id}}}`",
                         "instant": false,
                         "queryType": "range",
                         "maxLines": 15
@@ -281,6 +281,7 @@
                       "include": {
                         "names": [
                           "Time",
+                          "user_id",
                           "workflow",
                           "source",
                           "result",
@@ -298,11 +299,12 @@
                     "options": {
                       "indexByName": {
                         "Time": 0,
-                        "workflow": 1,
-                        "source": 2,
-                        "result": 3,
-                        "problem": 4,
-                        "operation_id": 5
+                        "user_id": 1,
+                        "workflow": 2,
+                        "source": 3,
+                        "result": 4,
+                        "problem": 5,
+                        "operation_id": 6
                       },
                       "renameByName": {
                         "Time": "Finished",
@@ -310,7 +312,8 @@
                         "source": "Source",
                         "result": "Result",
                         "problem": "Reason",
-                        "operation_id": "Run ID"
+                        "operation_id": "Run ID",
+                        "user_id": "Profile ID"
                       }
                     }
                   }
@@ -447,6 +450,37 @@
                       {
                         "id": "custom.width",
                         "value": 264
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Profile ID"
+                    },
+                    "properties": [
+                      {
+                        "id": "unit",
+                        "value": "none"
+                      },
+                      {
+                        "id": "decimals",
+                        "value": 0
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 88
+                      },
+                      {
+                        "id": "links",
+                        "value": [
+                          {
+                            "title": "Open profile history",
+                            "url": "/d/albumary-operations/albumary-operations?${__url_time_range}&var-environment=${environment:percentencode}&var-validation_run=${validation_run:percentencode}&dtab=run-details&var-profile_id=${__value.raw}&${profile_filter:queryparam}",
+                            "targetBlank": false,
+                            "oneClick": true
+                          }
+                        ]
                       }
                     ]
                   }
@@ -2211,8 +2245,8 @@
         "kind": "Panel",
         "spec": {
           "id": 59,
-          "title": "Elapsed time and source",
-          "description": "Elapsed wall-clock time and source when recorded.",
+          "title": "Elapsed time, source and profile",
+          "description": "Elapsed wall-clock time, source and internal Profile ID when recorded.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -2230,7 +2264,7 @@
                       },
                       "spec": {
                         "editorMode": "code",
-                        "expr": "{app=\"albumary\",environment=\"$environment\"} | json | __error__=\"\" | validation_run_id=~\"${validation_run:regex}\" | event=\"operation_finished\" | operation_id!=\"\" | operation_id=${operation_id:doublequote} | label_format workflow=`{{if eq .operation_type \"acquisition\"}}Collect listening data{{else if eq .operation_type \"metadata_resolution\"}}Match listening events{{else if eq .operation_type \"metadata_refresh\"}}Refresh album metadata{{else if eq .operation_type \"import_dispatch\"}}Start an import{{else if eq .operation_type \"import_preview\"}}Preview an import{{else if eq .operation_type \"poll_batch\"}}Check connected accounts{{else if eq .operation_type \"example_maintenance\"}}Housekeeping example{{else}}{{ title (replace \"_\" \" \" .operation_type) }}{{end}}` | label_format result=`{{if eq .outcome \"succeeded\"}}Completed{{else if eq .outcome \"no_work\"}}Nothing new{{else if eq .outcome \"deferred\"}}Work remaining{{else if eq .outcome \"conflict\"}}Needs attention{{else if eq .outcome \"failed\"}}Failed{{else if eq .outcome \"cancelled\"}}Cancelled{{else}}{{ title (replace \"_\" \" \" .outcome) }}{{end}}` | label_format source=`{{if eq .source_provider \"spotify\"}}Spotify{{if eq .source_kind \"connection\"}} sync{{else if eq .source_transport \"upload\"}} ZIP{{end}}{{else if eq .source_provider \"lastfm\"}}Last.fm{{else if .source_provider}}{{ title (replace \"_\" \" \" .source_provider) }}{{else}}{{end}}` | label_format failed_step=`{{if .failed_stage}}{{if eq .failed_stage \"read_snapshot\"}}Read saved sync state{{else if eq .failed_stage \"fetch_source\"}}Fetch listening history{{else if eq .failed_stage \"hydrate_source\"}}Look up source album details{{else if eq .failed_stage \"prepare_source\"}}Prepare listening records{{else if eq .failed_stage \"persist_acquisition\"}}Save listening records{{else if eq .failed_stage \"select_due\"}}Select events needing matching{{else if eq .failed_stage \"prepare_matches\"}}Find album matches{{else if eq .failed_stage \"apply_matches\"}}Save matching decisions{{else if eq .failed_stage \"prepare_metadata\"}}Fetch updated metadata{{else if eq .failed_stage \"persist_metadata\"}}Save album metadata{{else if eq .failed_stage \"inspect_local_state\"}}Inspect local data{{else}}{{ title (replace \"_\" \" \" .failed_stage) }}{{end}}{{end}}` | label_format friendly_error=`{{if .error_type}}{{if eq .error_type \"TimeoutError\"}}Timed out{{else if eq .error_type \"ReadTimeout\"}}Timed out{{else if eq .error_type \"ConnectTimeout\"}}Connection timed out{{else if eq .error_type \"OperationalError\"}}Database error{{else if eq .error_type \"IntegrityError\"}}Database constraint error{{else}}{{.error_type}}{{end}}{{end}}` | label_format problem=`{{if .failed_step}}{{.failed_step}}{{if .friendly_error}} \u00b7 {{.friendly_error}}{{end}}{{else if .failure_category}}{{ title (replace \"_\" \" \" .failure_category) }}{{else if .friendly_error}}{{.friendly_error}}{{else if and .resolution_pending_events (ne .resolution_pending_events \"0\")}}{{.resolution_pending_events}} listening events awaiting matching{{end}}` | line_format `{\"duration_ms\":{{if .duration_ms}}{{.duration_ms}}{{else}}null{{end}},\"source\":{{printf \"%q\" .source}}}`",
+                        "expr": "{app=\"albumary\",environment=\"$environment\"} | json | __error__=\"\" | validation_run_id=~\"${validation_run:regex}\" | event=\"operation_finished\" | operation_id!=\"\" | operation_id=${operation_id:doublequote} | label_format workflow=`{{if eq .operation_type \"acquisition\"}}Collect listening data{{else if eq .operation_type \"metadata_resolution\"}}Match listening events{{else if eq .operation_type \"metadata_refresh\"}}Refresh album metadata{{else if eq .operation_type \"import_dispatch\"}}Start an import{{else if eq .operation_type \"import_preview\"}}Preview an import{{else if eq .operation_type \"poll_batch\"}}Check connected accounts{{else if eq .operation_type \"example_maintenance\"}}Housekeeping example{{else}}{{ title (replace \"_\" \" \" .operation_type) }}{{end}}` | label_format result=`{{if eq .outcome \"succeeded\"}}Completed{{else if eq .outcome \"no_work\"}}Nothing new{{else if eq .outcome \"deferred\"}}Work remaining{{else if eq .outcome \"conflict\"}}Needs attention{{else if eq .outcome \"failed\"}}Failed{{else if eq .outcome \"cancelled\"}}Cancelled{{else}}{{ title (replace \"_\" \" \" .outcome) }}{{end}}` | label_format source=`{{if eq .source_provider \"spotify\"}}Spotify{{if eq .source_kind \"connection\"}} sync{{else if eq .source_transport \"upload\"}} ZIP{{end}}{{else if eq .source_provider \"lastfm\"}}Last.fm{{else if .source_provider}}{{ title (replace \"_\" \" \" .source_provider) }}{{else}}{{end}}` | label_format failed_step=`{{if .failed_stage}}{{if eq .failed_stage \"read_snapshot\"}}Read saved sync state{{else if eq .failed_stage \"fetch_source\"}}Fetch listening history{{else if eq .failed_stage \"hydrate_source\"}}Look up source album details{{else if eq .failed_stage \"prepare_source\"}}Prepare listening records{{else if eq .failed_stage \"persist_acquisition\"}}Save listening records{{else if eq .failed_stage \"select_due\"}}Select events needing matching{{else if eq .failed_stage \"prepare_matches\"}}Find album matches{{else if eq .failed_stage \"apply_matches\"}}Save matching decisions{{else if eq .failed_stage \"prepare_metadata\"}}Fetch updated metadata{{else if eq .failed_stage \"persist_metadata\"}}Save album metadata{{else if eq .failed_stage \"inspect_local_state\"}}Inspect local data{{else}}{{ title (replace \"_\" \" \" .failed_stage) }}{{end}}{{end}}` | label_format friendly_error=`{{if .error_type}}{{if eq .error_type \"TimeoutError\"}}Timed out{{else if eq .error_type \"ReadTimeout\"}}Timed out{{else if eq .error_type \"ConnectTimeout\"}}Connection timed out{{else if eq .error_type \"OperationalError\"}}Database error{{else if eq .error_type \"IntegrityError\"}}Database constraint error{{else}}{{.error_type}}{{end}}{{end}}` | label_format problem=`{{if .failed_step}}{{.failed_step}}{{if .friendly_error}} \u00b7 {{.friendly_error}}{{end}}{{else if .failure_category}}{{ title (replace \"_\" \" \" .failure_category) }}{{else if .friendly_error}}{{.friendly_error}}{{else if and .resolution_pending_events (ne .resolution_pending_events \"0\")}}{{.resolution_pending_events}} listening events awaiting matching{{end}}` | line_format `{\"user_id\":{{printf \"%q\" .user_id}},\"duration_ms\":{{if .duration_ms}}{{.duration_ms}}{{else}}null{{end}},\"source\":{{printf \"%q\" .source}}}`",
                         "instant": false,
                         "queryType": "range",
                         "maxLines": 1
@@ -2262,6 +2296,7 @@
                       "include": {
                         "names": [
                           "duration_ms",
+                          "user_id",
                           "source"
                         ]
                       }
@@ -2275,11 +2310,13 @@
                     "options": {
                       "indexByName": {
                         "duration_ms": 0,
-                        "source": 1
+                        "user_id": 1,
+                        "source": 2
                       },
                       "renameByName": {
                         "duration_ms": "Elapsed time",
-                        "source": "Source"
+                        "source": "Source",
+                        "user_id": "Profile ID"
                       }
                     }
                   }
@@ -2306,7 +2343,11 @@
                   "fields": "/.*/",
                   "values": false
                 },
-                "noValueText": "No finish observed in this window"
+                "noValueText": "No finish observed in this window",
+                "text": {
+                  "titleSize": 12,
+                  "valueSize": 18
+                }
               },
               "fieldConfig": {
                 "defaults": {
@@ -2322,6 +2363,22 @@
                       {
                         "id": "unit",
                         "value": "ms"
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Profile ID"
+                    },
+                    "properties": [
+                      {
+                        "id": "unit",
+                        "value": "none"
+                      },
+                      {
+                        "id": "decimals",
+                        "value": 0
                       }
                     ]
                   }
