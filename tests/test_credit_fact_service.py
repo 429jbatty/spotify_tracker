@@ -25,8 +25,6 @@ class CreditFactServiceTests(unittest.TestCase):
             artist="Artist",
             name="Legacy",
             artist_mbid="artist-mbid",
-            source="musicbrainz",
-            entry_source="spotify_sync",
             metadata_json={
                 "tracklist": [
                     {
@@ -53,8 +51,6 @@ class CreditFactServiceTests(unittest.TestCase):
             artist="Artist",
             name="Enriched",
             artist_mbid="artist-mbid",
-            source="musicbrainz",
-            entry_source="spotify_sync",
             metadata_json={
                 "tracklist": [
                     {

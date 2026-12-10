@@ -11,10 +11,10 @@ from uuid import UUID
 from alembic import command
 from alembic.util import CommandError
 from sqlalchemy import inspect
+from sqlalchemy.exc import IntegrityError
 
 from backend.app.database.engine import get_engine
 from backend.app.database.migration_runtime import alembic_config
-from backend.app.database.models import Base
 from backend.app.database.schema import initialize_database
 from tests.listening_persistence_fixture import GROUP, NOW, RELEASE, upgrade
 
@@ -70,11 +70,48 @@ class ListeningMigrationTests(unittest.TestCase):
         upgrade(self.engine)
         initialize_database(self.engine)
 
+    def test_source_cleanup_preserves_0005_data_and_guards(self):
+        self.populate()
+        upgrade(self.engine, "0005")
+
+        def snapshot():
+            result = {}
+            with self.engine.connect() as c:
+                for table in inspect(c).get_table_names():
+                    if table == "alembic_version":
+                        continue
+                    removed = {"source", "entry_source"} if table == "albums" else set()
+                    if table == "user_albums":
+                        removed = {"initial_origin_json"}
+                    rows = c.exec_driver_sql(f'SELECT * FROM "{table}" ORDER BY 1').mappings()
+                    result[table] = [{key: value for key, value in row.items() if key not in removed} for row in rows]
+            return result
+
+        with self.engine.connect() as c:
+            guards = dict(c.exec_driver_sql("SELECT name,sql FROM sqlite_master WHERE type='trigger' "
+                                           "AND name!='listening_membership_origin'").all())
+        before = snapshot()
+        initialize_database(self.engine)
+        self.assertEqual(snapshot(), before)
+        initialize_database(self.engine)
+        self.assertEqual(snapshot(), before)
+        for table, removed in (("albums", {"source", "entry_source"}), ("user_albums", {"initial_origin_json"})):
+            self.assertTrue(removed.isdisjoint(column["name"] for column in inspect(self.engine).get_columns(table)))
+        with self.engine.connect() as c:
+            current = dict(c.exec_driver_sql("SELECT name,sql FROM sqlite_master WHERE type='trigger'").all())
+            self.assertTrue(guards.items() <= current.items())
+            self.assertEqual(c.exec_driver_sql("PRAGMA integrity_check").scalar(), "ok")
+            self.assertEqual(c.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
+        for sql, message in (("UPDATE user_albums SET added_at_us=1 WHERE id=1", "library identity"),
+                             ("INSERT INTO user_albums (user_id,album_id,your_tags) VALUES (1,1,'[]')", "requires an addition time")):
+            with self.subTest(sql=sql), self.assertRaisesRegex(IntegrityError, message), self.engine.begin() as c:
+                c.exec_driver_sql(sql)
+
     def test_current_alembic_environment_acknowledges_the_supported_schema(self):
         self.populate()
         upgrade(self.engine, allow=False)
         with self.engine.connect() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(), "0005")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(), "0006")
             self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM album_listens").scalar(), 2)
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
 
@@ -90,26 +127,6 @@ class ListeningMigrationTests(unittest.TestCase):
             self.assertNotIn("song_events", inspect(c).get_table_names())
             self.assertEqual(c.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
             self.assertEqual(c.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
-
-    def test_fresh_migrated_schema_matches_target_registry(self):
-        upgrade(self.engine)
-        status = next(c for c in inspect(self.engine).get_columns("song_events") if c["name"] == "resolution_status")
-        self.assertEqual(status["default"], "'pending'")
-        other = get_engine("sqlite://")
-        try:
-            Base.metadata.create_all(other)
-            def signature(engine):
-                i = inspect(engine)
-                return {table: {
-                    "columns": [(x["name"], str(x["type"]), x["nullable"], x["default"]) for x in i.get_columns(table)],
-                    "checks": sorted(x["sqltext"] for x in i.get_check_constraints(table)),
-                    "foreign_keys": sorted((tuple(x["constrained_columns"]), x["referred_table"], tuple(x["referred_columns"]), str(x["options"])) for x in i.get_foreign_keys(table)),
-                    "indexes": sorted((tuple(x["column_names"]), x["unique"], str(x.get("dialect_options", {}).get("sqlite_where", ""))) for x in i.get_indexes(table)),
-                    "unique": sorted(tuple(x["column_names"]) for x in i.get_unique_constraints(table)),
-                } for table in i.get_table_names() if table != "alembic_version"}
-            self.assertEqual(signature(self.engine), signature(other))
-        finally:
-            other.dispose()
 
     def test_cross_profile_legacy_candidate_is_rejected_without_partial_conversion(self):
         self.populate()

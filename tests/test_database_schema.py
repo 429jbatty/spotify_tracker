@@ -166,10 +166,10 @@ class DatabaseSchemaTests(unittest.TestCase):
                     INSERT INTO users (id, slug, display_name, is_active, profile_uuid)
                     VALUES (2, 'other', 'Other', 1, '825b5ea2-5970-41bd-894d-b62cac79300e');
                     INSERT INTO user_spotify_credentials (user_id, refresh_token) VALUES (1, 'test-token');
-                    INSERT INTO albums (id, album_key, artist, name, source, entry_source, metadata_json, owner_user_id)
-                    VALUES (1, 'A - B', 'A', 'B', 'manual', 'manual', '{}', 2);
-                    INSERT INTO user_albums (user_id, album_id, your_tags, added_at_us, initial_origin_json)
-                    VALUES (2, 1, '["lush"]', 1, '{"kind":"manual"}');
+                    INSERT INTO albums (id, album_key, artist, name, metadata_json, owner_user_id)
+                    VALUES (1, 'A - B', 'A', 'B', '{}', 2);
+                    INSERT INTO user_albums (user_id, album_id, your_tags, added_at_us)
+                    VALUES (2, 1, '["lush"]', 1);
                     INSERT INTO album_listens (user_id, album_id, listened_at_us, source)
                     VALUES (2, 1, 1, 'manual');
                     CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT);
@@ -192,8 +192,8 @@ class DatabaseSchemaTests(unittest.TestCase):
                 db.execute("PRAGMA foreign_keys = ON")
                 db.execute("INSERT INTO users (id,slug,display_name,is_active,profile_uuid) VALUES (5,'private','Private',1,?)", (str(uuid4()),))
                 insert_album = """
-                    INSERT INTO albums (album_key, artist, name, release_group_mbid, owner_user_id, source, entry_source, metadata_json)
-                    VALUES (?, 'Artist', 'Title', ?, ?, 'manual', 'manual', '{}')
+                    INSERT INTO albums (album_key, artist, name, release_group_mbid, owner_user_id, metadata_json)
+                    VALUES (?, 'Artist', 'Title', ?, ?, '{}')
                 """
                 for i in range(2):
                     db.execute(insert_album, (str(i), None, 5))

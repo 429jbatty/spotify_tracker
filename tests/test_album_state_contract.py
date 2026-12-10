@@ -1,4 +1,7 @@
 import unittest
+from types import SimpleNamespace
+
+from backend.app.database.repositories.album_records import listen_record
 
 from backend.app.schemas import AlbumInProgress, AlbumState
 
@@ -53,8 +56,6 @@ def sample_album_state():
                 "genres": ["rock"],
                 "tags": ["indie"],
                 "image_url": "https://example.test/cover.jpg",
-                "source": "musicbrainz",
-                "entry_source": "spotify_sync",
                 "listens": [{"id": 7, "listened_at": "2026-04-18T15:45:00.000Z",
                              "source": "legacy", "precision": "timestamp"}],
             }
@@ -100,8 +101,20 @@ class AlbumStateContractTests(unittest.TestCase):
         self.assertIsNone(album.rating)
         self.assertIsNone(album.notes)
         self.assertEqual(album.image_url, "https://example.test/cover.jpg")
-        self.assertEqual(album.source, "musicbrainz")
-        self.assertEqual(album.entry_source, "spotify_sync")
+        self.assertNotIn("source", album.model_dump())
+        self.assertNotIn("entry_source", album.model_dump())
+
+    def test_legacy_origins_preserve_raw_evidence_but_only_publish_known_codes(self):
+        for raw, expected in (("spotify_export_upload", "spotify_import"), ("lastfm", "lastfm_import"),
+                              ("csv", "csv_upload"), ("manual", "manual"), ("musicbrainz", "unknown"),
+                              ("private-unrecognized-value", "unknown"), (None, "unknown")):
+            with self.subTest(raw=raw):
+                context = {"original_source": raw, "original_listened_at": "2020", "precision": "year"}
+                listen = SimpleNamespace(id=1, source="legacy", listened_at_us=0, legacy_context_json=context)
+                record = listen_record(listen)
+                self.assertEqual(record["origins"], [expected])
+                self.assertEqual(record["listened_at"], "2020")
+                self.assertEqual(context["original_source"], raw)
 
 
 if __name__ == "__main__":

@@ -7,13 +7,11 @@ from tests.database_helpers import fixture_mbid
 
 def credit_album(**values):
     key = values["album_key"]
-    return ListeningAlbum(release_group_mbid=fixture_mbid(key), source="musicbrainz",
-                          entry_source="manual", **values)
+    return ListeningAlbum(release_group_mbid=fixture_mbid(key), **values)
 
 
 def credit_membership(*, user_id, album_id):
-    return ListeningUserAlbum(user_id=user_id, album_id=album_id, your_tags=[], added_at_us=1,
-                              initial_origin_json={"kind": "manual"})
+    return ListeningUserAlbum(user_id=user_id, album_id=album_id, your_tags=[], added_at_us=1)
 
 
 def credit_listen(*, user_id, album_id, listened_at, source):

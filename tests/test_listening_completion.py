@@ -137,7 +137,6 @@ class CompletionTests(ListeningPersistenceFixture):
             self.assertTrue(all(event.resolution_json.get("legacy_overlap") for event in conflicts))
 
     def test_mixed_sources_share_coverage_and_provenance(self):
-        from backend.app.database.models.listening import ListeningUserAlbum
         from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository
         with self.sessions() as s, listening_write(s):
             source = IngestionSourceRepository(s).create(1, provider="lastfm", kind="import", transport="poll", account_key="other", now_us=NOW)
@@ -146,9 +145,19 @@ class CompletionTests(ListeningPersistenceFixture):
             # The first five positions repeat; the ninth new position completes the album.
             self.rebuild(s)
             self.assertEqual(len(self.listens(s)), 1)
-            membership = s.scalar(select(ListeningUserAlbum).where(ListeningUserAlbum.user_id == 1))
-            self.assertEqual(membership.initial_origin_json["source_ids"], [self.source_id, source.id])
+            record = ListeningLibraryRepository(s, 1).record(self.album_id)
+            self.assertEqual(record["listens"][0]["origins"], ["lastfm_import", "spotify_import"])
             self.assertEqual(self.listens(s)[0].listened_at_us, NOW + 18_000_000)
+            sync = IngestionSourceRepository(s).connect_spotify(1, "fixture", now_us=NOW)
+            self.plays(s, start=NOW + 20_000_000, source_id=sync.id)
+            self.plays(s, user_id=2, source_id=self.other_source_id)
+            rebuild_affected(s, {(1, self.album_id), (2, self.album_id)}, NOW + WINDOW_US * 4)
+            library = ListeningLibraryRepository(s, 1)
+            library.manual_listen(self.album_id, listened_at_us=NOW + 40_000_000, now_us=NOW)
+            record = library.record(self.album_id)
+            self.assertEqual([listen["origins"] for listen in record["listens"]],
+                             [["lastfm_import", "spotify_import"], ["spotify_sync"], ["manual"]])
+            self.assertEqual(ListeningLibraryRepository(s, 2).record(self.album_id)["listens"][0]["origins"], ["lastfm_import"])
 
     def test_refresh_does_not_replace_working_reference(self):
         from backend.app.database.repositories.listening_catalog_repository import ListeningCatalogRepository

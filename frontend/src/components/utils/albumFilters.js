@@ -1,5 +1,4 @@
 import { getUserTagLabel } from "./userTags";
-import { getSourceLabel } from "./sourceLabels";
 
 function normalize(value) {
   return String(value || "").toLowerCase();
@@ -54,14 +53,6 @@ function getAlbumSearchMatches(album, searchTerm) {
   addAlbumFieldMatch(matches, term, "release_year", "release year", album.release_year);
   addAlbumFieldMatch(matches, term, "release_date", "release date", album.release_date);
   addAlbumFieldMatch(matches, term, "notes", "notes", album.notes);
-  addAlbumFieldMatch(
-    matches,
-    term,
-    "entry_source",
-    "source",
-    getSourceLabel(album.entry_source || album.source)
-  );
-
   for (const genre of album.genres || []) {
     addAlbumFieldMatch(matches, term, "genre", "genre", genre);
   }
@@ -124,9 +115,6 @@ function albumMatchesFilter(album, filter) {
   }
   if (filter.type === "credit-role") {
     return getAlbumCredits(album).some(([, role]) => normalize(role) === value);
-  }
-  if (filter.type === "entry-source") {
-    return normalize(album.entry_source || album.source) === value;
   }
   return true;
 }

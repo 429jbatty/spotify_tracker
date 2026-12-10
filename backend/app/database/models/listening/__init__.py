@@ -1,6 +1,6 @@
-"""Runtime listening mappings derived from the frozen initial table contract."""
+"""Runtime listening mappings for the current application schema."""
 
-from backend.app.database.migrations.listening_v1.schema import metadata
+from .current_schema import metadata
 from backend.app.database.models.base import Base
 
 # Copy only listening tables. Preserved infrastructure is already registered on
@@ -65,7 +65,7 @@ class AttemptEvent(Base):
 
 
 class ListeningUserAlbum(Base):
-    """Profile membership with immutable initial addition provenance."""
+    """Profile membership with immutable identity and initial addition time."""
 
     __table__ = Base.metadata.tables["user_albums"]
 

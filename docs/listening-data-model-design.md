@@ -1,6 +1,6 @@
 # Listening data model design
 
-**Status: application integration uses revision `0005` on this branch.** The
+**Status: current runtime schema is revision `0006`.** The
 implementation plan tracks full validation and the separate production rehearsal.
 Albumary accepts song reports, reuses
 ListenBrainz-style identification, finds MusicBrainz album metadata, and records
@@ -280,18 +280,17 @@ limitation until demonstrated need warrants more.
 | `album_attempts` | `id I PK`, `user_id I FK(users.id)`, `album_id I FK(albums.id)`, `release_mbid T`, `tracklist_json T`, `rule_version T`, `window_start_us I`, `window_end_us I`, `created_at_us I`, `published_at_us I?`, `removed_at_us I?`; U `(id,user_id)`, U `(id,user_id,album_id)`; CHECK end = start + 172800000000 microseconds; CHECK removal requires publication and cannot precede it | Stable listening-window identity and pinned reference. No stored status, revision, summary or working count. Bounds and match links may change only before publication; pinned release/list/rule never change for that row. Published/removed rows retain their final matches. |
 | `attempt_events` | `attempt_id I`, `user_id I`, `event_id I`, `disc_position I CHECK(disc_position > 0)`, `track_position I CHECK(track_position > 0)`, `match_method T CHECK(match_method IN ('position','recording','title'))`; PK `(attempt_id,event_id)`, U `(user_id,event_id)`, U `(attempt_id,disc_position,track_position)`; FK `(attempt_id,user_id)` to attempts, FK `(event_id,user_id)` to events | Only credited matches, linking raw events to positions inside the attempt's JSON. One play can credit one attempt and one position. Repeated plays remain raw events but do not add coverage to an already credited position. No separate slot FK/table. |
 | `album_listens` | Existing `id I PK`, `user_id I`, `album_id I`, `listened_at_us I`, `source T CHECK(source IN ('automatic','manual','legacy'))`, `attempt_id I?`, `legacy_context_json T?`; CHECK automatic requires non-null attempt, manual/legacy require null attempt; legacy requires an object context, other sources require null context; FK `(user_id,album_id)` to `user_albums(user_id,album_id)`, FK `(attempt_id,user_id,album_id)` to attempts; partial U `(attempt_id)` where non-null | Automatic row requires a published, nonremoved qualifying same-owner/same-album attempt. Legacy context preserves the original date string, precision and source label; no song evidence is invented. Publication is one atomic transaction. |
-| `user_albums` | Existing `id I PK`, `user_id I FK(users.id)`, `album_id I FK(albums.id)`, `your_tags` JSON, `rating I?`, `notes T?`; add `added_at_us I?`, `initial_origin_json T`; U `(user_id,album_id)` | Retain first-addition provenance. Unknown historical addition time is null only for legacy origin; new manual/ingestion origins require a time. Later listens do not overwrite it. No copied song payloads. |
+| `user_albums` | Existing `id I PK`, `user_id I FK(users.id)`, `album_id I FK(albums.id)`, `your_tags` JSON, `rating I?`, `notes T?`; `added_at_us I?`; U `(user_id,album_id)` | Membership and initial addition time only. Historical unknown addition times stay null; new memberships require a timestamp. Identity and initial addition time are immutable. No source attribution. |
 
-`initial_origin_json` is a validated tagged object: `{kind:'manual'}`,
-`{kind:'ingestion', source_ids:[...]}`, or migration-only
-`{kind:'legacy', migration_source_id:...}`. Legacy identifies a migration receipt,
-not a claimed original acquisition; do not infer an addition time from listen dates.
-The ingestion source list is
-nonempty, deduplicated, and limited to first origins of the establishing listen.
-Repositories validate that source IDs belong to this profile. A single field
-encodes both the addition mode and origins; it survives removing the first listen.
-Each current automatic listen separately traces through `attempt_events → song_events`.
-No copied initial-origin object is needed on each listen.
+Revision `0006` removes album `source`/`entry_source` and membership
+`initial_origin_json`; these remain only in frozen migration definitions and
+historical implementation notes. A listen's display origins are derived from its
+own evidence: automatic history traces through `attempt_events → song_events →
+ingestion_sources`, manual history is manual, and migrated history uses its
+preserved original label or Unknown. The API publishes deduplicated, sorted
+`origins` codes, not account or receipt details. See [Profile library
+actions](backend.md#profile-library-actions). The internal listen classification
+and date-editing rules are unchanged.
 
 ### Derived progress and time-bounded attempts
 
@@ -330,7 +329,7 @@ evidence had already been known.
 Compute local grouping and publication under the same SQLite write lock after
 revalidating any off-lock metadata input. Unpublished work is rebuilt from raw events;
 no historical revision graph is needed. Publication atomically installs matches,
-`published_at_us`, membership provenance and listen with crossing as listening time.
+`published_at_us`, membership and listen with crossing as listening time.
 A unique attempt reference prevents a duplicate listen. Each new attempt pins
 the currently saved standard. A requested metadata refresh leaves existing
 snapshots intact.
@@ -573,7 +572,7 @@ Perform remote work outside write transactions. Under the write lock, compare
 profile, ingestion-source incarnation, generation and expected checkpoint. Commit
 new events, duplicate counts and acquisition checkpoint together. Pending events and unpublished windows are discoverable after restart.
 Completion rebuilds current unpublished inputs under the write lock, then commits
-match rows, publication time, listen and initial provenance atomically. Rule version is code/config plus a string
+match rows, publication time, listen and initial membership atomically. Rule version is code/config plus a string
 on the attempt; no rule-generation table is needed. Preserve the repository's
 [guarded checkpoint pattern](../backend/app/services/tracking/spotify.py).
 Use the verified upstream mapping lifecycle and validate cleaned-key batch response
@@ -659,8 +658,8 @@ promote old text-cache entries into verified provider associations.
 
 - Reimporting A or importing duplicate B leaves counted events, first origins,
   library membership and listens unchanged. B's summary records skipped duplicates.
-- An album can be traced from its initial membership origin and each listen's
-  credited events to imports/connections; metadata origin is a separate question.
+- Each automatic listen can be traced through its credited events to
+  imports/connections; albums and library memberships carry no source attribution.
 - Eight matching plays produce one open attempt; the ninth inside the window
   completes it. A later independent window reuses catalog data and creates new
   events/attempt/listen. Compatible origins can jointly establish coverage.
@@ -697,7 +696,7 @@ The original 29-table specification is now **11 tables plus one derived progress
 ## Completed review decisions
 
 Required-field validation, per-play wording, identity reuse versus event skipping,
-unified initial library origin, derived progress, revisable unpublished windows,
+listen-level origins, derived progress, revisable unpublished windows,
 unified ingestion, retained-event exclusion, deferred recording catalog, typed album
 cache consolidation, separate automatic/manual recording mappings and inherited
 qualitative match types are all encoded above. No review-list item is waiting on

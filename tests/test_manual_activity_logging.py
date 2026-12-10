@@ -126,7 +126,7 @@ class ManualActivityLoggingTests(unittest.TestCase):
                 album = stage_shared_album(session, artist="Shared", name="Album")
                 session.flush()
                 album_id = album.id
-                ListeningLibraryRepository(session, other_id).ensure(album_id, now_us=utc_us(), origin={"kind": "manual"})
+                ListeningLibraryRepository(session, other_id).ensure(album_id, now_us=utc_us())
         with self.sessions() as session:
             library_actions.add_listen(session, self.profile(), album_id, "2026-01-01T00:00:00Z")
         self.assertEqual([e["event"] for e in self.events], ["album_manually_added", "album_listen_added"])

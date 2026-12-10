@@ -14,7 +14,6 @@ function albums(count) {
     latestListen: "2026-01-02T00:00:00Z",
     release_year: 2000 + index,
     totalListens: index + 1,
-    entry_source: "manual",
     label: "Test Label",
   }));
 }

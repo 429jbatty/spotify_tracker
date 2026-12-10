@@ -41,7 +41,8 @@ export function parseLibrarySortParam(sortParam) {
   }
 
   const [sortBy, direction] = sortParam.split(":");
-  if (!sortBy) return { sortBy: "latestListen", ascending: false };
+  const sortableColumns = ["name", "artist", "release_year", "label", "totalListens", "latestListen"];
+  if (!sortableColumns.includes(sortBy)) return { sortBy: "latestListen", ascending: false };
   return { sortBy, ascending: direction === "asc" };
 }
 

@@ -35,7 +35,7 @@ def capture(path):
 def verify(path, before, expected=None):
     with sqlite3.connect(path) as c:
         c.row_factory = sqlite3.Row
-        assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0005"
+        assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0] in ("0005", "0006")
         assert c.execute("PRAGMA integrity_check").fetchall()[0][0] == "ok"
         assert not c.execute("PRAGMA foreign_key_check").fetchall()
         for table, value in before["preserved"].items():
@@ -46,6 +46,8 @@ def verify(path, before, expected=None):
             for old in before[key]:
                 new = actual[old["id"]]
                 for col, value in old.items():
+                    if table == "albums" and col in ("source", "entry_source") and col not in new:
+                        continue  # 0006 deliberately removes album attribution.
                     if col in ("metadata_json", "your_tags"):
                         assert json.loads(value or "[]") == json.loads(new[col]), table + " JSON changed"
                     else:
