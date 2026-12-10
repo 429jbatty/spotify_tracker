@@ -8,6 +8,9 @@ from typing import Any
 import httpx
 import structlog
 
+from backend.app.observability import wait, record_provider_attempt
+from backend.app.observability.measurements import remote
+
 
 
 logger = structlog.get_logger(__name__)
@@ -79,6 +82,7 @@ def fetch_lastfm_recent_tracks(
     return LastfmFetchResult(rows=rows, total_available=total_available)
 
 
+@remote("lastfm", "recent_tracks_page", attempts_observable=True)
 def _fetch_lastfm_page(
     *,
     client: httpx.Client,
@@ -110,6 +114,7 @@ def _fetch_lastfm_page(
     for attempt in range(1, LASTFM_FETCH_RETRIES + 1):
         try:
             response = client.get("https://ws.audioscrobbler.com/2.0/", params=params)
+            record_provider_attempt("lastfm", "recent_tracks_page", status_code=response.status_code, failed=response.status_code >= 400)
             response.raise_for_status()
             payload = response.json()
             _raise_for_lastfm_error_payload(payload, page)
@@ -120,10 +125,12 @@ def _fetch_lastfm_page(
             if status_code < 500 and status_code != 429:
                 break
         except httpx.HTTPError as exc:
+            record_provider_attempt("lastfm", "recent_tracks_page", timeout=isinstance(exc, httpx.TimeoutException), failed=True)
             last_error = exc
 
         if attempt < LASTFM_FETCH_RETRIES:
-            time.sleep(LASTFM_RETRY_SECONDS)
+            with wait("lastfm", "recent_tracks_page", "retry"):
+                time.sleep(LASTFM_RETRY_SECONDS)
 
     if isinstance(last_error, httpx.HTTPStatusError):
         status_code = last_error.response.status_code

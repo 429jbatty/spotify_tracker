@@ -1,6 +1,5 @@
 import AlbumColumnFilter from "./AlbumColumnFilter";
 import ResponsiveAlbumImage from "./ResponsiveAlbumImage";
-import { getSourceLabel } from "./utils/sourceLabels";
 
 function formatDate(isoString) {
   if (!isoString) return "Unknown";
@@ -68,8 +67,6 @@ function AlbumMobileList({
           <option value="artist:desc">Artist, Z–A</option>
           <option value="label:asc">Label, A–Z</option>
           <option value="label:desc">Label, Z–A</option>
-          <option value="entry_source:asc">Source, A–Z</option>
-          <option value="entry_source:desc">Source, Z–A</option>
           <option value="release_year:desc">Release year, newest</option>
           <option value="release_year:asc">Release year, oldest</option>
           <option value="totalListens:desc">Listens, most</option>
@@ -98,7 +95,6 @@ function AlbumMobileList({
                 <span>Last listened: {formatDate(album.latestListen)}</span>
                 <span>Listens: {album.totalListens ?? 0}</span>
                 <span>Released: {album.release_year || "Unknown"}</span>
-                <span>Source: {getSourceLabel(album.entry_source || album.source)}</span>
                 <span className="col-span-2 break-words">Label: {album.label || "Unknown"}</span>
               </span>
             </span>

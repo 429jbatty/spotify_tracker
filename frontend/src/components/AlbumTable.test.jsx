@@ -19,7 +19,6 @@ function albums(count) {
       latestListen: "2026-01-02T00:00:00Z",
       release_year: 2000,
       totalListens: 1,
-      entry_source: "manual",
       label: "Test Label",
     },
   ]));
@@ -41,6 +40,8 @@ describe("AlbumTable", () => {
     );
 
     expect(screen.getAllByRole("row")).toHaveLength(51);
+    expect(screen.queryByRole("columnheader", { name: /Source/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Source/i })).not.toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /Album /i })).toHaveLength(50);
     expect(screen.getByText("Showing 1–50 of 1279 albums")).toBeInTheDocument();
 

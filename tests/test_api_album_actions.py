@@ -58,7 +58,9 @@ class ApiAlbumActionTests(unittest.TestCase):
         self.assertEqual(again["release_year"], 1995)
         self.assertEqual([entry["listened_at"] for entry in again["listens"]], ["2023-08-17"])
         self.assertEqual(again["listens"][0]["source"], "manual")
-        self.assertEqual(again["entry_source"], "manual")
+        self.assertEqual(again["listens"][0]["origins"], ["manual"])
+        self.assertNotIn("entry_source", again)
+        self.assertNotIn("source", again)
         self.assertEqual(self.get_state(headers=self.owner)["most_recently_listened"], [str(first["id"])])
 
     def test_manual_submission_failure_releases_worker_slot_and_persists(self):

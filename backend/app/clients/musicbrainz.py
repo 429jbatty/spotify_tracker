@@ -10,6 +10,9 @@ import musicbrainzngs
 import requests
 import structlog
 
+from backend.app.observability import provider_call, wait, record_provider_attempt, record
+from backend.app.observability.measurements import remote
+
 musicbrainzngs.set_useragent(
     "AlbumTracker",
     "1.0",
@@ -33,17 +36,19 @@ _rate_lock = threading.Lock()
 _last_request_time: float | None = None
 
 
-def _rate_limited_request():
+def _rate_limited_request(provider="musicbrainz", operation="entity_lookup"):
     global _last_request_time
 
-    with _rate_lock:
-        if _last_request_time is not None:
-            remaining = RATE_LIMIT - (time.monotonic() - _last_request_time)
-            if remaining > 0:
-                time.sleep(remaining)
-        _last_request_time = time.monotonic()
+    with wait(provider, operation, "pacing"):
+        with _rate_lock:
+            if _last_request_time is not None:
+                remaining = RATE_LIMIT - (time.monotonic() - _last_request_time)
+                if remaining > 0:
+                    time.sleep(remaining)
+            _last_request_time = time.monotonic()
 
 
+@remote("cover_art_archive", "image_list")
 def _with_retries(func, *args, **kwargs):
     """Retry Cover Art Archive SDK requests after transient network failures.
 
@@ -60,11 +65,13 @@ def _with_retries(func, *args, **kwargs):
     """
     for attempt in range(MAX_RETRIES):
         try:
-            _rate_limited_request()
+            _rate_limited_request("cover_art_archive", "image_list")
+            record("provider", {"remote_provider": "cover_art_archive", "remote_operation": "image_list", "attempts_observable": False}, sdk_wrapper_attempt_count=1)
             return func(*args, **kwargs)
         except NetworkError:
             if attempt < MAX_RETRIES - 1:
-                time.sleep(RETRY_DELAY)
+                with wait("cover_art_archive", "image_list", "retry"):
+                    time.sleep(RETRY_DELAY)
                 continue
             logger.warning(
                 "musicbrainz_request_failed", reason="network_error", attempts=MAX_RETRIES,
@@ -142,6 +149,18 @@ LISTENING_TIMEOUT_SECONDS = 8
 
 
 def _listening_request(entity, *, mbid=None, **params):
+    """Measure code-defined endpoint operations without logging IDs or queries."""
+    remote_operation = {
+        "release-group": "album_group" if mbid else "find_album_groups",
+        "release": "album_release" if mbid else "album_releases",
+        "recording": "find_recordings",
+        "url": "spotify_album_links",
+    }.get(entity, "entity_lookup")
+    with provider_call("musicbrainz", remote_operation, attempts_observable=True):
+        return _perform_listening_request(entity, mbid=mbid, remote_operation=remote_operation, **params)
+
+
+def _perform_listening_request(entity, *, mbid=None, remote_operation="entity_lookup", **params):
     """Read one paced MusicBrainz response using the existing XML parser.
 
     Args:
@@ -149,14 +168,17 @@ def _listening_request(entity, *, mbid=None, **params):
         mbid: Optional canonical MusicBrainz entity identifier.
         params: Provider query parameters, including requested relationships or format.
     """
-    _rate_limited_request()
+    _rate_limited_request("musicbrainz", remote_operation)
     path = f"{entity}/{mbid}" if mbid else entity
+    response_received = False
     try:
         response = requests.get(
             f"https://musicbrainz.org/ws/2/{path}", params=params,
             headers={"User-Agent": USER_AGENT}, timeout=LISTENING_TIMEOUT_SECONDS,
             allow_redirects=False,
         )
+        response_received = True
+        record_provider_attempt("musicbrainz", remote_operation, status_code=response.status_code, failed=response.status_code not in (200, 404))
         if response.status_code == 404:
             return None
         if response.status_code != 200:
@@ -164,7 +186,9 @@ def _listening_request(entity, *, mbid=None, **params):
         if params.get("fmt") == "json":
             return response.json()
         return musicbrainzngs.mb_parser_xml(response.content)
-    except (requests.RequestException, musicbrainzngs.MusicBrainzError, ValueError):
+    except (requests.RequestException, musicbrainzngs.MusicBrainzError, ValueError) as exc:
+        if isinstance(exc, requests.RequestException) and not response_received:
+            record_provider_attempt("musicbrainz", remote_operation, timeout=isinstance(exc, requests.Timeout), failed=True)
         raise MetadataUnavailable("MusicBrainz response unavailable") from None
 
 

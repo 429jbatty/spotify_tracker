@@ -20,6 +20,10 @@ from backend.app.services.metadata.reference import Reference
 from .plays import stable_key, utc_us
 from .resolution_inputs import CatalogFacts, EventInput, reported_context
 
+from backend.app.observability import observed, current_operation, count, set_fields, stage
+from backend.app.observability.database import stage_effects, stage_summary
+from backend.app.observability.measurements import measured
+
 logger = structlog.get_logger(__name__)
 DUE_BATCH_SIZE = 100
 # Busy passes yield briefly. Transport errors receive ten minutes before rechecking;
@@ -211,6 +215,7 @@ def _plan_event(event, report, lookup, recording_results, upstream, now_us):
                            automatic, public_writes)
 
 
+@measured("prepare_matches", detail=True)
 def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, preferred_ids=()):
     """Read due evidence, then prepare provider-backed decisions outside SQLite transactions.
 
@@ -230,11 +235,13 @@ def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, p
         raise RuntimeError("Resolution preparation requires an idle session")
     session.expire_all()
     events = SongEventRepository(session)
-    with session.begin():
-        begin_read(session)
-        pending = events.due(now_us=now_us, user_id=user_id, source_id=source_id,
-                             preferred_ids=preferred_ids, limit=DUE_BATCH_SIZE)
-        inputs = [EventInput.capture(events, event) for event in pending]
+    with stage("select_due", detail=True):
+        with session.begin():
+            begin_read(session)
+            pending = events.due(now_us=now_us, user_id=user_id, source_id=source_id,
+                                 preferred_ids=preferred_ids, limit=DUE_BATCH_SIZE)
+            inputs = [EventInput.capture(events, event) for event in pending]
+            count("resolution_due_events", len(pending))
     if not inputs:
         return []
 
@@ -256,7 +263,7 @@ def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, p
         except IdentityConflict as exc:
             conflicts[event.event_id] = str(exc)
 
-    catalog = CatalogFacts(session)
+    catalog = CatalogFacts(session, now_us=now_us)
     lookup = ListeningAlbumLookup(catalog, BatchBudget(), now_us)
     upstream = upstream_recordings(event.query for event in inputs if event and event.event_id in reports
                                   and _needs_recording(event, reports[event.event_id][2], now_us))
@@ -269,6 +276,7 @@ def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, p
                                            {"version": 1, "reason": conflicts[event.event_id]}, None, None, ()))
         elif event.event_id in reports:
             results.append(_plan_event(event, reports[event.event_id], lookup, recording_results, upstream, now_us))
+    count("resolution_prepared_plans", len(results))
     return results
 
 
@@ -295,6 +303,7 @@ def _persist_album(catalog, selection, now_us):
     return row.id
 
 
+@measured("apply_matches")
 def apply_resolution_batch(session, plans, *, now_us):
     """Apply revalidated results in the calling write unit.
 
@@ -364,9 +373,25 @@ def apply_resolution_batch(session, plans, *, now_us):
             cached.add(cache_id)
         events.resolve(event.user_id, event.event_id, album_id=album_id, status=plan.status,
                        explanation=plan.explanation, next_check_us=plan.next_check_us)
+    stage_effects(session, resolution_applied_plans=len(ready), resolution_stale_plans=len(plans) - len(ready))
+    for plan in ready:
+        stage_effects(session, **{f"resolution_{plan.status}_events": 1})
+        reason = plan.explanation.get("reason")
+        safe_reasons = {"provider_unavailable", "batch_budget", "reference_budget", "position_not_established",
+                        "album_type_unavailable", "album_context_missing", "supplied_release_unavailable",
+                        "provider_relationships_truncated", "provider_release_unavailable", "local_album_candidates_truncated",
+                        "competing_release_groups", "album_candidate_changed", "album_track_not_corroborated",
+                        "album_search_truncated", "reference_browse_changed", "reference_browse_no_progress",
+                        "recording_search_truncated", "reference_candidates_truncated", "album_not_found", "matched_position", "bonus_track", "non_album_group",
+                        "conflicting_album_claims", "provider_album_metadata_conflict", "release_group_membership_conflict"}
+        stage_summary(session, "resolution", {"resolution_status": plan.status,
+                      "reason": reason if reason in safe_reasons else "other"}, event_count=1)
+        if plan.status == "pending" and reason in {"provider_unavailable", "batch_budget", "reference_budget", "position_not_established", "album_type_unavailable"}:
+            stage_effects(session, **{f"resolution_pending_{reason}": 1})
     return ResolutionBatch(len(plans), len(ready), frozenset(affected))
 
 
+@observed("metadata_resolution", reuse=True, context=lambda session, **scope: {"user_id": scope.get("user_id"), "scope": "profile" if scope.get("user_id") is not None else "multi_profile"})
 def resolve_due_events(session, *, user_id=None, source_id=None, preferred_ids=(), now_us=None):
     """Run one bounded due-work pass independently of connection and receipt status.
 
@@ -382,14 +407,23 @@ def resolve_due_events(session, *, user_id=None, source_id=None, preferred_ids=(
     plans = prepare_resolution_batch(session, user_id=user_id, source_id=source_id,
                                      preferred_ids=preferred_ids, now_us=now_us)
     if not plans:
+        current_operation().outcome = "no_work"
         return ResolutionBatch(0, 0, frozenset())
+    pending_before = current_operation().counters.get("resolution_pending_events", 0)
     with listening_write(session):
         result = apply_resolution_batch(session, plans, now_us=now_us)
         from .completion import rebuild_affected
-        rebuild_affected(session, result.affected, now_us)
-        return result
+        with stage("rebuild_listens"):
+            rebuild_affected(session, result.affected, now_us)
+    pending_committed = current_operation().counters.get("resolution_pending_events", 0) - pending_before
+    if result.applied and pending_committed == result.applied:
+        current_operation().outcome = "deferred"
+    elif not result.applied:
+        current_operation().outcome = "conflict"
+    return result
 
 
+@observed("metadata_resolution", reuse=True, context=lambda session, **scope: {"user_id": scope.get("user_id"), "scope": "profile" if scope.get("user_id") is not None else "multi_profile"})
 def run_due_resolution(session, **scope):
     """Keep optional matching failures independent of an already committed acquisition.
 
@@ -400,6 +434,8 @@ def run_due_resolution(session, **scope):
     try:
         result = resolve_due_events(session, **scope)
     except Exception as exc:
+        current_operation().outcome = "failed"
+        set_fields(error_type=type(exc).__name__)
         logger.warning("listening_resolution_failed", error_type=type(exc).__name__, **database_error_fields(exc))
         return None
     if result.selected:

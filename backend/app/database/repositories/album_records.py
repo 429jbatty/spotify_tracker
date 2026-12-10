@@ -10,9 +10,26 @@ EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 CATALOG_RECORD_FIELDS = (
     "id", "album_key", "artist", "name", "artist_mbid", "release_group_mbid",
     "release_mbid", "label", "release_year", "release_month", "release_day",
-    "image_url", "remote_image_url", "local_image_path", "source", "entry_source",
+    "image_url", "remote_image_url", "local_image_path",
 )
 LISTEN_PRECISIONS = {"year", "month", "date", "timestamp"}
+
+LEGACY_ORIGINS = {
+    "manual": "manual", "spotify_sync": "spotify_sync",
+    "spotify_import": "spotify_import", "spotify_export": "spotify_import",
+    "spotify_export_upload": "spotify_import", "lastfm": "lastfm_import",
+    "lastfm_import": "lastfm_import", "csv": "csv_upload", "csv_upload": "csv_upload",
+}
+
+
+def listen_origins(listen, *, automatic=None):
+    """Normalize recorded provenance without guessing from album metadata."""
+    if listen.source == "manual":
+        return ["manual"]
+    if listen.source == "legacy":
+        original = (listen.legacy_context_json or {}).get("original_source")
+        return [LEGACY_ORIGINS.get(str(original or "").strip().lower(), "unknown")]
+    return sorted(set(automatic or ["unknown"]))
 
 
 def album_display_key(artist: str, title: str) -> str:
@@ -49,7 +66,7 @@ def iso_time(moment_us: int) -> str:
     return (EPOCH + timedelta(microseconds=moment_us)).isoformat()
 
 
-def listen_record(listen) -> dict[str, Any]:
+def listen_record(listen, *, origins=None) -> dict[str, Any]:
     """Preserve original calendar precision and acquisition label on legacy history.
 
     Args:
@@ -67,7 +84,8 @@ def listen_record(listen) -> dict[str, Any]:
         # always has a measured crossing instant, including at midnight.
         if listen.source == "manual" and listen.listened_at_us % 86_400_000_000 == 0:
             display, precision = display[:10], "date"
-    result = {"id": listen.id, "listened_at": display, "source": listen.source, "precision": precision}
+    result = {"id": listen.id, "listened_at": display, "source": listen.source, "precision": precision,
+              "origins": listen_origins(listen, automatic=origins)}
     if context.get("original_source"):
         result["original_source"] = context["original_source"]
     if context.get("original_listened_at"):
@@ -99,13 +117,12 @@ def display_record(album) -> dict[str, Any]:
     return record
 
 
-def library_record(album, membership, listens, *, entry_source: str | None = None) -> dict[str, Any]:
+def library_record(album, membership, listens, *, origins=None) -> dict[str, Any]:
     """Serialize one album and the current profile's independent membership."""
     return {
         **display_record(album),
-        "listens": [listen_record(listen) for listen in listens],
+        "listens": [listen_record(listen, origins=(origins or {}).get(listen.id)) for listen in listens],
         "your_tags": normalize_user_tags(membership.your_tags),
         "rating": membership.rating,
         "notes": membership.notes,
-        "entry_source": entry_source or album.entry_source,
     }

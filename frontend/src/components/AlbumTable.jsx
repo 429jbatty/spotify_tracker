@@ -5,7 +5,6 @@ import AlbumRow from "./AlbumRow";
 import AlbumPanelSheet from "./AlbumPanelSheet";
 import AlbumMobileList from "./AlbumMobileList";
 import LibraryPagination, { LIBRARY_PAGE_SIZE } from "./library/LibraryPagination";
-import { getSourceLabel } from "./utils/sourceLabels";
 import { formatLibrarySortParam, parseLibrarySortParam } from "@/routing";
 import {
   Table,
@@ -17,11 +16,10 @@ import {
 
 const TABLE_HEADERS = [
   { key: "image_url", label: "", sortable: false, filterable: false, width: "w-[72px]" },
-  { key: "name", label: "Album", sortable: true, filterable: true, width: "w-[24%]" },
-  { key: "artist", label: "Artist", sortable: true, filterable: true, width: "w-[16%]" },
+  { key: "name", label: "Album", sortable: true, filterable: true, width: "w-[28%]" },
+  { key: "artist", label: "Artist", sortable: true, filterable: true, width: "w-[20%]" },
   { key: "release_year", label: "Release year", sortable: true, filterable: true, width: "w-[10%]" },
-  { key: "label", label: "Label", sortable: true, filterable: true, width: "w-[14%]" },
-  { key: "entry_source", label: "Source", sortable: true, filterable: true, width: "w-[12%]" },
+  { key: "label", label: "Label", sortable: true, filterable: true, width: "w-[18%]" },
   { key: "totalListens", label: "Listens", sortable: true, filterable: true, width: "w-[8%]" },
   { key: "latestListen", label: "Last listen", sortable: true, filterable: true, width: "w-[12%]" },
 ];
@@ -37,7 +35,6 @@ function formatDate(isoString) {
 }
 
 function getColumnValue(album, key) {
-  if (key === "entry_source") return album.entry_source || album.source || "unknown";
   if (key === "label") return album.label || "Unknown";
   if (key === "release_year") return album.release_year || "Unknown";
   if (key === "totalListens") return album.totalListens ?? 0;
@@ -47,7 +44,6 @@ function getColumnValue(album, key) {
 
 function getColumnLabel(album, key) {
   const value = getColumnValue(album, key);
-  if (key === "entry_source") return getSourceLabel(value);
   if (key === "latestListen") return formatDate(value);
   return String(value);
 }
@@ -107,11 +103,6 @@ function AlbumTable({
   const sortedAlbums = [...filteredByColumns].sort((a, b) => {
     let aValue = a[sortBy];
     let bValue = b[sortBy];
-
-    if (sortBy === "entry_source") {
-      aValue = getSourceLabel(a.entry_source || a.source);
-      bValue = getSourceLabel(b.entry_source || b.source);
-    }
 
     if (aValue === null || aValue === undefined) return 1;
     if (bValue === null || bValue === undefined) return -1;

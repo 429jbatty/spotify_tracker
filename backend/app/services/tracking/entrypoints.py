@@ -13,10 +13,13 @@ from backend.app.services.tracking.models import OpenSession, PollHandler, PollO
 from backend.app.services.tracking.spotify import spotify_poll
 
 
+from backend.app.observability import observed, count
+
 logger = structlog.get_logger(__name__)
 POLL_HANDLERS: dict[str, Callable[[OpenSession], PollHandler]] = {"spotify": spotify_poll}
 
 
+@observed("poll_batch", trigger="scheduled")
 def poll_connections(*, open_session: OpenSession, user_slug: str | None = None) -> list[PollOutcome]:
     """Poll each supported connection and isolate outcomes by source.
 
@@ -51,6 +54,8 @@ def poll_connections(*, open_session: OpenSession, user_slug: str | None = None)
         else:
             results.append(PollOutcome(target.user_id, target.source_id, target.provider, counts=acquired.counts))
             preferred_ids.update(acquired.event_ids)
+    count("selected_source_count", len(targets))
+    count("failed_source_count", sum(result.failure is not None for result in results))
     with open_session() as session:
         run_due_resolution(session, user_id=user_id, preferred_ids=preferred_ids)
     return results

@@ -83,7 +83,7 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
             session.flush()
             album_id, group_id = album.id, album.release_group_mbid
             for user_id in (self.listener_id, self.outside_id):
-                ListeningLibraryRepository(session, user_id).ensure(album_id, now_us=utc_us(), origin={"kind": "manual"})
+                ListeningLibraryRepository(session, user_id).ensure(album_id, now_us=utc_us())
         def lookup(*args, **kwargs):
             with self.sessions() as session, listening_write(session):
                 ListeningLibraryRepository(session, self.listener_id).remove_membership(album_id, now_us=utc_us())
@@ -103,7 +103,7 @@ class AuthorizationWriteBoundaryTests(AuthorizationFixture):
                     session.flush()
                     album_id, group_id = album.id, album.release_group_mbid
                     for user_id in (self.listener_id, self.outside_id):
-                        ListeningLibraryRepository(session, user_id).ensure(album_id, now_us=utc_us(), origin={"kind": "manual"})
+                        ListeningLibraryRepository(session, user_id).ensure(album_id, now_us=utc_us())
                 def refresh(*args, **kwargs):
                     if operation == "change owner":
                         self.unbind_listener()

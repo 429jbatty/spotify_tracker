@@ -64,7 +64,7 @@ def create_manual_album(profile, sessions, fields, *, listen_date=None):
             if (AlbumTarget.from_album(current), member.id, member.added_at_us) != (target, membership_id, added_at):
                 raise ValueError("The album changed during metadata lookup. Try again.")
         added = library.membership(album.id) is None
-        library.ensure(album.id, now_us=now_us, origin={"kind": "manual"})
+        library.ensure(album.id, now_us=now_us)
         events = [("album_manually_added", {})] if added else []
         if listened_at is not None and not any(
             listen.source == "manual" and listen.listened_at_us == listened_at

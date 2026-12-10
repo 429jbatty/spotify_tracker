@@ -1,6 +1,8 @@
 """Detached storage evidence for the due-event resolver and its write fence."""
 
 from dataclasses import dataclass
+
+from backend.app.observability import cache_lookup
 import re
 
 from backend.app.clients.listenbrainz import RecordingQuery
@@ -11,7 +13,7 @@ from backend.app.database.transactions import begin_read
 from backend.app.services.metadata.listening_lookup import AlbumContext, IdentityConflict, LOCAL_TITLE_LIMIT
 from backend.app.services.metadata.reference import Reference, SongEvidence, WorkingReference, positive_number, public_mbid
 
-from .plays import stable_key
+from .plays import stable_key, utc_us
 
 
 @dataclass(frozen=True)
@@ -191,8 +193,9 @@ class CachedLookup:
 class CatalogFacts:
     """Read short committed snapshots and remember each plan's catalog dependencies."""
 
-    def __init__(self, session):
+    def __init__(self, session, now_us=None):
         self.session = session
+        self.now_us = now_us
         self.memo = {}
         self.used = set()
 
@@ -204,10 +207,18 @@ class CatalogFacts:
             args: Fact keys forming the rest of the request memo key.
         """
         key = operation, *args
+        cache_lookup("catalog_fact_memo", "memo_hit" if key in self.memo else "miss")
         if key not in self.memo:
             with self.session.begin():
                 begin_read(self.session)
                 self.memo[key] = self.read(self.session, key)
+            if operation == "cache":
+                cached = self.memo[key]
+                moment = self.now_us if self.now_us is not None else utc_us()
+                outcome = "miss" if cached is None else "expired" if not cached.current(moment) else {
+                    "no_match": "stored_negative", "verified": "stored_verified", "candidates": "stored_candidates",
+                }.get(cached.status, "stored_other")
+                cache_lookup(f"durable_{args[0]}", outcome)
         self.used.add(key)
         return self.memo[key]
 

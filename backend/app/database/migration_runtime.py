@@ -20,7 +20,7 @@ from backend.app.database.engine import sqlite_file_path
 
 # Fail startup rather than wait indefinitely for another migration process.
 LOCK_TIMEOUT_SECONDS = 60
-APPLICATION_SCHEMA_REVISION = "0005"
+APPLICATION_SCHEMA_REVISION = "0006"
 _engine_locks: WeakKeyDictionary[Engine, Lock] = WeakKeyDictionary()
 _engine_locks_guard = Lock()
 # Alembic installs process-wide context and operations proxies while it runs.

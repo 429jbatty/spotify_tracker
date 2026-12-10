@@ -37,6 +37,10 @@ describe("routing helpers", () => {
   });
 
   it("parses and formats library sort query values", () => {
+    expect(parseLibrarySortParam("entry_source:asc")).toEqual({
+      sortBy: "latestListen",
+      ascending: false,
+    });
     expect(parseLibrarySortParam("recent")).toEqual({
       sortBy: "latestListen",
       ascending: false,

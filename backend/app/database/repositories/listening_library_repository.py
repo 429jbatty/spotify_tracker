@@ -1,10 +1,12 @@
 """Target membership and completed history; no album merging or reassignment."""
 
+from collections import defaultdict
+
 from backend.app.listening_rules import can_start, required_tracks
 
 from sqlalchemy import delete, select, update
 
-from backend.app.database.listening_validation import integer, object_json, track_positions
+from backend.app.database.listening_validation import integer, track_positions
 from backend.app.database.models.listening import (
     AlbumAttempt, AttemptEvent, IngestionSource, ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum, SongEvent, SubmittedMetadata,
 )
@@ -13,6 +15,13 @@ from .listening.legacy_guard import check_legacy_guard
 from .listening.transaction import require_write
 from .album_attempt_repository import AlbumAttemptRepository
 from .listening_catalog_repository import ListeningCatalogRepository
+
+
+PROVIDER_ORIGINS = {
+    ("spotify", "connection"): "spotify_sync",
+    ("spotify", "import"): "spotify_import",
+    ("lastfm", "import"): "lastfm_import",
+}
 
 
 class ListeningLibraryRepository:
@@ -67,37 +76,29 @@ class ListeningLibraryRepository:
     def record(self, album_id):
         """Project the owned membership and its current history."""
         album, membership = self.require_member(album_id)
-        return library_record(album, membership, self.listens_for(album_id),
-                              entry_source=self.entry_source(membership))
+        listens = self.listens_for(album_id)
+        origins = self.automatic_origins(album_id=album_id)
+        return library_record(album, membership, listens, origins=origins)
 
-    def entry_source(self, membership, *, sources=None):
-        """Read first-addition provenance from the profile membership.
+    def automatic_origins(self, *, album_id=None):
+        """Load all completed-listen origins in one same-profile evidence query.
 
-        Args:
-            membership: Owned library membership.
-            sources: Optional map of prefetched owned ingestion sources.
+        Only credited events contribute. No account, receipt or payload data is read
+        into the public projection, and duplicate reports do not add new origins.
         """
-        origin = membership.initial_origin_json
-        if origin["kind"] == "manual":
-            return "manual"
-        if origin["kind"] == "legacy":
-            return None
-        ids = origin["source_ids"]
-        if sources is None:
-            sources = {row.id: row for row in self.session.execute(select(
-                IngestionSource.id, IngestionSource.provider, IngestionSource.kind,
-            ).where(
-                IngestionSource.user_id == self.user_id, IngestionSource.id.in_(ids),
-            ))}
-        labels = {
-            ("spotify", "connection"): "spotify_sync",
-            ("spotify", "import"): "spotify_import",
-            ("lastfm", "import"): "lastfm_import",
-        }
-        return ", ".join(sorted({
-            labels.get((sources[source_id].provider, sources[source_id].kind), sources[source_id].provider)
-            for source_id in ids if source_id in sources
-        })) or "unknown"
+        query = select(ListeningAlbumListen.id, IngestionSource.provider, IngestionSource.kind).join(
+            AttemptEvent, (AttemptEvent.attempt_id == ListeningAlbumListen.attempt_id)
+            & (AttemptEvent.user_id == ListeningAlbumListen.user_id),
+        ).join(SongEvent, (SongEvent.id == AttemptEvent.event_id) & (SongEvent.user_id == AttemptEvent.user_id)).join(
+            IngestionSource, (IngestionSource.id == SongEvent.ingestion_source_id)
+            & (IngestionSource.user_id == SongEvent.user_id),
+        ).where(ListeningAlbumListen.user_id == self.user_id, ListeningAlbumListen.source == "automatic")
+        if album_id is not None:
+            query = query.where(ListeningAlbumListen.album_id == album_id)
+        origins = defaultdict(set)
+        for listen_id, provider, kind in self.session.execute(query.distinct()):
+            origins[listen_id].add(PROVIDER_ORIGINS.get((provider, kind), "unknown"))
+        return {listen_id: sorted(values) for listen_id, values in origins.items()}
 
     def require_listen(self, album_id, listen_id):
         """Find a listen by ID scoped to both the current profile and album."""
@@ -133,19 +134,18 @@ class ListeningLibraryRepository:
         """Reject reassignment of this profile's listening history between albums."""
         raise ValueError("Album merging is unavailable.")
 
-    def ensure(self, album_id, *, now_us, origin):
-        """Create a membership once without replacing its initial provenance.
+    def ensure(self, album_id, *, now_us):
+        """Create a membership once without replacing its initial addition time.
 
         Args:
             album_id: Album accessible to this profile.
             now_us: Initial addition time in UTC epoch microseconds for a new membership.
-            origin: Manual origin or ingestion origin with owned source_ids.
 
         Returns:
             The existing or newly flushed membership.
 
         Raises:
-            ValueError: A new membership has malformed or cross-profile provenance.
+            ValueError: The addition timestamp is invalid.
             KeyError: The album is missing or inaccessible.
             RuntimeError: No listening_write transaction is active.
         """
@@ -154,21 +154,8 @@ class ListeningLibraryRepository:
         prior = self.membership(album_id)
         if prior:
             return prior
-        object_json(origin); integer(now_us)
-        if origin.get("kind") == "ingestion":
-            ids = origin.get("source_ids")
-            if (not isinstance(ids, list) or not ids
-                    or any(not isinstance(value, int) or isinstance(value, bool) or value <= 0 for value in ids)
-                    or len(ids) != len(set(ids))):
-                raise ValueError("Origin needs distinct source IDs")
-            found = set(self.session.scalars(select(IngestionSource.id).where(IngestionSource.user_id == self.user_id,
-                                                                             IngestionSource.id.in_(ids))))
-            if found != set(ids):
-                raise ValueError("Origin belongs to another profile or is missing")
-        elif origin != {"kind": "manual"}:
-            raise ValueError("Legacy origins are migration-only")
-        row = ListeningUserAlbum(user_id=self.user_id, album_id=album_id, your_tags=[], added_at_us=now_us,
-                                 initial_origin_json=origin)
+        integer(now_us)
+        row = ListeningUserAlbum(user_id=self.user_id, album_id=album_id, your_tags=[], added_at_us=now_us)
         self.session.add(row); self.session.flush()
         return row
 
@@ -184,13 +171,13 @@ class ListeningLibraryRepository:
             The flushed manual listen; intentionally repeated manual entries are allowed.
 
         Raises:
-            ValueError: Timestamp or newly required membership provenance is invalid.
+            ValueError: A timestamp is invalid.
             KeyError: The album is missing or inaccessible.
             RuntimeError: No listening_write transaction is active.
         """
         require_write(self.session)
         integer(listened_at_us)
-        self.ensure(album_id, now_us=now_us, origin={"kind": "manual"})
+        self.ensure(album_id, now_us=now_us)
         row = ListeningAlbumListen(user_id=self.user_id, album_id=album_id, listened_at_us=listened_at_us,
                                    source="manual", attempt_id=None, legacy_context_json=None)
         self.session.add(row); self.session.flush()
@@ -326,8 +313,7 @@ class ListeningLibraryRepository:
             SubmittedMetadata.id.in_({event.submitted_id for _, event in links}))).all()
         check_legacy_guard(self.session, self.user_id, album, row.window_start_us, progress.crossing_us,
                            provider_album_ids=provider_ids, reported_names=reported_names)
-        self.ensure(row.album_id, now_us=now_us,
-                       origin={"kind": "ingestion", "source_ids": sorted({event.ingestion_source_id for _, event in links})})
+        self.ensure(row.album_id, now_us=now_us)
         row.published_at_us = integer(now_us)
         self.session.flush()
         listen = ListeningAlbumListen(user_id=self.user_id, album_id=row.album_id, source="automatic",

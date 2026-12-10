@@ -1,7 +1,6 @@
 import { TableRow, TableCell } from "@/components/ui/table";
 import AlbumSearchMatches from "./search/AlbumSearchMatches";
 import ResponsiveAlbumImage from "./ResponsiveAlbumImage";
-import { getSourceLabel } from "./utils/sourceLabels";
 
 function AlbumRow({ albumId, album, onRowClick }) {
   const formatDate = (isoString) => {
@@ -49,10 +48,6 @@ function AlbumRow({ albumId, album, onRowClick }) {
 
       <TableCell className="text-foreground/60 truncate max-w-0">
         {album.label || "Unknown"}
-      </TableCell>
-
-      <TableCell className="text-foreground/60 truncate max-w-0">
-        {getSourceLabel(album.entry_source || album.source)}
       </TableCell>
 
       <TableCell className="text-foreground/60">

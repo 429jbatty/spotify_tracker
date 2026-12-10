@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { addAlbumListen, deleteAlbumListen, updateAlbumListen } from "../../services/albumApi";
 import { inputClass } from "./formUtils";
 import { StatusMessage } from "./FormBits";
-import { formatDisplayDate } from "../utils/dateDisplay";
+import ListenDetails from "../ListenDetails";
 
 function AlbumListenEditor({ album, onAlbumUpdated, onDataChanged }) {
   const { userSlug } = useParams();
@@ -106,9 +106,7 @@ function AlbumListenEditor({ album, onAlbumUpdated, onDataChanged }) {
                 {editingId === listen.id ? (
                   <input aria-label="Listen date" className={inputClass} type="date" value={editDate} onChange={(event) => setEditDate(event.target.value)} />
                 ) : (
-                  <>
-                    <p className="text-sm text-foreground">{formatDisplayDate(listen.listened_at, listen.precision)}</p>
-                  </>
+                  <ListenDetails listen={listen} />
                 )}
               </div>
               <div className="flex gap-1">

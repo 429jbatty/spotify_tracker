@@ -68,8 +68,7 @@ def stage_shared_album(session, *, artist, name, group_mbid=None, release_mbid=N
     album_key = fields.pop("album_key", album_display_key(artist, name))
     album = ListeningAlbum(
         artist=artist, name=name, album_key=album_key, release_group_mbid=group_mbid or fixture_mbid(album_key),
-        release_mbid=release_mbid, source=fields.pop("source", "musicbrainz"),
-        entry_source=fields.pop("entry_source", "manual"), metadata_json=fields.pop("metadata_json", {}),
+        release_mbid=release_mbid, metadata_json=fields.pop("metadata_json", {}),
         **fields,
     )
     session.add(album)
@@ -94,11 +93,10 @@ def seed_album_state(session, user, state):
             album = existing or stage_shared_album(
                 session, artist=artist, name=name, group_mbid=group, release_mbid=record.get("release_mbid"),
                 metadata_json={field: record[field] for field in ("tracklist", "genres", "tags", "primary_type")
-                               if field in record}, source=record.get("source", "musicbrainz"),
-                entry_source=record.get("entry_source", "manual"), **fields,
+                               if field in record}, **fields,
             )
             session.flush()
-            membership = library.ensure(album.id, now_us=utc_us(), origin={"kind": "manual"})
+            membership = library.ensure(album.id, now_us=utc_us())
             membership.rating = record.get("rating")
             membership.notes = record.get("notes")
             membership.your_tags = record.get("your_tags", [])
@@ -106,7 +104,7 @@ def seed_album_state(session, user, state):
                 at_us, _, precision = listen_time(display)
                 session.add(ListeningAlbumListen(user_id=user_id, album_id=album.id, source="legacy",
                           listened_at_us=at_us, legacy_context_json={"original_listened_at": display,
-                          "precision": precision, "original_source": record.get("entry_source", "manual")}))
+                          "precision": precision, "original_source": "manual"}))
             CreditRepository(session).stage_changed_album_credits([album.id])
 
 

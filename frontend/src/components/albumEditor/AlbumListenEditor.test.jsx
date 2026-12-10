@@ -15,13 +15,16 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); });
 it("edits and removes the selected listen by id when dates repeat", async () => {
   const user = userEvent.setup();
   const album = { id: 23, listens: [
-    { id: 81, listened_at: "2020-01-02", source: "legacy", precision: "date" },
-    { id: 82, listened_at: "2020-01-02", source: "manual", precision: "date" },
-    { id: 83, listened_at: "2020-01-02", source: "automatic", precision: "date" },
+    { id: 81, listened_at: "2020-01-02", source: "legacy", precision: "date", origins: ["unknown"] },
+    { id: 82, listened_at: "2020-01-02", source: "manual", precision: "date", origins: ["manual"] },
+    { id: 83, listened_at: "2020-01-02", source: "automatic", precision: "date", origins: ["lastfm_import", "spotify_import"] },
   ] };
   deleteAlbumListen.mockResolvedValue(album);
   updateAlbumListen.mockResolvedValue(album);
   render(<MemoryRouter initialEntries={["/owner"]}><Routes><Route path="/:userSlug" element={<AlbumListenEditor album={album} onAlbumUpdated={() => {}} />} /></Routes></MemoryRouter>);
+  expect(screen.getByText("Last.fm Import · Spotify Import")).toBeVisible();
+  expect(screen.getByText("Manual")).toBeVisible();
+  expect(screen.getByText("Unknown")).toBeVisible();
   const removes = screen.getAllByRole("button", { name: "Remove" });
   expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(2);
   await user.click(removes[0]);

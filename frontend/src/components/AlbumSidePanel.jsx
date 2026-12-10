@@ -116,7 +116,7 @@ function AlbumSidePanel({
 
             <AccordionContent className="pb-0">
               {showListenGraph && <Sparkline counts={sparklineCounts} />}
-              {showListenHistory && <AlbumListenHistory listenStats={listenStats} />}
+              {showListenHistory && <AlbumListenHistory listenStats={listenStats} listens={isOwner ? [] : displayAlbum.listens} />}
               {isOwner && (
                 <div className="mt-4">
                   <AlbumListenEditor

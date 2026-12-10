@@ -103,8 +103,7 @@ class ListeningCatalogRepository:
         if release_group_mbid is not None:
             uuid_text(release_group_mbid)
         row = ListeningAlbum(artist=artist, name=name, album_key=album_key, owner_user_id=user_id,
-            release_group_mbid=release_group_mbid, normalized_identity=normalized_artist_title_identity(artist, name), source="musicbrainz" if release_group_mbid else "manual",
-            entry_source="manual", metadata_json=object_json(metadata or {}))
+            release_group_mbid=release_group_mbid, normalized_identity=normalized_artist_title_identity(artist, name), metadata_json=object_json(metadata or {}))
         self.session.add(row); self.session.flush()
         return row
 
@@ -176,7 +175,7 @@ class ListeningCatalogRepository:
         existing = self.shared_group(group_mbid)
         if existing is not None:
             raise ValueError("The MusicBrainz group already belongs to another album.")
-        album.owner_user_id, album.release_group_mbid, album.source = None, group_mbid, "musicbrainz"
+        album.owner_user_id, album.release_group_mbid = None, group_mbid
         self.session.flush()
 
     def set_reference(self, album_id, *, user_id, release_mbid, tracklist, now_us):

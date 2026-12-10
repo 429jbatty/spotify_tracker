@@ -2,6 +2,9 @@
 
 from dataclasses import dataclass
 
+from backend.app.observability import count
+from backend.app.observability.database import stage_effects
+
 from backend.app.database.repositories.ingestion_source_repository import (
     IngestionSourceRepository,
     SourceSnapshot,
@@ -49,6 +52,8 @@ def stage_acquisition(session, snapshot: SourceSnapshot, batch: AcquisitionBatch
     # A receipt accumulates its bounded outcome counts across archive batches.
     # A connection reports the most recent poll using its current checkpoint.
     counts = dict((source.progress_json or {}).get("counts", {}))
+    before_counts = dict(counts)
+    count("source_rows_prepared", len(batch.items))
     counts["seen"] = counts.get("seen", 0) + len(batch.items)
     accepted = []
     for item in batch.items:
@@ -70,6 +75,11 @@ def stage_acquisition(session, snapshot: SourceSnapshot, batch: AcquisitionBatch
         checkpoint = {**checkpoint, "counts": counts}
     row = sources.checkpoint_snapshot(snapshot, checkpoint=checkpoint, now_us=now_us,
                                       progress=progress, import_status=import_status)
+    stage_effects(session, committed_batch_count=1,
+                  committed_skipped_rows=sum(isinstance(item, SkippedPlay) for item in batch.items), **{
+        f"committed_{key}_rows": value - before_counts.get(key, 0)
+        for key, value in counts.items()
+    })
     return StagedAcquisition(SourceSnapshot.capture(row), frozenset(current_events), counts)
 
 

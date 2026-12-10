@@ -20,6 +20,8 @@ maintenance.
 - `backend/app/services/`: app services for Spotify tracking/OAuth, artwork
   cache, imports, profile library actions, public activity, and user administration.
 - `backend/app/jobs/`: scheduled or manual tracking entrypoints.
+- `backend/app/observability/`: generic attempt context, bounded timing/counter
+  summaries and committed-effect observation. See [Logging](logging.md#operation-measurements).
 
 ## Services
 
@@ -111,8 +113,20 @@ UI; merge requests are rejected by the repository and HTTP boundary.
 artwork and credit projection. `ListeningLibraryRepository` owns membership,
 annotations and listen commands. `AlbumStateRepository` supplies the ID-keyed
 library, structured chronological listens, recent album IDs and owner-only
-current progress. Migrated history retains original date precision and source;
-it uses these same repositories without an old tracking implementation.
+current progress. Albums and profile memberships have no source attribution.
+Each listen retains its internal `source` classification (`manual`, `automatic`,
+`legacy`) and exposes `origins: string[]`: `manual`, `spotify_sync`,
+`spotify_import`, `lastfm_import`, `csv_upload`, or `unknown`. Automatic origins
+come from the listen's credited events, loaded in one profile-scoped query;
+mixed-source listens expose distinct, sorted codes. Legacy aliases are normalized
+from that listen's original source, with unknown and metadata-only labels shown
+as `unknown`. No album metadata is used to infer listen origins. Original legacy
+dates, precision and labels remain preserved. Account names, receipt IDs and raw
+playback payloads are not part of the origins projection.
+
+Album create/update schemas and album responses no longer declare `source` or
+`entry_source`. Library reads and mutation responses use the same listen
+projection. Date-editing restrictions are unchanged.
 
 ## Completion and current progress
 

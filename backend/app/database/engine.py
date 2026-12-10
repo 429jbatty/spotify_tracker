@@ -8,6 +8,7 @@ from sqlalchemy.pool import QueuePool
 from sqlalchemy.util import asbool
 
 from backend.app.config import get_settings
+from backend.app.observability.database import install_engine_measurements
 
 
 SessionFactory = sessionmaker[Session]
@@ -30,6 +31,7 @@ def get_engine(database_url: str | None = None) -> Engine:
     options = {"poolclass": QueuePool, "pool_size": 1, "max_overflow": 0} if is_memory else {}
     engine = create_engine(url, connect_args={"check_same_thread": False, "timeout": 60}, **options)
     _configure_sqlite_engine(engine, is_memory=is_memory)
+    install_engine_measurements(engine)
     return engine
 
 

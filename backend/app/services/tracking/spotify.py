@@ -28,6 +28,9 @@ from backend.app.services.listening.resolution import run_due_resolution
 from backend.app.services.tracking.models import OpenSession, PollAcquisition, PollCounts, ScheduledPollTarget
 
 
+from backend.app.observability import operation, observed, current_operation, set_fields, count, stage
+from backend.app.observability.measurements import measured
+
 logger = structlog.get_logger(__name__)
 
 
@@ -80,6 +83,7 @@ def _load_snapshot(session, target):
         if user is None:
             raise TrackingConflict()
     bind_contextvars(user_id=user.id)
+    set_fields(user_id=user.id)
     require_spotify_sync_access(user)
     credentials = SpotifyCredentialsRepository(session).get_for_user(user.id)
     if credentials is None or not credentials.refresh_token or not credentials.spotify_user_id:
@@ -98,6 +102,7 @@ def _load_snapshot(session, target):
         source = sources.spotify_connection(user.id)
     if source is None or credentials.spotify_user_id != source.account_key:
         raise TrackingConflict()
+    set_fields(source_id=source.id, source_kind="connection", source_provider="spotify", source_transport="poll")
     return PollSnapshot(SourceSnapshot.capture(source), user.profile_uuid, user.owner_account_id, source.account_key, credentials.refresh_token)
 
 
@@ -202,10 +207,17 @@ class SpotifyPoll:
         if not isinstance(profile, AuthorizedProfile):
             raise TypeError("Manual Spotify sync requires an authorized profile.")
         acquired = self._sync(profile)
-        with self.open_session() as session:
-            run_due_resolution(session, user_id=profile.profile_id, preferred_ids=acquired.event_ids)
+        with operation("metadata_resolution", trigger="manual", caused_by_operation_id=self.last_operation_id,
+                       user_id=profile.profile_id, scope="profile"):
+            with self.open_session() as session:
+                run_due_resolution(session, user_id=profile.profile_id, preferred_ids=acquired.event_ids)
         return acquired.counts
 
+    @observed("acquisition", context=lambda self, target: {
+        "source_kind": "connection", "source_provider": "spotify", "source_transport": "poll",
+        "user_id": target.profile_id if isinstance(target, AuthorizedProfile) else target.user_id,
+        "source_id": target.source_id if isinstance(target, ScheduledPollTarget) else None,
+    })
     def _sync(self, target: AuthorizedProfile | ScheduledPollTarget) -> PollAcquisition:
         """Log a Spotify run and sanitize unexpected failures.
 
@@ -218,13 +230,18 @@ class SpotifyPoll:
         Raises:
             TrackingFailed: The poll encountered an unexpected failure.
         """
+        self.last_operation_id = current_operation().operation_id
+        set_fields(checkpoint_committed=False)
         started = time.perf_counter()
         with bound_contextvars(
-            sync_run_id=uuid.uuid4().hex, user_id=None, sync_phase="initialize", checkpoint_committed=False,
+            sync_run_id=uuid.uuid4().hex, user_id=current_operation().fields["user_id"],
+            sync_phase="initialize", checkpoint_committed=False,
         ):
             try:
                 result = self._acquire(target)
             except _EXPECTED_ERRORS as exc:
+                current_operation().outcome = "conflict" if isinstance(exc, TrackingConflict) else "no_work"
+                set_fields(failure_category="conflict" if isinstance(exc, TrackingConflict) else "ineligible")
                 logger.info(
                     "spotify_sync_failed", duration_ms=_duration_ms(started),
                     failure_category="conflict" if isinstance(exc, TrackingConflict) else "ineligible",
@@ -233,6 +250,8 @@ class SpotifyPoll:
             except Exception as exc:
                 _log_unexpected_failure(started, exc)
                 raise TrackingFailed() from None
+            if not result.counts.get("tracks_fetched"):
+                current_operation().outcome = "no_work"
             logger.info("spotify_sync_completed", duration_ms=_duration_ms(started), **result.counts)
             return result
 
@@ -250,37 +269,42 @@ class SpotifyPoll:
         """
         open_session = self.open_session
         bind_contextvars(sync_phase="read_snapshot")
-        with open_session() as session:
-            begin_read(session)
-            snapshot = _load_snapshot(session, target)
+        with stage("read_snapshot", detail=True):
+            with open_session() as session:
+                begin_read(session)
+                snapshot = _load_snapshot(session, target)
         logger.info("spotify_sync_started")
 
         try:
             bind_contextvars(sync_phase="fetch_recent_plays")
-            client = self.client_factory(snapshot.refresh_token)
-            if client.account_id() != snapshot.account_key:
-                raise TrackingConflict()
-            raw = client.fetch_recent_plays()
-            now_us = utc_us()
-            candidates = [self.parse(item, account_key=snapshot.account_key) for item in raw]
-            prepared = [validate_play(item, now_us) if isinstance(item, PlayCandidate) else item for item in candidates]
-            previous = SpotifyCursor.from_checkpoint(snapshot.source.checkpoint).after_us
-            if previous is not None:
-                prepared = [item for item in prepared if not isinstance(item, AcceptedPlay)
-                            or item.original.listened_at_us >= previous]
-            if len(raw) >= RECENT_PLAY_LIMIT and len(prepared) == len(raw):
-                logger.warning("spotify_recent_plays_page_full", raw_play_count=len(raw), page_limit=RECENT_PLAY_LIMIT)
-            high = max((item.original.listened_at_us for item in prepared if isinstance(item, AcceptedPlay)), default=previous)
+            with stage("fetch_source", detail=True):
+                client = self.client_factory(snapshot.refresh_token)
+                if client.account_id() != snapshot.account_key:
+                    raise TrackingConflict()
+                raw = client.fetch_recent_plays()
+                count("source_rows_seen", len(raw))
+            with stage("prepare_source", detail=True):
+                now_us = utc_us()
+                candidates = [self.parse(item, account_key=snapshot.account_key) for item in raw]
+                prepared = [validate_play(item, now_us) if isinstance(item, PlayCandidate) else item for item in candidates]
+                previous = SpotifyCursor.from_checkpoint(snapshot.source.checkpoint).after_us
+                if previous is not None:
+                    prepared = [item for item in prepared if not isinstance(item, AcceptedPlay)
+                                or item.original.listened_at_us >= previous]
+                if len(raw) >= RECENT_PLAY_LIMIT and len(prepared) == len(raw):
+                    logger.warning("spotify_recent_plays_page_full", raw_play_count=len(raw), page_limit=RECENT_PLAY_LIMIT)
+                high = max((item.original.listened_at_us for item in prepared if isinstance(item, AcceptedPlay)), default=previous)
 
             bind_contextvars(sync_phase="checkpoint")
-            with open_session() as session, listening_write(session):
-                _guard_snapshot(session, target, snapshot)
-                staged = self.writer(
-                    session, snapshot.source, AcquisitionBatch(prepared), now_us=now_us,
-                    checkpoint=SpotifyCursor(high).checkpoint(),
-                )
-                counts = staged.counts
-                SpotifyCredentialsRepository(session).stage_sync_success(snapshot.source.user_id, synced_at=iso_time(now_us))
+            with stage("persist_acquisition", detail=True):
+                with open_session() as session, listening_write(session):
+                    _guard_snapshot(session, target, snapshot)
+                    staged = self.writer(
+                        session, snapshot.source, AcquisitionBatch(prepared), now_us=now_us,
+                        checkpoint=SpotifyCursor(high).checkpoint(),
+                    )
+                    counts = staged.counts
+                    SpotifyCredentialsRepository(session).stage_sync_success(snapshot.source.user_id, synced_at=iso_time(now_us))
         except SourceConflict as exc:
             raise TrackingConflict() from exc
         except TrackingConflict:
@@ -290,8 +314,9 @@ class SpotifyPoll:
             raise
         bind_contextvars(checkpoint_committed=True)
 
-        with open_session() as session:
-            pending = SongEventRepository(session).due(now_us=now_us, user_id=snapshot.source.user_id, preferred_ids=staged.current_event_ids)
+        with stage("read_pending", detail=True):
+            with open_session() as session:
+                pending = SongEventRepository(session).due(now_us=now_us, user_id=snapshot.source.user_id, preferred_ids=staged.current_event_ids)
         return PollAcquisition(
             {"tracks_fetched": len(prepared), "accepted_plays": counts.get("accepted", 0),
              "duplicate_plays": counts.get("duplicate", 0), "pending_batch_count": len(pending)},
@@ -337,6 +362,7 @@ def _log_unexpected_failure(started: float, exc: Exception) -> None:
         category = "rate_limited"
     elif isinstance(exc, (TimeoutError, RequestsTimeout)):
         category = "timeout"
+    set_fields(failure_category=category, status_code=status_code, error_type=type(exc).__name__)
     # Keep stack locations without exception text, SQL arguments, or provider payloads.
     logger.error(
         "spotify_sync_failed", duration_ms=_duration_ms(started), failure_category=category,
