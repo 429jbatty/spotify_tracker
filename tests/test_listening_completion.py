@@ -148,6 +148,16 @@ class CompletionTests(ListeningPersistenceFixture):
             record = ListeningLibraryRepository(s, 1).record(self.album_id)
             self.assertEqual(record["listens"][0]["origins"], ["lastfm_import", "spotify_import"])
             self.assertEqual(self.listens(s)[0].listened_at_us, NOW + 18_000_000)
+            sync = IngestionSourceRepository(s).connect_spotify(1, "fixture", now_us=NOW)
+            self.plays(s, start=NOW + 20_000_000, source_id=sync.id)
+            self.plays(s, user_id=2, source_id=self.other_source_id)
+            rebuild_affected(s, {(1, self.album_id), (2, self.album_id)}, NOW + WINDOW_US * 4)
+            library = ListeningLibraryRepository(s, 1)
+            library.manual_listen(self.album_id, listened_at_us=NOW + 40_000_000, now_us=NOW)
+            record = library.record(self.album_id)
+            self.assertEqual([listen["origins"] for listen in record["listens"]],
+                             [["lastfm_import", "spotify_import"], ["spotify_sync"], ["manual"]])
+            self.assertEqual(ListeningLibraryRepository(s, 2).record(self.album_id)["listens"][0]["origins"], ["lastfm_import"])
 
     def test_refresh_does_not_replace_working_reference(self):
         from backend.app.database.repositories.listening_catalog_repository import ListeningCatalogRepository

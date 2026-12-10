@@ -45,6 +45,8 @@ class DatabaseMigrationTests(unittest.TestCase):
         initialize_database(self.engine)
 
         self.assertEqual(self._schema_signature(self.engine), self._schema_signature(original))
+        status = next(column for column in inspect(self.engine).get_columns("song_events") if column["name"] == "resolution_status")
+        self.assertEqual(status["default"], "'pending'")
         with self.engine.connect() as connection:
             self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0006")
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 0)
