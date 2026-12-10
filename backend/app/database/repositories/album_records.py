@@ -4,7 +4,6 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
 from backend.app.user_tags import normalize_user_tags
-from .listen_origins import listen_origins
 
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -14,6 +13,23 @@ CATALOG_RECORD_FIELDS = (
     "image_url", "remote_image_url", "local_image_path",
 )
 LISTEN_PRECISIONS = {"year", "month", "date", "timestamp"}
+
+LEGACY_ORIGINS = {
+    "manual": "manual", "spotify_sync": "spotify_sync",
+    "spotify_import": "spotify_import", "spotify_export": "spotify_import",
+    "spotify_export_upload": "spotify_import", "lastfm": "lastfm_import",
+    "lastfm_import": "lastfm_import", "csv": "csv_upload", "csv_upload": "csv_upload",
+}
+
+
+def listen_origins(listen, *, automatic=None):
+    """Normalize recorded provenance without guessing from album metadata."""
+    if listen.source == "manual":
+        return ["manual"]
+    if listen.source == "legacy":
+        original = (listen.legacy_context_json or {}).get("original_source")
+        return [LEGACY_ORIGINS.get(str(original or "").strip().lower(), "unknown")]
+    return sorted(set(automatic or ["unknown"]))
 
 
 def album_display_key(artist: str, title: str) -> str:

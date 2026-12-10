@@ -1,19 +1,27 @@
 """Target membership and completed history; no album merging or reassignment."""
 
+from collections import defaultdict
+
 from backend.app.listening_rules import can_start, required_tracks
 
 from sqlalchemy import delete, select, update
 
 from backend.app.database.listening_validation import integer, track_positions
 from backend.app.database.models.listening import (
-    AlbumAttempt, AttemptEvent, ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum, SongEvent, SubmittedMetadata,
+    AlbumAttempt, AttemptEvent, IngestionSource, ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum, SongEvent, SubmittedMetadata,
 )
 from .album_records import library_record
-from .listen_origins import automatic_origins
 from .listening.legacy_guard import check_legacy_guard
 from .listening.transaction import require_write
 from .album_attempt_repository import AlbumAttemptRepository
 from .listening_catalog_repository import ListeningCatalogRepository
+
+
+PROVIDER_ORIGINS = {
+    ("spotify", "connection"): "spotify_sync",
+    ("spotify", "import"): "spotify_import",
+    ("lastfm", "import"): "lastfm_import",
+}
 
 
 class ListeningLibraryRepository:
@@ -69,8 +77,28 @@ class ListeningLibraryRepository:
         """Project the owned membership and its current history."""
         album, membership = self.require_member(album_id)
         listens = self.listens_for(album_id)
-        origins = automatic_origins(self.session, self.user_id, album_id=album_id)
+        origins = self.automatic_origins(album_id=album_id)
         return library_record(album, membership, listens, origins=origins)
+
+    def automatic_origins(self, *, album_id=None):
+        """Load all completed-listen origins in one same-profile evidence query.
+
+        Only credited events contribute. No account, receipt or payload data is read
+        into the public projection, and duplicate reports do not add new origins.
+        """
+        query = select(ListeningAlbumListen.id, IngestionSource.provider, IngestionSource.kind).join(
+            AttemptEvent, (AttemptEvent.attempt_id == ListeningAlbumListen.attempt_id)
+            & (AttemptEvent.user_id == ListeningAlbumListen.user_id),
+        ).join(SongEvent, (SongEvent.id == AttemptEvent.event_id) & (SongEvent.user_id == AttemptEvent.user_id)).join(
+            IngestionSource, (IngestionSource.id == SongEvent.ingestion_source_id)
+            & (IngestionSource.user_id == SongEvent.user_id),
+        ).where(ListeningAlbumListen.user_id == self.user_id, ListeningAlbumListen.source == "automatic")
+        if album_id is not None:
+            query = query.where(ListeningAlbumListen.album_id == album_id)
+        origins = defaultdict(set)
+        for listen_id, provider, kind in self.session.execute(query.distinct()):
+            origins[listen_id].add(PROVIDER_ORIGINS.get((provider, kind), "unknown"))
+        return {listen_id: sorted(values) for listen_id, values in origins.items()}
 
     def require_listen(self, album_id, listen_id):
         """Find a listen by ID scoped to both the current profile and album."""

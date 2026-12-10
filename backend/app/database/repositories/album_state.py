@@ -11,7 +11,7 @@ from backend.app.database.models.listening import (
 
 from .album_records import iso_time, library_record
 from .listening.progress import album_attempt_progress
-from .listen_origins import automatic_origins
+from .listening_library_repository import ListeningLibraryRepository
 
 
 class AlbumStateRepository:
@@ -66,7 +66,7 @@ class AlbumStateRepository:
                 if listen.album_id in membership_ids:
                     listens[listen.album_id].append(listen)
                     recent[listen.album_id] = listen.listened_at_us, listen.id
-        origins = automatic_origins(self.session, self.user_id) if rows else {}
+        origins = ListeningLibraryRepository(self.session, self.user_id).automatic_origins() if rows else {}
         completed = {str(album.id): library_record(
             album, membership, listens[album.id], origins=origins,
         ) for album, membership in rows}
