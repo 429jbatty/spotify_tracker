@@ -137,7 +137,6 @@ class CompletionTests(ListeningPersistenceFixture):
             self.assertTrue(all(event.resolution_json.get("legacy_overlap") for event in conflicts))
 
     def test_mixed_sources_share_coverage_and_provenance(self):
-        from backend.app.database.models.listening import ListeningUserAlbum
         from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository
         with self.sessions() as s, listening_write(s):
             source = IngestionSourceRepository(s).create(1, provider="lastfm", kind="import", transport="poll", account_key="other", now_us=NOW)
@@ -146,8 +145,8 @@ class CompletionTests(ListeningPersistenceFixture):
             # The first five positions repeat; the ninth new position completes the album.
             self.rebuild(s)
             self.assertEqual(len(self.listens(s)), 1)
-            membership = s.scalar(select(ListeningUserAlbum).where(ListeningUserAlbum.user_id == 1))
-            self.assertEqual(membership.initial_origin_json["source_ids"], [self.source_id, source.id])
+            record = ListeningLibraryRepository(s, 1).record(self.album_id)
+            self.assertEqual(record["listens"][0]["origins"], ["lastfm_import", "spotify_import"])
             self.assertEqual(self.listens(s)[0].listened_at_us, NOW + 18_000_000)
 
     def test_refresh_does_not_replace_working_reference(self):

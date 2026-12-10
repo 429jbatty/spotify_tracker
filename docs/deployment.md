@@ -4,6 +4,26 @@ The repo includes native Debian/Ubuntu LXC deployment templates under
 `deploy/`. The deployment runs FastAPI with systemd, runs tracking through a
 systemd timer, serves the built frontend, and uses Caddy as the web server.
 
+## Schema 0006: listen-source cleanup
+
+Deploy the backend and frontend together. Revision `0006` removes album `source`
+and `entry_source`, and membership `initial_origin_json`. Listen history,
+original legacy sources, credited plays, IDs and user annotations are preserved.
+Automatic listen origins are derived on reads; no provider backfill is needed.
+The frozen `0001`–`0005` migrations remain unchanged.
+
+Stop application/tracking writers and take a verified SQLite backup before the
+normal migration/deploy sequence. Rehearse the upgrade on an isolated backup
+copy with provider access disabled, check SQLite integrity/foreign keys, and
+compare listen IDs, dates, evidence and annotations before resuming writers.
+Fresh startup also runs through `0006`; existing cutover checkpoints accept both
+`0005` and `0006` for routine deploys after the original cutover has resumed.
+
+This schema cannot reconstruct the removed attribution. Roll back by restoring
+the matching database backup, application code and frontend together; a code
+checkout or Alembic downgrade alone is insufficient. The historical `0005`
+cutover instructions below remain for installations predating the listening model.
+
 ## Start here: the listening-model production upgrade
 
 This section is the handoff for a human or a new AI session. Read the detailed

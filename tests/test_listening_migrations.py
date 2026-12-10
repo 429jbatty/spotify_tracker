@@ -74,7 +74,7 @@ class ListeningMigrationTests(unittest.TestCase):
         self.populate()
         upgrade(self.engine, allow=False)
         with self.engine.connect() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(), "0005")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(), "0006")
             self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM album_listens").scalar(), 2)
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
 

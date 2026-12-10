@@ -46,7 +46,7 @@ class DatabaseMigrationTests(unittest.TestCase):
 
         self.assertEqual(self._schema_signature(self.engine), self._schema_signature(original))
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0005")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0006")
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 0)
             self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
@@ -455,7 +455,7 @@ class DatabaseMigrationTests(unittest.TestCase):
         initialize_database(self.engine)
         self.assertFalse(inspect(self.engine).has_table("partial_upgrade"))
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0005")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0006")
 
     def test_migration_cannot_commit_invalid_foreign_keys(self):
         self._populate_baseline()
@@ -507,7 +507,7 @@ class DatabaseMigrationTests(unittest.TestCase):
                 child.stdout.close()
 
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0005")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0006")
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 0)
 
     def test_file_lock_times_out_before_starting_sqlite_initialization(self):
@@ -529,5 +529,5 @@ class DatabaseMigrationTests(unittest.TestCase):
             first.result(timeout=5)
             second.result(timeout=5)
         with engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0005")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0006")
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 0)

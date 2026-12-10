@@ -40,9 +40,17 @@ Active profile views should prefer user-scoped API routes such as
 `/api/users/{user_slug}/album-state`. Profile requests receive their slug from
 the current route. Album-state dictionary keys and links use album IDs, so
 same-name albums remain independent. Structured `listens` carry stable listen
-IDs, dates, source and precision; the normalizer derives date-only analytics
+IDs, dates, internal source classification, display `origins` and precision; the normalizer derives date-only analytics
 arrays without changing those identities. Manual and migrated listens can be
 edited by ID; automatic listens retain their detected completion time.
+
+Album Listen history shows individual dates and source labels to all viewers who
+can access that album. Owners retain add/edit/remove controls. Shared listen
+presentation preserves partial date precision and renders multiple origins
+without combining listens; unknown origins are shown as Unknown. Library tables,
+mobile cards and Album metadata have no Source field. Album search does not match
+source attribution or listen origins; source filters and sorting are removed.
+Old source-sort URLs fall back to recent listens.
 
 Mutation flows should call a function in `albumApi.js`, then refresh album
 state through the page-level `onDataChanged` callback. This keeps derived

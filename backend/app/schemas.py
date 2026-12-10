@@ -64,6 +64,7 @@ class AlbumListenEntry(BaseModel):
     precision: Literal["year", "month", "date", "timestamp"]
     original_listened_at: str | None = None
     original_source: str | None = None
+    origins: list[str] = Field(default_factory=list)
 
 
 class CompletedAlbum(BaseModel):
@@ -86,8 +87,6 @@ class CompletedAlbum(BaseModel):
     image_url: str | None = None
     remote_image_url: str | None = None
     local_image_path: str | None = None
-    source: str
-    entry_source: str | None = None
 
 
 class AlbumInProgress(BaseModel):
@@ -354,8 +353,6 @@ class ManualAlbumCreate(BaseModel):
     release_mbid: str | None = None
     spotify_url: str | None = None
     musicbrainz_url: str | None = None
-    source: str = "manual"
-    entry_source: str | None = None
 
 
 class AlbumMetadataUpdate(BaseModel):
@@ -370,8 +367,6 @@ class AlbumMetadataUpdate(BaseModel):
     local_image_path: str | None = None
     spotify_url: str | None = None
     musicbrainz_url: str | None = None
-    source: str | None = None
-    entry_source: str | None = None
 
 
 class AlbumListenCreate(BaseModel):

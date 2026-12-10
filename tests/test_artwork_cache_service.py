@@ -215,7 +215,7 @@ class ArtworkCacheServiceTests(unittest.TestCase):
                 with listening_write(session):
                     private = ListeningCatalogRepository(session).create(artist="Private", name="Album", album_key="Private - Album", user_id=user_id)
                     private.image_url = private.remote_image_url = "https://example.test/cover.jpg"
-                    ListeningLibraryRepository(session, user_id).ensure(private.id, now_us=utc_us(), origin={"kind": "manual"})
+                    ListeningLibraryRepository(session, user_id).ensure(private.id, now_us=utc_us())
                     private_id = private.id
 
                 service = ArtworkCacheService(

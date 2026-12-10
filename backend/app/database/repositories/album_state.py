@@ -6,12 +6,12 @@ from sqlalchemy import select
 
 from backend.app.database.models import UserSpotifyCredentials
 from backend.app.database.models.listening import (
-    AlbumAttempt, IngestionSource, ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum,
+    AlbumAttempt, ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum,
 )
 
 from .album_records import iso_time, library_record
 from .listening.progress import album_attempt_progress
-from .listening_library_repository import ListeningLibraryRepository
+from .listen_origins import automatic_origins
 
 
 class AlbumStateRepository:
@@ -66,15 +66,9 @@ class AlbumStateRepository:
                 if listen.album_id in membership_ids:
                     listens[listen.album_id].append(listen)
                     recent[listen.album_id] = listen.listened_at_us, listen.id
-        sources = {row.id: row for row in self.session.execute(select(
-            IngestionSource.id, IngestionSource.provider, IngestionSource.kind,
-        ).where(
-            IngestionSource.user_id == self.user_id,
-            IngestionSource.provider != "albumary_legacy",
-        ))} if any(member.initial_origin_json["kind"] == "ingestion" for _, member in rows) else {}
-        library = ListeningLibraryRepository(self.session, self.user_id)
+        origins = automatic_origins(self.session, self.user_id) if rows else {}
         completed = {str(album.id): library_record(
-            album, membership, listens[album.id], entry_source=library.entry_source(membership, sources=sources),
+            album, membership, listens[album.id], origins=origins,
         ) for album, membership in rows}
         latest = [str(album_id) for album_id in sorted(recent, key=recent.get, reverse=True)[:10]]
         return completed, latest

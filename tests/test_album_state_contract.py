@@ -53,8 +53,6 @@ def sample_album_state():
                 "genres": ["rock"],
                 "tags": ["indie"],
                 "image_url": "https://example.test/cover.jpg",
-                "source": "musicbrainz",
-                "entry_source": "spotify_sync",
                 "listens": [{"id": 7, "listened_at": "2026-04-18T15:45:00.000Z",
                              "source": "legacy", "precision": "timestamp"}],
             }
@@ -100,8 +98,8 @@ class AlbumStateContractTests(unittest.TestCase):
         self.assertIsNone(album.rating)
         self.assertIsNone(album.notes)
         self.assertEqual(album.image_url, "https://example.test/cover.jpg")
-        self.assertEqual(album.source, "musicbrainz")
-        self.assertEqual(album.entry_source, "spotify_sync")
+        self.assertNotIn("source", album.model_dump())
+        self.assertNotIn("entry_source", album.model_dump())
 
 
 if __name__ == "__main__":
