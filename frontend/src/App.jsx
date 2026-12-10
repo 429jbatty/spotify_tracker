@@ -467,10 +467,7 @@ function UserRoute({ view }) {
           <PageDiscovery
             albums={visibleAlbums}
             allAlbums={processedAlbums}
-            onFilterSelect={handleFilterSelect}
-            onDataChanged={loadAlbumState}
-            onOpenAlbum={handleOpenAlbum}
-            syncSortWithUrl
+            onOpenAlbum={handleOpenAlbumInline}
             {...onboardingActions}
           />
         )}
