@@ -10,22 +10,18 @@ export function parseListenDate(value) {
 export function getListenStats(history = []) {
   if (!history.length) return null;
 
-  const dates = history.map(parseListenDate).sort((a, b) => a - b);
+  const entries = history.map((listen) => {
+    const record = typeof listen === "string" ? { listened_at: listen } : listen;
+    return { ...record, date: parseListenDate(record.listened_at) };
+  }).sort((a, b) => a.date - b.date);
 
   return {
-    count: dates.length,
-    first: dates[0],
-    last: dates[dates.length - 1],
+    count: entries.length,
+    first: entries[0].date,
+    last: entries[entries.length - 1].date,
+    firstListen: entries[0],
+    lastListen: entries[entries.length - 1],
   };
-}
-
-export function formatDate(date) {
-  if (!date) return null;
-
-  return date.toLocaleDateString("en-US", {
-    month: "short",
-    year: "numeric",
-  });
 }
 
 export function buildSparkline(history = [], buckets = 12) {

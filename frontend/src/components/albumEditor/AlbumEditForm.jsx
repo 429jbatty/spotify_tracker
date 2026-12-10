@@ -3,7 +3,6 @@ import { useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { updateAlbum } from "../../services/albumApi";
 import { Field, StatusMessage } from "./FormBits";
-import AlbumListenEditor from "./AlbumListenEditor";
 import {
   buildMetadataPayload,
   fieldValue,
@@ -159,12 +158,6 @@ function AlbumEditForm({ album, onAlbumUpdated, onDataChanged }) {
           />
         </Field>
       </div>
-
-      <AlbumListenEditor
-        album={album}
-        onAlbumUpdated={onAlbumUpdated}
-        onDataChanged={onDataChanged}
-      />
 
       <div className="flex items-center gap-3">
         <Button type="submit" disabled={pending || !album?.id}>
