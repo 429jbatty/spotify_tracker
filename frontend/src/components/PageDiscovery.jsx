@@ -1,7 +1,6 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
 import AlbumCardVertical from "./AlbumCardVertical";
-import AlbumPanelSheet from "./AlbumPanelSheet";
 import DiscoveryMetricRail from "./discovery/DiscoveryMetricRail";
 import DiscoveryQualityCard from "./discovery/DiscoveryQualityCard";
 import NewToYouTrend from "./discovery/NewToYouTrend";
@@ -58,8 +57,6 @@ function buildDiscoveryListenRecords(albums) {
 export default function Discovery({
   albums,
   allAlbums = albums,
-  onFilterSelect,
-  onDataChanged,
   onOpenAlbum,
   onAddAlbum,
   onImport,
@@ -71,8 +68,6 @@ export default function Discovery({
     searchParams.get("range"),
     Object.keys(TIME_RANGES)
   );
-  const [selectedAlbum, setSelectedAlbum] = useState(null);
-  const [panelOpen, setPanelOpen] = useState(false);
   const analysisNow = useMemo(() => new Date(), []);
   const allAlbumsArray = useMemo(() => Object.values(allAlbums), [allAlbums]);
   const listenRecords = useMemo(
@@ -131,30 +126,12 @@ export default function Discovery({
     },
   ];
 
-  const handleAlbumClick = (album) => {
-    if (onOpenAlbum) {
-      onOpenAlbum(album);
-      return;
-    }
-    setSelectedAlbum(album);
-    setPanelOpen(true);
-  };
-
   const handleRangeChange = (nextRange) => {
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
       next.set("range", nextRange);
       return next;
     });
-  };
-
-  const updateSelectedAlbum = (album) => {
-    setSelectedAlbum((current) => (current ? { ...current, ...album } : album));
-  };
-
-  const handleAlbumDeleted = () => {
-    setSelectedAlbum(null);
-    setPanelOpen(false);
   };
 
   return (
@@ -224,7 +201,7 @@ export default function Discovery({
                   discoveryLabel={album.discoveryLabel}
                   highlightDiscovery={album.highlightDiscovery}
                   latestInRangeListen={album.latestInRangeListen}
-                  onClick={() => handleAlbumClick(album)}
+                  onClick={() => onOpenAlbum?.(album)}
                   rangeListenCount={album.inRangeListenCount}
                 />
               ))}
@@ -234,17 +211,6 @@ export default function Discovery({
         </>}
       </div>
 
-      {!onOpenAlbum && (
-        <AlbumPanelSheet
-          album={selectedAlbum}
-          onAlbumDeleted={handleAlbumDeleted}
-          onAlbumUpdated={updateSelectedAlbum}
-          onDataChanged={onDataChanged}
-          onFilterSelect={onFilterSelect}
-          onOpenChange={setPanelOpen}
-          open={panelOpen}
-        />
-      )}
     </>
   );
 }

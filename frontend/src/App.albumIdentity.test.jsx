@@ -14,9 +14,15 @@ vi.mock("./services/albumApi", () => ({
 vi.mock("./components/AlbumTable", () => ({ default: ({ albums, onOpenAlbum }) =>
   Object.values(albums).map((album) => <button key={album.id} onClick={() => onOpenAlbum(album)}>Open {album.id}</button>),
 }));
-vi.mock("./components/AlbumPanelSheet", () => ({ default: ({ album }) => album ? <output data-testid="selected-album">{album.id}</output> : null }));
+vi.mock("./components/AlbumPanelSheet", () => ({ default: ({ album, onOpenChange }) => album ? <><output data-testid="selected-album">{album.id}</output><button onClick={() => onOpenChange(false)}>Close album</button></> : null }));
 vi.mock("./components/ImportHistoryDialog", () => ({ default: () => null }));
-function Path() { return <output data-testid="path">{useLocation().pathname}</output>; }
+vi.mock("./components/discovery/DiscoveryMetricRail", () => ({ default: () => null }));
+vi.mock("./components/discovery/DiscoveryQualityCard", () => ({ default: () => null }));
+vi.mock("./components/discovery/NewToYouTrend", () => ({ default: () => null }));
+function Path() {
+  const { pathname, search } = useLocation();
+  return <output data-testid="path">{pathname}{search}</output>;
+}
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 it("navigates independently to same-name albums by their ids", async () => {
   fetchUsers.mockResolvedValue([{ slug: "owner", display_name: "Owner" }]);
@@ -32,4 +38,28 @@ it("navigates independently to same-name albums by their ids", async () => {
   await user.click(screen.getByRole("button", { name: "Open 12" }));
   await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/owner/albums/12"));
   expect(screen.getByTestId("selected-album")).toHaveTextContent("12");
+});
+
+it("opens and closes a Discovery album without leaving its page or range", async () => {
+  fetchUsers.mockResolvedValue([{ slug: "owner", display_name: "Owner" }]);
+  fetchCurrentAccount.mockRejectedValue(new Error("No session"));
+  fetchAlbumState.mockResolvedValue({ completed_albums: {
+    11: { id: 11, artist: "Artist", name: "Discovery Album",
+      listens: [{ id: 1, listened_at: new Date().toISOString() }] },
+  } });
+  const user = userEvent.setup();
+  const path = "/owner/discovery?range=30d";
+  render(<MemoryRouter initialEntries={[path]}><App /><Path /></MemoryRouter>);
+
+  await user.click(await screen.findByRole("button", { name: /Discovery Album/ }));
+  expect(screen.getByTestId("selected-album")).toHaveTextContent("11");
+  expect(screen.getByTestId("path").textContent).toBe(path);
+  expect(screen.getByRole("heading", { name: "Discovery", exact: true })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "30D" })).toHaveAttribute("data-state", "active");
+
+  await user.click(screen.getByRole("button", { name: "Close album" }));
+  expect(screen.queryByTestId("selected-album")).not.toBeInTheDocument();
+  expect(screen.getByTestId("path").textContent).toBe(path);
+  expect(screen.getByRole("heading", { name: "Discovery", exact: true })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "30D" })).toHaveAttribute("data-state", "active");
 });
