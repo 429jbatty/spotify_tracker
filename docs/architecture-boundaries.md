@@ -32,6 +32,12 @@ separate concepts across every layer.
 | Database models/infrastructure | Table definitions; engine/session creation, schema initialization and SQLite settings | Product workflows or presentation |
 | External clients | Provider-specific requests, retries, rate limits and responses | Direct application database writes or decisions belonging to a workflow |
 
+`backend/app/observability/` is shared infrastructure without feature dependencies.
+Workflows declare operation/stage names and counters; clients and database hooks
+contribute measurements only inside an active operation. Listening write units
+confirm or discard staged effect counters after transaction exit. Observation does
+not own transactions, retry writes, or change domain decisions.
+
 ## Feature package convention
 
 Listening source acquisition eligibility belongs to `IngestionSourceRepository`;

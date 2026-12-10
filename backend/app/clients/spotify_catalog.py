@@ -10,6 +10,8 @@ from spotipy.exceptions import SpotifyException, SpotifyOauthError
 from spotipy.oauth2 import SpotifyClientCredentials
 
 
+from backend.app.observability import provider_call
+
 SPOTIFY_TRACK_URI_PREFIX = "spotify:track:"
 SPOTIFY_TRACK_BATCH_SIZE = 50
 
@@ -87,7 +89,8 @@ def resolve_tracks_by_uri(track_uris: Iterable[str | None]) -> dict[str, Spotify
     for index in range(0, len(track_ids), SPOTIFY_TRACK_BATCH_SIZE):
         batch = track_ids[index : index + SPOTIFY_TRACK_BATCH_SIZE]
         try:
-            response = spotify.tracks(batch)
+            with provider_call("spotify", "catalog_tracks"):
+                response = spotify.tracks(batch)
         except (SpotifyException, SpotifyOauthError, RequestException, ValueError) as exc:
             raise SpotifyCatalogUnavailable("Spotify catalog request failed.") from exc
         tracks = response.get("tracks") if isinstance(response, dict) else None

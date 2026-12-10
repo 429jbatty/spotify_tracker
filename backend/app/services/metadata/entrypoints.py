@@ -2,6 +2,9 @@
 
 from sqlalchemy.orm import Session
 
+from backend.app.observability import observed, stage
+from backend.app.observability.measurements import measured
+
 from backend.app.authorization import AuthorizedProfile
 from backend.app.database.engine import SessionFactory
 from backend.app.database.repositories.listening_library_repository import ListeningLibraryRepository
@@ -31,6 +34,7 @@ __all__ = [
 ]
 
 
+@observed("metadata_refresh", trigger="manual", context=lambda profile, sessions, album_id, **kwargs: {"user_id": profile.profile_id, "album_id": album_id})
 def refresh_owned_album(
     profile: AuthorizedProfile, sessions: SessionFactory, album_id: int, *, spotify_url: str | None = None,
 ) -> dict:
@@ -45,10 +49,11 @@ def refresh_owned_album(
     Returns:
         Updated album response preserving profile feedback and listen history.
     """
-    with sessions() as session:
-        user = read_profile_snapshot(session, profile)
-        album, _ = ListeningLibraryRepository(session, user.id).require_member(album_id)
-        selection = RefreshSelection.from_album(album)
+    with stage("read_target", detail=True):
+        with sessions() as session:
+            user = read_profile_snapshot(session, profile)
+            album, _ = ListeningLibraryRepository(session, user.id).require_member(album_id)
+            selection = RefreshSelection.from_album(album)
     return refresh_selection(sessions, profile, selection, spotify_url=spotify_url).record
 
 
@@ -64,6 +69,7 @@ def pin_operator_profile(session: Session, user_slug: str) -> OperatorProfile:
     return OperatorProfile(user.id, user.profile_uuid, user.slug)
 
 
+@measured("read_target")
 def select_operator_album(
     session: Session,
     profile: OperatorProfile,
@@ -111,6 +117,7 @@ def select_operator_library(session: Session, profile: OperatorProfile) -> list[
     return [RefreshSelection.from_album(album) for album in library.member_albums()]
 
 
+@observed("metadata_refresh", trigger="operator", context=lambda sessions, profile, selection, **kwargs: {"user_id": profile.id, "album_id": selection.target.album_id})
 def refresh_operator_album(
     sessions: SessionFactory,
     profile: OperatorProfile,

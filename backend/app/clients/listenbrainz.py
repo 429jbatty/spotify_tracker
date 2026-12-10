@@ -7,6 +7,7 @@ from uuid import UUID
 import requests
 
 from backend.app.clients.musicbrainz import MetadataUnavailable, USER_AGENT
+from backend.app.observability import provider_call, record_provider_attempt
 
 # The upstream authenticated batch accepts up to 50 inputs of at most 250 characters each.
 LOOKUP_LIMIT = 50
@@ -72,17 +73,24 @@ def lookup_recordings(queries):
         return {}
     if len(queries) > LOOKUP_LIMIT or any(sum(map(len, query.payload().values())) > INPUT_LENGTH_LIMIT for query in queries):
         raise ValueError("ListenBrainz batch exceeds API limits")
-    try:
-        response = requests.post(
-            "https://api.listenbrainz.org/1/metadata/lookup/",
-            json={"recordings": [query.payload() for query in queries]},
-            headers={"Authorization": f"Token {token}", "User-Agent": USER_AGENT},
-            timeout=REQUEST_TIMEOUT, allow_redirects=False,
-        )
-        response.raise_for_status()
-        rows = _associated(response.json(), queries)
-    except (requests.RequestException, ValueError):
-        raise MetadataUnavailable("ListenBrainz lookup unavailable") from None
+    with provider_call("listenbrainz", "recording_lookup", attempts_observable=True):
+        response_received = False
+        try:
+            response = requests.post(
+                "https://api.listenbrainz.org/1/metadata/lookup/",
+                json={"recordings": [query.payload() for query in queries]},
+                headers={"Authorization": f"Token {token}", "User-Agent": USER_AGENT},
+                timeout=REQUEST_TIMEOUT, allow_redirects=False,
+            )
+            response_received = True
+            status = response.status_code if type(response.status_code) is int else None
+            record_provider_attempt("listenbrainz", "recording_lookup", status_code=status, failed=status is not None and status >= 400)
+            response.raise_for_status()
+            rows = _associated(response.json(), queries)
+        except (requests.RequestException, ValueError) as exc:
+            if isinstance(exc, requests.RequestException) and not response_received:
+                record_provider_attempt("listenbrainz", "recording_lookup", timeout=isinstance(exc, requests.Timeout), failed=True)
+            raise MetadataUnavailable("ListenBrainz lookup unavailable") from None
     matches = {}
     for query, row in zip(queries, rows, strict=True):
         recording = row.get("recording_mbid")

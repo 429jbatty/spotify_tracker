@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
+from backend.app.observability import stage, count, cache_lookup
+from backend.app.observability.measurements import measured
+
 from backend.app.clients.spotify_catalog import SpotifyCatalogTrack, SpotifyCatalogUnavailable, resolve_tracks_by_uri
 from backend.app.config import get_settings
 from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository, SourceConflict
@@ -77,6 +80,7 @@ class ZipBatchPreparer:
         self.resolve = resolve
         self.catalog_cache = OrderedDict()
 
+    @measured("prepare_source")
     def prepare(self, snapshot, items, now_us):
         """Produce accepted plays, skips or replay checks before taking a write lock.
 
@@ -105,6 +109,8 @@ class ZipBatchPreparer:
         catalog_cache = self.catalog_cache
         for uri in missing_uris & catalog_cache.keys():
             catalog_cache.move_to_end(uri)
+        for _uri in missing_uris:
+            cache_lookup("spotify_zip_hydration", "memo_hit" if _uri in catalog_cache else "miss")
         uncached = sorted(missing_uris - catalog_cache.keys())
         if uncached:
             # A transport failure leaves the batch uncommitted and the artifact
@@ -162,17 +168,23 @@ class SpotifyZipImport:
             snapshot = change_progress(session, snapshot, now_us=utc_us(), phase="storing")
         work_ids, counts = set(), {}
         try:
-            if file_sha256(artifact) != receipt["file_sha256"]:
-                raise ValueError("Uploaded archive has changed.")
-            entries = spotify_history_entries_from_zip(
-                artifact, max_entries=settings.spotify_import_max_zip_entries,
-                max_uncompressed_bytes=settings.spotify_import_max_uncompressed_bytes,
-            )
-            member_count = spotify_zip_member_count(artifact)
+            with stage("validate_archive", detail=True):
+                if file_sha256(artifact) != receipt["file_sha256"]:
+                    raise ValueError("Uploaded archive has changed.")
+                entries = spotify_history_entries_from_zip(
+                    artifact, max_entries=settings.spotify_import_max_zip_entries,
+                    max_uncompressed_bytes=settings.spotify_import_max_uncompressed_bytes,
+                )
+                member_count = spotify_zip_member_count(artifact)
             resume_after = ArchivePosition.from_checkpoint(snapshot.checkpoint)
             with closing(self.reader(artifact, entries)) as rows:
                 remaining = (entry for entry in rows if entry[0] > resume_after.coordinates)
-                while items := list(islice(remaining, ZIP_BATCH_ROWS)):
+                while True:
+                    with stage("read_archive"):
+                        items = list(islice(remaining, ZIP_BATCH_ROWS))
+                    if not items:
+                        break
+                    count("source_rows_seen", len(items))
                     staged = self._store_batch(snapshot, items, member_count)
                     snapshot, counts = staged.snapshot, staged.counts
                     work_ids.update(staged.current_event_ids)
@@ -193,7 +205,8 @@ class SpotifyZipImport:
                     message="Could not read the uploaded Spotify archive.",
                     metadata={"error_type": type(exc).__name__},
                 )
-            self.release_artifact(receipt)
+            with stage("release_artifact"):
+                self.release_artifact(receipt)
             raise
 
         with listening_write(session):
@@ -218,13 +231,14 @@ class SpotifyZipImport:
         for attempt in range(2):
             prepared = self.preparer.prepare(snapshot, items, now_us)
             try:
-                with listening_write(self.session):
-                    staged = self.writer(
-                        self.session, snapshot, prepared, now_us=now_us,
-                        checkpoint=ArchivePosition(items[-1][0]).checkpoint(),
-                        progress={"phase": "storing", "zip_member_count": member_count},
-                    )
-                    return staged
+                with stage("persist_acquisition"):
+                    with listening_write(self.session):
+                        staged = self.writer(
+                            self.session, snapshot, prepared, now_us=now_us,
+                            checkpoint=ArchivePosition(items[-1][0]).checkpoint(),
+                            progress={"phase": "storing", "zip_member_count": member_count},
+                        )
+                        return staged
             except ReplayRecheckRequired:
                 if attempt:
                     raise

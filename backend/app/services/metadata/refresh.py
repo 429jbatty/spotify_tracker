@@ -2,6 +2,9 @@
 
 from dataclasses import dataclass
 
+from backend.app.observability import observed, stage, count, current_operation
+from backend.app.observability.database import stage_effects
+
 import structlog
 from sqlalchemy.orm import Session
 from backend.app.authorization import AuthorizedProfile, ProfileAuthorityChanged
@@ -94,7 +97,7 @@ def _replacement(session, current, spotify_album, now_us):
         now_us: Fixed operation time in UTC epoch microseconds.
     """
     budget = BatchBudget()
-    facts = CatalogFacts(session)
+    facts = CatalogFacts(session, now_us=now_us)
     lookup = ListeningAlbumLookup(facts, budget, now_us)
     group_mbid = current.group["id"]
     group = budget.fetch(mb.album_group, group_mbid)
@@ -114,6 +117,7 @@ def _replacement(session, current, spotify_album, now_us):
     return group, reference, release, facts.dependencies()
 
 
+@observed("metadata_refresh", reuse=True, context=lambda sessions, profile, selection, **kwargs: {"user_id": profile.id if isinstance(profile, OperatorProfile) else profile.profile_id, "album_id": selection.target.album_id})
 def refresh_selection(
     sessions: SessionFactory,
     profile: AuthorizedProfile | OperatorProfile,
@@ -134,63 +138,71 @@ def refresh_selection(
     """
     target = selection.target
     try:
-        with sessions() as session:
-            begin_read(session)
-            user = _profile(session, profile)
-            album, membership = ListeningLibraryRepository(session, user.id).require_member(target.album_id)
-            if AlbumTarget.from_album(album) != target:
-                raise AlbumChanged()
-            prior = CatalogAlbum.capture(album)
-            owner = user.owner_account_id
-            placement = membership.id, membership.added_at_us
-            changed_at = album.metadata_updated_at_us
+        with stage("read_target", detail=True):
+            with sessions() as session:
+                begin_read(session)
+                user = _profile(session, profile)
+                album, membership = ListeningLibraryRepository(session, user.id).require_member(target.album_id)
+                if AlbumTarget.from_album(album) != target:
+                    raise AlbumChanged()
+                prior = CatalogAlbum.capture(album)
+                owner = user.owner_account_id
+                placement = membership.id, membership.added_at_us
+                changed_at = album.metadata_updated_at_us
 
         now_us = utc_us()
         spotify_album = spotify_album_id(spotify_url)
-        with sessions() as session:
-            if prior is None:
-                facts = CatalogFacts(session)
-                context = AlbumContext(selection.title, selection.artist, True, spotify_album=spotify_album)
-                prepared = find_manual_metadata(facts, context, now_us)
-                if prepared is None:
-                    raise NoMetadataError("MusicBrainz could not uniquely identify this album.")
-                group, reference, release = prepared
-                dependencies = facts.dependencies()
-            else:
-                group, reference, release, dependencies = _replacement(session, prior, spotify_album, now_us)
+        with stage("prepare_metadata", detail=True):
+            with sessions() as session:
+                if prior is None:
+                    facts = CatalogFacts(session, now_us=now_us)
+                    context = AlbumContext(selection.title, selection.artist, True, spotify_album=spotify_album)
+                    prepared = find_manual_metadata(facts, context, now_us)
+                    if prepared is None:
+                        raise NoMetadataError("MusicBrainz could not uniquely identify this album.")
+                    group, reference, release = prepared
+                    dependencies = facts.dependencies()
+                else:
+                    group, reference, release, dependencies = _replacement(session, prior, spotify_album, now_us)
         description = listening_album_description(group, release)
         if not description["artist"] or not description["name"]:
             raise RefreshUnavailable("MusicBrainz did not return usable album metadata.")
         warnings = [] if reference else ["Preserved the current reference because no usable standard tracklist was found."]
 
-        with sessions() as session, listening_write(session):
-            user = _profile(session, profile)
-            library = ListeningLibraryRepository(session, user.id)
-            try:
-                album, membership = library.require_member(target.album_id)
-            except KeyError:
-                raise AlbumChanged() from None
-            if (owner != user.owner_account_id or placement != (membership.id, membership.added_at_us)
-                    or changed_at != album.metadata_updated_at_us
-                    or CatalogAlbum.capture(album) != prior or AlbumTarget.from_album(album) != target
-                    or any(CatalogFacts.read(session, key) != expected for key, expected in dependencies)):
-                raise AlbumChanged()
-            catalog = ListeningCatalogRepository(session)
-            if prior is None:
-                catalog.identify_private(album, user_id=user.id, group_mbid=group["id"])
-            catalog.update_description(album, description=description, image_url=listening_cover_url(release),
-                                       now_us=now_us, canonical_names=True)
-            if reference:
-                catalog.set_reference(album.id, user_id=user.id, release_mbid=reference.release_mbid,
-                                      tracklist=reference.tracklist, now_us=now_us)
-            result = library.record(album.id)
+        with stage("persist_metadata", detail=True):
+            with sessions() as session, listening_write(session):
+                user = _profile(session, profile)
+                library = ListeningLibraryRepository(session, user.id)
+                try:
+                    album, membership = library.require_member(target.album_id)
+                except KeyError:
+                    raise AlbumChanged() from None
+                if (owner != user.owner_account_id or placement != (membership.id, membership.added_at_us)
+                        or changed_at != album.metadata_updated_at_us
+                        or CatalogAlbum.capture(album) != prior or AlbumTarget.from_album(album) != target
+                        or any(CatalogFacts.read(session, key) != expected for key, expected in dependencies)):
+                    raise AlbumChanged()
+                catalog = ListeningCatalogRepository(session)
+                if prior is None:
+                    catalog.identify_private(album, user_id=user.id, group_mbid=group["id"])
+                catalog.update_description(album, description=description, image_url=listening_cover_url(release),
+                                           now_us=now_us, canonical_names=True)
+                if reference:
+                    catalog.set_reference(album.id, user_id=user.id, release_mbid=reference.release_mbid,
+                                          tracklist=reference.tracklist, now_us=now_us)
+                result = library.record(album.id)
+                stage_effects(session, refreshed_album_count=1)
     except (mb.MetadataUnavailable, LookupDeferred) as exc:
+        current_operation().outcome = "deferred"
         log_refresh_failure(target.album_key, exc, album_id=target.album_id)
         raise RefreshUnavailable("MusicBrainz could not provide a complete album lookup.") from None
     except Exception as exc:
+        if isinstance(exc, (AlbumChanged, ProfileAuthorityChanged)):
+            current_operation().outcome = "conflict"
         log_refresh_failure(target.album_key, exc, album_id=target.album_id)
         raise
 
+    count("refresh_warning_count", len(warnings))
     logger.info("album_metadata_refreshed", album_id=target.album_id, warning_count=len(warnings))
     return RefreshedAlbum(result, warnings)
 

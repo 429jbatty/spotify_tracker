@@ -6,8 +6,12 @@ from typing import Protocol
 
 import structlog
 from sqlalchemy.orm import Session
-from structlog.contextvars import bound_contextvars
+from structlog.contextvars import bound_contextvars, get_contextvars
 
+from backend.app.observability import operation, current_operation, set_fields, stage
+from backend.app.observability.measurements import measured
+
+from backend.app.clients.spotify_catalog import SpotifyCatalogUnavailable
 from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository, SourceConflict, SourceSnapshot
 from backend.app.database.repositories.listening.transaction import listening_write
 from backend.app.database.repositories.song_event_repository import SongEventRepository
@@ -83,6 +87,7 @@ def pending_import_events(session, snapshot, *, now_us):
     )
 
 
+@measured("finalize_receipt")
 def _finish_acquisition(session, snapshot):
     """Mark a retained acquisition complete and expose its pending batch.
 
@@ -107,6 +112,23 @@ def _finish_acquisition(session, snapshot):
 
 
 def run_import_session(session: Session, import_session_id: int) -> ImportSessionSummary:
+    """Run acquisition and a separately observable, optional resolution pass."""
+    context = get_contextvars()
+    with operation("acquisition", trigger=context.get("trigger", "import"),
+                   caused_by_operation_id=context.get("caused_by_operation_id"),
+                   import_session_id=import_session_id, source_kind="import") as attempt:
+        dispatched = context.get("dispatch_started_monotonic")
+        if isinstance(dispatched, (int, float)):
+            set_fields(queue_wait_ms=round(max(0, time.perf_counter() - dispatched) * 1000, 3))
+        result, snapshot, preferred_ids = _acquire_import_session(session, import_session_id)
+    if snapshot is not None:
+        with operation("metadata_resolution", trigger=context.get("trigger", "import"), caused_by_operation_id=attempt.operation_id,
+                       user_id=snapshot.user_id, import_session_id=import_session_id, scope="profile"):
+            run_due_resolution(session, user_id=snapshot.user_id, source_id=import_session_id, preferred_ids=preferred_ids)
+    return result
+
+
+def _acquire_import_session(session: Session, import_session_id: int):
     """Acquire a queued upload or finite Last.fm fetch from the real worker.
 
     Args:
@@ -118,11 +140,16 @@ def run_import_session(session: Session, import_session_id: int) -> ImportSessio
     factory = _handler_for(row) if row is not None else None
     if factory is None:
         raise KeyError("Import receipt not found.")
+    set_fields(user_id=row.user_id, source_id=row.id, source_provider=row.provider,
+               source_transport=row.transport)
     if row.import_status in ("completed", "failed"):
-        return receipt_summary(row)
+        current_operation().outcome = "no_work"
+        return receipt_summary(row), None, ()
     snapshot = SourceSnapshot.capture(row)
-    receipt, provider, phase = row.receipt_json, row.provider, row.progress_json["phase"]
+    receipt, provider, phase, transport = row.receipt_json, row.provider, row.progress_json["phase"], row.transport
     session.rollback()
+    set_fields(user_id=snapshot.user_id, source_id=snapshot.source_id, source_provider=provider,
+               source_transport=transport, checkpoint_committed=False)
 
     started = time.perf_counter()
     with bound_contextvars(user_id=snapshot.user_id, import_session_id=import_session_id):
@@ -133,20 +160,25 @@ def run_import_session(session: Session, import_session_id: int) -> ImportSessio
             if phase != "acquired":
                 staged = handler.acquire(receipt, snapshot)
                 snapshot, preferred_ids = staged.snapshot, staged.current_event_ids
-            handler.release_artifact(receipt)
+            with stage("release_artifact"):
+                handler.release_artifact(receipt)
             result = _finish_acquisition(session, snapshot)
         except SourceConflict:
             # Another worker already advanced or invalidated this source.
             with session.begin():
-                return receipt_summary(sources.require(snapshot.user_id, snapshot.source_id))
+                current_operation().outcome = "conflict"
+                return receipt_summary(sources.require(snapshot.user_id, snapshot.source_id)), None, ()
         except Exception as exc:
+            if isinstance(exc, SpotifyCatalogUnavailable):
+                current_operation().outcome = "deferred"
             logger.error("import_failed", source=provider, error_type=type(exc).__name__,
                          duration_ms=round((time.perf_counter() - started) * 1000, 3), **database_error_fields(exc))
             exc._albumary_import_logged = True
             raise
 
-        run_due_resolution(session, user_id=snapshot.user_id, source_id=import_session_id, preferred_ids=preferred_ids)
-        return result
+        set_fields(receipt_total_accepted_rows=result.summary.new_event_rows,
+                   receipt_total_duplicate_rows=result.summary.duplicate_rows)
+        return result, snapshot, preferred_ids
 
 
 def resumable_import_session_ids(session: Session) -> list[int]:
