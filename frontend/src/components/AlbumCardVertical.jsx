@@ -38,7 +38,7 @@ function AlbumCardVertical({
   rangeListenCount = 0,
 }) {
 
-  const listenStats = getListenStats(album.listen_history);
+  const listenStats = getListenStats(album.listens ?? album.listen_history);
   const latestInRangeLabel = formatListenDate(latestInRangeListen);
   const showRangeListenCount = rangeListenCount > 1;
   const clickableProps = onClick

@@ -60,7 +60,7 @@ function AlbumSidePanel({
     onAlbumUpdated?.(normalizedAlbum);
   };
 
-  const listenStats = getListenStats(displayAlbum.listen_history);
+  const listenStats = getListenStats(displayAlbum.listens ?? displayAlbum.listen_history);
   const sparklineCounts = buildSparkline(displayAlbum.listen_history, 12);
   const showListenGraph =
     (displayAlbum.listen_history?.length || 0) >= 3 &&
@@ -136,7 +136,7 @@ function AlbumSidePanel({
         <h3 className="mb-3 text-sm font-semibold text-foreground">
           Album metadata
         </h3>
-        <AlbumMetadata album={displayAlbum} onFilterSelect={onFilterSelect} />
+        <AlbumMetadata album={displayAlbum} />
       </section>
 
       {isOwner ? (

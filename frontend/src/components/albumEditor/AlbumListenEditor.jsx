@@ -4,22 +4,7 @@ import { Button } from "@/components/ui/button";
 import { addAlbumListen, deleteAlbumListen, updateAlbumListen } from "../../services/albumApi";
 import { inputClass } from "./formUtils";
 import { StatusMessage } from "./FormBits";
-
-function formatListenDate(value, precision) {
-  if (!value) return "Unknown";
-
-  if (precision === "year" || precision === "month") return value;
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(value)
-    ? new Date(`${value}T00:00:00`)
-    : new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-
-  return date.toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
-}
+import { formatDisplayDate } from "../utils/dateDisplay";
 
 function AlbumListenEditor({ album, onAlbumUpdated, onDataChanged }) {
   const { userSlug } = useParams();
@@ -122,8 +107,7 @@ function AlbumListenEditor({ album, onAlbumUpdated, onDataChanged }) {
                   <input aria-label="Listen date" className={inputClass} type="date" value={editDate} onChange={(event) => setEditDate(event.target.value)} />
                 ) : (
                   <>
-                    <p className="text-sm text-foreground">{formatListenDate(listen.listened_at, listen.precision)}</p>
-                    <p className="truncate text-xs text-muted-foreground">{listen.listened_at}</p>
+                    <p className="text-sm text-foreground">{formatDisplayDate(listen.listened_at, listen.precision)}</p>
                   </>
                 )}
               </div>
