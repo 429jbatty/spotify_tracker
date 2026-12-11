@@ -18,6 +18,8 @@ const album = {
     { id: 12, listened_at: "2021-01-02", precision: "date", source: "manual", origins: ["manual"] },
     { id: 13, listened_at: "2022-01-02T12:00:00Z", precision: "timestamp", source: "automatic",
       origins: ["lastfm_import", "spotify_import"] },
+    { id: 14, listened_at: "2023-01-02T12:00:00Z", precision: "timestamp", source: "automatic",
+      origins: ["listenbrainz_sync"] },
   ],
 };
 
@@ -26,6 +28,7 @@ it("shows source history to visitors without owner controls", async () => {
   render(<MemoryRouter><AlbumSidePanel album={album} isOwner={false} /></MemoryRouter>);
   await user.click(screen.getByRole("button", { name: /Listen history/ }));
   expect(screen.getByText("Last.fm Import · Spotify Import")).toBeVisible();
+  expect(screen.getByText("Spotify via ListenBrainz")).toBeVisible();
   expect(screen.getByText("Manual")).toBeVisible();
   expect(screen.getByText("Jun 2020", { exact: true })).toBeVisible();
   expect(screen.getByText("First: Jun 2020")).toBeVisible();

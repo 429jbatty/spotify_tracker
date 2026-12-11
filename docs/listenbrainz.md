@@ -6,6 +6,24 @@ verified username and discards the proof. Scheduled and manual sync read public
 history by that username. Resetting the ListenBrainz token leaves sync active.
 Disconnect the account in Albumary to stop polling.
 
+## Profile tools
+
+The owner-only profile tools menu offers **Connect Spotify via ListenBrainz**
+beside the existing Spotify and import actions. Setup links to ListenBrainz and
+asks owners to enable Spotify's **Record listening history**, then verify a user
+token. The token stays in temporary dialog state and clears on close, success,
+or a profile/owner change. Connected accounts show their username and can be
+disconnected; missing accounts can be verified again through the same dialog.
+There is no ListenBrainz manual-sync action or new onboarding card.
+
+Spotify and ListenBrainz share one profile-owned connection hook and menu
+interface, with provider-specific setup and capabilities. Spotify status preloads
+for the existing onboarding action; ListenBrainz status first loads when tools
+open. Menu opens revalidate statuses older than 60 seconds without polling.
+Failed status reads remain unavailable rather than implying disconnection.
+Lost mutation responses trigger a status check, never automatic token resubmission.
+The frontend plan was reviewed by Astra for state safety and proportionate reuse.
+
 ## Owner API
 
 Use the existing Albumary session bearer on each route under
