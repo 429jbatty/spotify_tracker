@@ -7,7 +7,7 @@ systemd timer, serves the built frontend, and uses Caddy as the web server.
 ## CI
 
 `.github/workflows/ci.yml` configures GitHub Actions for pull requests to `main`
-and pushes to `main`. Separate jobs use Python 3.11 and Node 22 to run:
+and pushes to any branch. Separate jobs use Python 3.11 and Node 22 to run:
 
 - Backend: `make test`.
 - Frontend: `npm ci`, `npm run test`, `npm run lint`, and `npm run build`.
