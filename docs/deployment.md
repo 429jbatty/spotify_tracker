@@ -49,6 +49,8 @@ deployment SSH account restricted to the deployment command. Configure
 `DEPLOY_SSH_KNOWN_HOSTS` as environment secrets. Verify the SSH host key out of
 band, restrict the federated identity to this repository and production
 environment, and grant the Tailscale tag access only to the target host.
+When using a subnet router, set `DEPLOY_HOST` to the container's LAN address;
+approve the advertised route and allow the deployment tag to reach its SSH port.
 
 The deployed checkout must already contain the new `deploy-commit` entry point;
 older scripts reject it. Bootstrap that version through the existing reviewed
