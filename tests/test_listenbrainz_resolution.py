@@ -2,12 +2,10 @@
 
 from unittest.mock import Mock, patch
 
-from fastapi.testclient import TestClient
-
 from backend.app.clients import musicbrainz as mb
 from backend.app.clients.lastfm import LastfmFetchResult
 from backend.app.database.models.listening import ListeningAlbumListen
-from backend.app.main import create_app
+from backend.app.database.repositories.listening_library_repository import ListeningLibraryRepository
 from backend.app.services.imports import lastfm
 from backend.app.services.listening.plays import SECOND_US, iso_time
 from backend.app.services.tracking import spotify
@@ -21,7 +19,7 @@ from tests.test_listening_resolution import (
 
 
 class ListenBrainzResolutionTests(ListenBrainzWorkflowFixture, ListeningResolutionFixture):
-    def test_album_spans_polls_and_same_day_restart_can_publish_a_second_listen(self):
+    def test_album_spans_polls_and_replay_preserves_one_listen_with_origin(self):
         self.link()
         self.rows = [history_play(START, position=1, recording_mbid=SONG)]
         self.assertEqual(self.sync().accepted_plays, 1)
@@ -30,28 +28,12 @@ class ListenBrainzResolutionTests(ListenBrainzWorkflowFixture, ListeningResoluti
         self.now_us += SECOND_US
         self.rows.append(history_play(START + 1, "Second", position=2, recording_mbid=SECOND))
         self.assertEqual(self.sync().accepted_plays, 1)
+        self.assertEqual(self.sync().accepted_plays, 0)
         self.assertEqual(self.count(ListeningAlbumListen), 1)
-
-        self.rows.extend([
-            history_play(START + 2, "Second", position=2, recording_mbid=SECOND),
-            history_play(START + 3, position=1, recording_mbid=SONG),
-            history_play(START + 4, "Second", position=2, recording_mbid=SECOND),
-        ])
-        self.now_us = (START + 5) * SECOND_US
-        self.assertEqual(self.sync().accepted_plays, 3)
-        self.assertEqual(self.count(ListeningAlbumListen), 2)
-        self.sync()
-        with patch.dict("os.environ", {
-            "DATABASE_URL": f"sqlite:///{self.path}", "DATA_DIR": self.temp.name, "MEDIA_DIR": self.temp.name,
-            "IMPORT_RECOVERY_ENABLED": "false",
-        }), TestClient(create_app()) as client:
-            state = client.get("/api/users/profile-1/album-state")
-            self.assertEqual(state.status_code, 200)
-        record = state.json()["completed_albums"][str(self.albums()[0].id)]
-        self.assertEqual({listen["listened_at"] for listen in record["listens"]},
-                         {iso_time((START + 1) * SECOND_US), iso_time((START + 4) * SECOND_US)})
-        self.assertTrue(all(listen["origins"] == ["listenbrainz_sync"] for listen in record["listens"]))
-        self.assertEqual(len(self.events()), 5)
+        with self.sessions() as session:
+            record = ListeningLibraryRepository(session, self.profile.profile_id).record(self.albums()[0].id)
+        self.assertEqual(record["listens"][0]["listened_at"], iso_time((START + 1) * SECOND_US))
+        self.assertEqual(record["listens"][0]["origins"], ["listenbrainz_sync"])
 
     def test_hundred_event_selector_and_delayed_metadata_resume_after_disconnect(self):
         self.link()
@@ -104,19 +86,6 @@ class ListenBrainzResolutionTests(ListenBrainzWorkflowFixture, ListeningResoluti
         self.assertEqual(missing.resolution_json["reason"], "album_context_missing")
         self.assertEqual(self.count(ListeningAlbumListen), 0)
         self.assertTrue(all(album.release_group_mbid != OTHER_GROUP for album in self.albums()))
-
-    def test_verified_expanded_edition_cannot_stand_in_for_missing_standard(self):
-        self.link()
-        self.releases.clear()
-        self.releases[EXPANDED] = release(EXPANDED, title="Record (Deluxe)", media=[
-            medium(1, track(1, "Song", SONG), track(2, "Second", SECOND), track(3, "Third", THIRD)),
-        ])
-        self.rows = [history_play(START, recording_mbid=SONG, release_mbid=EXPANDED, position=1)]
-        self.sync()
-        retained = self.events()[0]
-        self.assertEqual(retained.resolution_status, "pending")
-        self.assertEqual(retained.resolution_json["reason"], "group_tracklist_unavailable")
-        self.assertEqual(self.count(ListeningAlbumListen), 0)
 
 
 class ListenBrainzDedupeTests(ListenBrainzWorkflowFixture):

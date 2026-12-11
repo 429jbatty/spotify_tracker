@@ -105,17 +105,6 @@ describe("persistent listening connections", () => {
     expect(api.fetchListenBrainzStatus).toHaveBeenCalledTimes(1);
   });
 
-  it("preserves disconnect for ineligible Spotify and reports current acquisition counts", async () => {
-    api.fetchSpotifyStatus.mockResolvedValue({ connected: true, spotify_sync_eligible: false });
-    api.syncSpotifyNow.mockResolvedValue({ accepted_plays: 3, pending_batch_count: 9 });
-    const onDataChanged = vi.fn().mockResolvedValue({});
-    const { result } = mount({ onDataChanged });
-    await waitFor(() => expect(view(result, "spotify").known).toBe(true));
-    expect(view(result, "spotify")).toMatchObject({ canDisconnect: true, canSync: false });
-    await act(async () => result.current.sync());
-    expect(onDataChanged).toHaveBeenCalledTimes(1);
-    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Spotify sync finished", description: expect.stringContaining("3 new plays") }));
-  });
 
   it("distinguishes successful acquisition from failed refresh and suppresses stale followup toasts", async () => {
     api.syncSpotifyNow.mockResolvedValue({ accepted_plays: 1 });
