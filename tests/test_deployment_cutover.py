@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -127,6 +128,50 @@ exit 0''',
         env = {**os.environ, 'PATH': str(root) + ':' + os.environ['PATH'],
                    'COMMAND_LOG': str(log), 'QUEUED_IMPORT': str(root / 'queued'), 'FAIL_CHECK': '1'}
         return log, env
+
+    def test_deploy_commit_rejects_invalid_sha_before_service_changes(self):
+        script = Path(__file__).resolve().parents[1] / 'deploy/deploy.sh'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log, env = self.fake_commands(root)
+            for value in ('main', 'a' * 39, 'A' * 40, 'a' * 40 + ';id'):
+                with self.subTest(value=value):
+                    result = subprocess.run(['bash', str(script), 'deploy-commit', value],
+                                            env=env, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(log.exists())
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'deployment uses Linux flock and systemd')
+    def test_deploy_commit_backs_up_before_updating_and_restarts_after_health(self):
+        script = Path(__file__).resolve().parents[1] / 'deploy/deploy.sh'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log, env = self.fake_commands(root)
+            target = 'a' * 40
+            git = root / 'git'
+            git.write_text('''#!/bin/bash
+echo "git $*" >> "$COMMAND_LOG"
+if [[ "$1" == branch ]]; then echo main; fi
+if [[ "$1" == rev-parse ]]; then echo "$TARGET_SHA"; fi
+''')
+            git.chmod(0o755)
+            env.update(FAIL_CHECK='0', TARGET_SHA=target)
+            repo = root / 'repo'
+            (repo / 'deploy').mkdir(parents=True)
+            shutil.copy2(script, repo / 'deploy/deploy.sh')
+            (repo / '.venv/bin').mkdir(parents=True)
+            python = repo / '.venv/bin/python'
+            python.write_text('#!/bin/bash\nexit 0\n')
+            python.chmod(0o755)
+            (repo / 'frontend').mkdir()
+            result = subprocess.run(['bash', str(repo / 'deploy/deploy.sh'), 'deploy-commit', target],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            commands = log.read_text()
+            self.assertLess(commands.index('systemctl stop spotify-tracker-api.service'), commands.index('deploy.deployment_backup'))
+            self.assertLess(commands.index('deploy.deployment_backup'), commands.index('git merge --ff-only'))
+            self.assertLess(commands.index('git merge --ff-only'), commands.index('alembic upgrade head'))
+            self.assertLess(commands.index('curl'), commands.index('systemctl start spotify-tracker-worker.timer'))
 
     def test_verify_never_starts_services_and_failed_resume_stays_stopped(self):
         script = Path(__file__).resolve().parents[1] / 'deploy/deploy.sh'

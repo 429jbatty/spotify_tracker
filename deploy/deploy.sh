@@ -91,7 +91,21 @@ check_health() {
 # Parse the deployment steps before git pull can replace this script.
 main() {
     local mode="${1:-deploy}"
-    case "$mode" in deploy|prepare|verify|resume) ;; *) echo "Usage: $0 [deploy|prepare|verify|resume]" >&2; exit 2 ;; esac
+    local target="${2:-}"
+    case "$mode" in deploy|prepare|verify|resume|deploy-commit) ;; *) echo "Usage: $0 [deploy|prepare|verify|resume|deploy-commit SHA]" >&2; exit 2 ;; esac
+    if [[ "$mode" == deploy-commit ]]; then
+        [[ $# == 2 && "$target" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a full lowercase commit SHA." >&2; exit 2; }
+        # Serialize deployments and reject non-main, dirty, or backwards checkouts
+        # before stopping any services. The SHA is validated before interpolation.
+        exec 9>/run/lock/albumary-deploy.lock
+        flock -n 9 || { echo "Another deployment is running." >&2; exit 1; }
+        run_as_repo_owner "test \"\$(git branch --show-current)\" = main && git diff --quiet HEAD -- && git fetch origin main && git merge-base --is-ancestor '$target' origin/main && git merge-base --is-ancestor HEAD '$target'"
+        echo "==> Previously deployed commit: $(run_as_repo_owner 'git rev-parse HEAD')"
+        echo "==> Deploying commit $target"
+    elif [[ $# -gt 1 ]]; then
+        echo "Unexpected arguments." >&2
+        exit 2
+    fi
     trap 'deploy_failed "$?"' ERR
     # Stop new timer invocations and let old code finish before changing the checkout.
     echo "==> Stopping timer and API"
@@ -122,14 +136,23 @@ main() {
         return
     fi
 
-    if [[ "$mode" == deploy ]]; then
+    if [[ "$mode" == deploy || "$mode" == deploy-commit ]]; then
         stage="checking the cutover checkpoint"
         run_with_api_environment -m deploy.listening_cutover routine
     fi
 
+    if [[ "$mode" == deploy-commit ]]; then
+        stage="backing up the database"
+        run_with_api_environment -m deploy.deployment_backup
+    fi
+
     stage="updating the repository"
     echo "==> Updating repository"
-    run_as_repo_owner "git pull --ff-only"
+    if [[ "$mode" == deploy-commit ]]; then
+        run_as_repo_owner "git merge --ff-only '$target' && test \"\$(git rev-parse HEAD)\" = '$target'"
+    else
+        run_as_repo_owner "git pull --ff-only"
+    fi
 
     stage="installing backend dependencies"
     echo "==> Installing backend dependencies"
