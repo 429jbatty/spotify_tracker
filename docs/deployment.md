@@ -4,6 +4,23 @@ The repo includes native Debian/Ubuntu LXC deployment templates under
 `deploy/`. The deployment runs FastAPI with systemd, runs tracking through a
 systemd timer, serves the built frontend, and uses Caddy as the web server.
 
+## CI
+
+`.github/workflows/ci.yml` configures GitHub Actions for pull requests to `main`
+and pushes to any branch. Separate jobs use Python 3.11 and Node 22 to run:
+
+- Backend: `make test`.
+- Frontend: `npm ci`, `npm run test`, `npm run lint`, and `npm run build`.
+- Migrations: the backend suite validates a fresh SQLite database and
+  representative supported upgrades to head, including data preservation,
+  integrity, and foreign-key checks. Maintain coverage for the current
+  production revision as it changes.
+
+Tests will use isolated data and mocked external APIs, without production
+credentials. Once the jobs are reliable, require them to pass before merging
+into `main`. Backend linting and type checking, and frontend type checking,
+are follow-up work after establishing a baseline.
+
 ## Schema 0006: listen-source cleanup
 
 Deploy the backend and frontend together. Revision `0006` removes album `source`
