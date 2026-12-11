@@ -1,6 +1,6 @@
 """Behavioral telemetry contracts; all provider work is mocked."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 import tempfile
@@ -233,12 +233,12 @@ class ProviderMeasurementTests(unittest.TestCase):
         from backend.app.clients import musicbrainz as mb, listenbrainz as lb
         for provider in ('musicbrainz', 'listenbrainz'):
             for failure in ('json', 'timeout'):
-                response = Mock(status_code=200)
+                response = Mock(status_code=200, headers={})
                 response.json.side_effect = requests.exceptions.JSONDecodeError('bad', 'bad', 0)
                 request = 'requests.get' if provider == 'musicbrainz' else 'requests.post'
                 kwargs = {'side_effect': requests.Timeout('secret')} if failure == 'timeout' else {'return_value': response}
                 with self.subTest(provider=provider, failure=failure), events() as logs, operation('generic'), \
-                     patch(request, **kwargs), patch.object(mb, '_rate_limited_request'), \
+                     patch(request, **kwargs), patch.object(mb, '_rate_limited_request'), patch.object(lb, 'request_slot', return_value=nullcontext(Mock())), \
                      patch.dict(os.environ, {'ALBUMARY_LISTENBRAINZ_LOOKUP_TOKEN': 'secret'}), self.assertRaises(mb.MetadataUnavailable):
                     if provider == 'musicbrainz':
                         mb._listening_request('recording', fmt='json')

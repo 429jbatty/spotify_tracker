@@ -1,5 +1,6 @@
 """Validate public metadata client responses and MusicBrainz tracklist projection."""
 
+from contextlib import nullcontext
 import os
 import unittest
 from unittest.mock import Mock, patch
@@ -62,9 +63,9 @@ class MetadataClientTests(unittest.TestCase):
                "artist_credit_name": first.artist, "recording_name": first.title}
         empty = {"index": 1, "artist_name_arg": second.artist, "recording_name_arg": second.title,
                  "release_name_arg": None}
-        response = Mock()
+        response = Mock(status_code=200, headers={})
         response.json.side_effect = [[empty, hit], [hit], [hit, hit], [empty, {**hit, "artist_name_arg": "Wrong"}]]
-        with patch.dict(os.environ, {"ALBUMARY_LISTENBRAINZ_LOOKUP_TOKEN": "fixture"}):
+        with patch.dict(os.environ, {"ALBUMARY_LISTENBRAINZ_LOOKUP_TOKEN": "fixture"}), patch.object(lb, "request_slot", return_value=nullcontext(Mock())):
             with patch.object(lb.requests, "post", return_value=response) as post:
                 self.assertEqual(lb.lookup_recordings([first, second]), {first: (hit, "exact_match")})
                 self.assertEqual(post.call_args.kwargs["json"], {"recordings": [first.payload(), second.payload()]})

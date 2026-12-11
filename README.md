@@ -38,8 +38,8 @@ make test              # run backend unittest suite
 make api               # start FastAPI on http://127.0.0.1:8000
 make dev               # start backend and frontend on localhost only
 make dev-home          # start frontend for same-Wi-Fi home network access
-make track USER_SLUG=<profile>  # run Spotify tracking for one profile
-make track-all         # run Spotify tracking for eligible connected profiles
+make track USER_SLUG=<profile>  # poll connected listening sources for one profile
+make track-all         # poll connected listening sources across profiles
 make refresh-metadata USER_SLUG=<profile>  # refresh one library
 make cache-artwork     # cache remote artwork under DATA_DIR media storage
 make backfill-artwork  # find missing artwork from stored MusicBrainz IDs
@@ -100,6 +100,9 @@ Important environment variables:
 
 Spotify refresh tokens are stored per user in SQLite through the in-app Spotify
 connect flow, not in `.env`.
+
+Owner APIs also support [guided ListenBrainz sync](docs/listenbrainz.md) for
+Spotify listens collected by ListenBrainz after connection.
 
 ## Import Formats
 

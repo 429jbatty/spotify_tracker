@@ -99,7 +99,7 @@ def _load_snapshot(session, target):
         ) or (target.provider, target.transport) != ("spotify", "poll"):
             raise TrackingConflict()
     else:
-        source = sources.spotify_connection(user.id)
+        source = sources.polling_connection(user.id, "spotify")
     if source is None or credentials.spotify_user_id != source.account_key:
         raise TrackingConflict()
     set_fields(source_id=source.id, source_kind="connection", source_provider="spotify", source_transport="poll")

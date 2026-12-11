@@ -67,7 +67,7 @@ def album_scrobble(title="Song", *, album="Record", recording=None, release_id=N
     return scrobble(title, timestamp=timestamp, album={"#text": album, "mbid": release_id or ""}, mbid=recording or "")
 
 
-class ListeningResolutionTests(ListeningIngestionFixture):
+class ListeningResolutionFixture(ListeningIngestionFixture):
     mock_resolution = False
 
     def setUp(self):
@@ -118,6 +118,7 @@ class ListeningResolutionTests(ListeningIngestionFixture):
         with self.sessions() as session:
             return session.scalar(select(func.count()).select_from(entity))
 
+class ListeningResolutionTests(ListeningResolutionFixture):
     def test_publication_failure_rolls_back_resolution_and_can_retry(self):
         with patch.object(imports, "run_due_resolution"):
             self.import_scrobbles([album_scrobble("Song"), album_scrobble("Second", timestamp="1767355201")])

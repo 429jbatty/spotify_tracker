@@ -131,51 +131,50 @@ class IngestionSourceRepository:
             query = query.where(IngestionSource.user_id == user_id)
         return list(self.session.scalars(query.order_by(IngestionSource.user_id, IngestionSource.id)))
 
-    def spotify_connection(self, user_id, account_key=None):
-        """Find the connected Spotify source or a named account's retained source.
-
-        Args:
-            user_id: Owning profile.
-            account_key: Optional Spotify account ID, including disconnected accounts.
-        """
-        query = select(IngestionSource).where(
-            IngestionSource.user_id == user_id, IngestionSource.provider == "spotify",
+    def _polling_accounts(self, user_id, provider):
+        return select(IngestionSource).where(
+            IngestionSource.user_id == user_id, IngestionSource.provider == provider,
             IngestionSource.kind == "connection", IngestionSource.transport == "poll",
         )
-        condition = (IngestionSource.connection_state == "connected" if account_key is None
-                     else IngestionSource.account_key == account_key)
-        return self.session.scalar(query.where(condition))
 
-    def connect_spotify(self, user_id, account_key, *, now_us):
-        """Connect one account and fence in-flight workers, retaining account history.
+    def polling_account_state(self, user_id, provider):
+        """Capture retained lifecycle versions to fence off-lock account validation."""
+        rows = self.session.scalars(self._polling_accounts(user_id, provider).order_by(IngestionSource.id))
+        return tuple((row.id, row.incarnation, row.generation) for row in rows)
 
-        Args:
-            user_id: Owning profile.
-            account_key: Verified Spotify account ID.
-            now_us: UTC epoch microseconds.
+    def polling_connection(self, user_id, provider, account_key=None):
+        """Find the active provider connection or a named account's retained source."""
+        condition = (
+            IngestionSource.connection_state == "connected" if account_key is None
+            else IngestionSource.account_key == account_key
+        )
+        return self.session.scalar(self._polling_accounts(user_id, provider).where(condition))
+
+    def connect_polling_account(self, user_id, provider, account_key, *, now_us, activation_checkpoint=None):
+        """Activate one account per provider and fence workers while retaining history.
+
+        A supplied activation checkpoint replaces retained coverage only when
+        entering a new active period. Existing clients can retain their cursor.
         """
         require_write(self.session)
         nonblank(account_key)
-        current = self.spotify_connection(user_id)
+        current = self.polling_connection(user_id, provider)
         if current is not None and current.account_key != account_key:
-            self.disconnect_spotify(user_id, now_us=now_us)
-        named = self.spotify_connection(user_id, account_key)
+            self.disconnect_polling_account(user_id, provider, now_us=now_us)
+        named = self.polling_connection(user_id, provider, account_key)
         if named is None:
-            return self.create(user_id, provider="spotify", kind="connection", transport="poll",
-                               now_us=now_us, account_key=account_key)
+            return self.create(user_id, provider=provider, kind="connection", transport="poll",
+                               now_us=now_us, account_key=account_key, checkpoint=activation_checkpoint)
         snapshot = SourceSnapshot.capture(named)
-        return self.checkpoint_snapshot(snapshot, checkpoint=snapshot.checkpoint, now_us=now_us,
-                                        connection_state="connected")
+        checkpoint = snapshot.checkpoint
+        if named.connection_state == "disconnected" and activation_checkpoint is not None:
+            checkpoint = activation_checkpoint
+        return self.checkpoint_snapshot(snapshot, checkpoint=checkpoint, now_us=now_us, connection_state="connected")
 
-    def disconnect_spotify(self, user_id, *, now_us):
-        """Fence the current connection without deleting its events or checkpoint.
-
-        Args:
-            user_id: Owning profile.
-            now_us: UTC epoch microseconds.
-        """
+    def disconnect_polling_account(self, user_id, provider, *, now_us):
+        """Fence the active provider connection while retaining its reports and cursor."""
         require_write(self.session)
-        current = self.spotify_connection(user_id)
+        current = self.polling_connection(user_id, provider)
         if current is not None:
             snapshot = SourceSnapshot.capture(current)
             self.checkpoint_snapshot(snapshot, checkpoint=snapshot.checkpoint, now_us=now_us,
@@ -272,7 +271,7 @@ class IngestionSourceRepository:
             IngestionSource.progress_json["phase"].as_string() == "acquired",
         ))
 
-    def create(self, user_id, *, provider, kind, transport, now_us, account_key=None, receipt=None):
+    def create(self, user_id, *, provider, kind, transport, now_us, account_key=None, receipt=None, checkpoint=None):
         """Create an import receipt or ongoing acquisition connection.
 
         Args:
@@ -283,6 +282,7 @@ class IngestionSourceRepository:
             now_us: Creation time in UTC epoch microseconds.
             account_key: Provider account identity, required for poll and push.
             receipt: Initial import-only provenance object, or None for an empty receipt.
+            checkpoint: Optional initial acquisition checkpoint.
 
         Returns:
             The flushed source with a new incarnation and initial generation.
@@ -303,7 +303,8 @@ class IngestionSourceRepository:
             import_status="queued" if kind == "import" else None, finished_at_us=None,
             receipt_json=object_json(receipt or {}) if kind == "import" else None,
             progress_json={"phase": "queued"} if kind == "import" else None,
-            connection_state="connected" if kind == "connection" else None, checkpoint_json=None)
+            connection_state="connected" if kind == "connection" else None,
+            checkpoint_json=object_json(checkpoint) if checkpoint is not None else None)
         self.session.add(row)
         self.session.flush()
         return row

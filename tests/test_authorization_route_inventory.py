@@ -18,6 +18,7 @@ INVENTORY = Path(__file__).resolve().parents[1] / "docs/authorization-route-inve
 INVENTORY_ROWS = re.compile(r"^\| `(GET|POST|PATCH|PUT|DELETE) ([^`]+)` \| ([^|]+) \|", re.MULTILINE)
 
 BODIES = {
+    ("POST", "connect"): {"token": "fixture-proof"},
     ("POST", "albums"): {"artist": "Artist", "name": "Album"},
     ("POST", "listens"): {"listened_at": "2026-01-01"},
     ("DELETE", "listens"): {"listened_at": "2026-01-01"},

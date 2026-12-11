@@ -60,7 +60,7 @@ def connect_spotify_fixture(session, *, user_id, refresh_token, spotify_user_id=
         now = utc_us()
         credentials.connected_at = iso_time(now)
         if spotify_user_id:
-            IngestionSourceRepository(session).connect_spotify(user_id, spotify_user_id, now_us=now)
+            IngestionSourceRepository(session).connect_polling_account(user_id, "spotify", spotify_user_id, now_us=now)
 
 
 def stage_shared_album(session, *, artist, name, group_mbid=None, release_mbid=None, **fields):

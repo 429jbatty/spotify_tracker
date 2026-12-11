@@ -60,6 +60,10 @@ with the registered method/path pairs, including the Connections path converter.
 | `GET /users/{user_slug}/spotify/status` | Profile owner | Session-bound owner read of profile credentials and sync status. | Verified |
 | `POST /users/{user_slug}/spotify/sync` | Profile owner | Detached owner context and explicit manual tracking with initial and final guards. | Verified |
 | `DELETE /users/{user_slug}/spotify` | Profile owner | Session-bound authorization, locked owner and UUID recheck, and pending OAuth-state invalidation. | Verified |
+| `POST /users/{user_slug}/listenbrainz/connect` | Profile owner | Verify a proof token and connect public history. | Verified |
+| `GET /users/{user_slug}/listenbrainz/status` | Profile owner | Read ListenBrainz identity and acquisition status. | Verified |
+| `POST /users/{user_slug}/listenbrainz/sync` | Profile owner | Acquire a bounded history prefix and resolve due events. | Verified |
+| `DELETE /users/{user_slug}/listenbrainz` | Profile owner | Stop new acquisition while retaining listening history. | Verified |
 | `GET /spotify/callback` | Special: OAuth state | OAuth state and provider checks, locked profile UUID recheck, and existing errors and redirect. | Verified |
 
 ### users.py

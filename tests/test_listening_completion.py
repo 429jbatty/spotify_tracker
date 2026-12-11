@@ -148,7 +148,7 @@ class CompletionTests(ListeningPersistenceFixture):
             record = ListeningLibraryRepository(s, 1).record(self.album_id)
             self.assertEqual(record["listens"][0]["origins"], ["lastfm_import", "spotify_import"])
             self.assertEqual(self.listens(s)[0].listened_at_us, NOW + 18_000_000)
-            sync = IngestionSourceRepository(s).connect_spotify(1, "fixture", now_us=NOW)
+            sync = IngestionSourceRepository(s).connect_polling_account(1, "spotify", "fixture", now_us=NOW)
             self.plays(s, start=NOW + 20_000_000, source_id=sync.id)
             self.plays(s, user_id=2, source_id=self.other_source_id)
             rebuild_affected(s, {(1, self.album_id), (2, self.album_id)}, NOW + WINDOW_US * 4)

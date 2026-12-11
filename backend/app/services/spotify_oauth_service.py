@@ -52,7 +52,7 @@ def disconnect_profile(session: Session, profile: AuthorizedProfile) -> None:
     session.rollback()
     with listening_write(session):
         user = auth.require_current_profile(session, profile)
-        IngestionSourceRepository(session).disconnect_spotify(user.id, now_us=utc_us())
+        IngestionSourceRepository(session).disconnect_polling_account(user.id, "spotify", now_us=utc_us())
         SpotifyCredentialsRepository(session).delete_for_user(user.id)
 
 
@@ -102,7 +102,7 @@ def connect_user_from_callback(session, *, code: str, state: str) -> str:
             raise KeyError("Spotify authorization state does not belong to an active profile.")
         if current.owner_account_id != account_id:
             raise KeyError("Spotify authorization state does not belong to an active profile.")
-        IngestionSourceRepository(session).connect_spotify(user_id, account_key, now_us=now_us)
+        IngestionSourceRepository(session).connect_polling_account(user_id, "spotify", account_key, now_us=now_us)
         repository.connect_profile(
             user_id=user_id, refresh_token=refresh_token, spotify_user_id=account_key,
             scope=token_info.get("scope"), connected_at=iso_time(now_us),

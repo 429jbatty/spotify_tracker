@@ -1,7 +1,7 @@
 # Backend
 
 The backend is a FastAPI app backed by SQLite. It also includes command-line
-jobs for Spotify tracking and operational scripts for metadata/artwork
+jobs for connected listening sources and operational scripts for metadata/artwork
 maintenance.
 
 ## App Structure
@@ -17,7 +17,7 @@ maintenance.
   receipt history, logs, and interrupted import recovery.
 - `backend/app/routers/public.py`: public recent-listen and splash-page data.
 - `backend/app/routers/health.py`: health check.
-- `backend/app/services/`: app services for Spotify tracking/OAuth, artwork
+- `backend/app/services/`: app services for listening-source polling, Spotify OAuth, artwork
   cache, imports, profile library actions, public activity, and user administration.
 - `backend/app/jobs/`: scheduled or manual tracking entrypoints.
 - `backend/app/observability/`: generic attempt context, bounded timing/counter
@@ -40,7 +40,7 @@ transaction conventions behind this layout.
 | `listening/` | `listening/plays.py`, `listening/ingestion.py`, `listening/resolution.py`, `listening/completion.py` | Validate and retain plays, prepare/apply fenced matches, rebuild unpublished windows and publish qualifying album listens atomically. Source adapters parse native evidence; `metadata/` owns matching policy. |
 | `library/` | `library/entrypoints.py` | Coordinate manual album creation and owner-driven listen, tag, feedback and removal actions; emit activity after committed changes. See [Profile library actions](#profile-library-actions). |
 | `metadata/` | `metadata/entrypoints.py`; composed `listening_lookup.py`, `recording_lookup.py`, `reference.py` | MusicBrainz identity, standard reference and track-position policy; full manual-entry lookup and explicit guarded refresh. Listening workflows own due-work dispatch and transaction checkpoints. See [MusicBrainz](musicbrainz.md#listening-matching-phase-4). |
-| `tracking/` | `tracking/entrypoints.py`, `tracking/spotify.py` | Dispatch scheduled polls for connected sources and run manual Spotify sync through the concrete Spotify workflow. See [Spotify live tracking](#spotify-live-tracking). |
+| `tracking/` | `tracking/entrypoints.py`, `tracking/spotify.py`, `tracking/listenbrainz.py` | Dispatch manual and scheduled polls for connected sources. See [Spotify live tracking](#spotify-live-tracking) and [guided ListenBrainz sync](listenbrainz.md). |
 | `spotify_oauth_service.py` | Module functions | Connect and disconnect a profile's Spotify account, including state validation and guarded credential updates. |
 | `spotify_access_service.py` | Module functions | Share the Spotify sync eligibility policy between the router, OAuth and tracking. |
 | `public_activity_service.py` | Module functions | Build public recent-listen and splash-page data. |

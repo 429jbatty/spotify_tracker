@@ -134,10 +134,17 @@ retries remain unmeasured HTTP attempts; explicit HTTP attempts and waits are
 separate. Durable cache summaries describe stored envelope freshness/status, policy
 summaries describe usable results, and memo summaries describe in-pass reuse.
 
-Manual/scheduled Spotify, import dispatch/preview/acquisition, standalone retained
-resolution and owner/operator refresh use this contract. A scheduler pass can resolve
-retained work without any connected source. Operator command JSON goes to stderr;
-it requires opt-in collection as described in the observability runbook. A missing
+Manual and scheduled Spotify and ListenBrainz polling, import acquisition, retained
+resolution, and owner/operator refresh use this contract. ListenBrainz token
+verification emits a `connection_verification` operation. History acquisition
+reports bounded counts and `checkpoint_committed` with the profile and source IDs.
+The ListenBrainz HTTP client records actual attempts, pacing waits and retries for
+verification, history and recording lookup. Provider failures emit only bounded
+codes or error types. Username, proof token and native reports stay out of those
+logs. The [ListenBrainz backend contract](listenbrainz.md) describes the owner API
+and persisted status. A scheduler pass can resolve retained work without any
+connected source. Operator command JSON goes to stderr and requires opt-in
+collection as described in the observability runbook. A missing
 terminal log means “no terminal observed,” not a durable active/failed job state.
 
 ## Bind context to a unit of work

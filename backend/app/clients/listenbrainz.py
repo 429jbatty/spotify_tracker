@@ -1,19 +1,128 @@
-"""Optional ListenBrainz recording lookup using its documented batch API."""
+"""ListenBrainz account verification, public history and optional recording lookup."""
 
 from dataclasses import dataclass
+from math import ceil
 import os
+from time import monotonic, sleep, time
+from urllib.parse import quote
 from uuid import UUID
 
 import requests
 
+from backend.app.clients.listenbrainz_rate import ListenBrainzRateLimited, request_slot, response_cooldown
 from backend.app.clients.musicbrainz import MetadataUnavailable, USER_AGENT
-from backend.app.observability import provider_call, record_provider_attempt
+from backend.app.observability import provider_call, record_provider_attempt, wait
 
 # The upstream authenticated batch accepts up to 50 inputs of at most 250 characters each.
 LOOKUP_LIMIT = 50
 INPUT_LENGTH_LIMIT = 250
-REQUEST_TIMEOUT = 12
+API_ROOT = "https://api.listenbrainz.org/1"
+HISTORY_PAGE_LIMIT = 1_000
+REQUEST_BUDGET_SECONDS = 8
+LOOKUP_TIMEOUT_SECONDS = 12
+TRANSIENT_SERVER_STATUSES = frozenset({500, 502, 503, 504})
 _MATCH_TYPES = ("no_match", "low_quality", "med_quality", "high_quality", "exact_match")
+
+
+class ListenBrainzError(Exception):
+    """Transport-independent failure with an application-controlled code."""
+
+    def __init__(self, code, *, retry_at=None, local_deferral=False):
+        super().__init__(code)
+        self.code = code
+        self.retry_at = retry_at
+        self.local_deferral = local_deferral
+
+
+def _request_json(remote_operation, path, *, deadline=None, attempts=1, token=None, payload=None,
+                  params=None, decode=None):
+    read_timeout = LOOKUP_TIMEOUT_SECONDS if payload is not None else 4
+    if deadline is None:
+        deadline = monotonic() + max(REQUEST_BUDGET_SECONDS, read_timeout + 2)
+    headers = {"User-Agent": USER_AGENT}
+    if token is not None:
+        headers["Authorization"] = f"Token {token}"
+    with provider_call("listenbrainz", remote_operation, attempts_observable=True):
+        for attempt in range(attempts):
+            try:
+                with request_slot(remote_operation, deadline) as defer_until:
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise ListenBrainzError("provider_unavailable")
+                    options = {
+                        "headers": headers, "timeout": (min(2, remaining), min(read_timeout, remaining)),
+                        "allow_redirects": False,
+                    }
+                    try:
+                        if payload is None:
+                            response = requests.get(f"{API_ROOT}/{path}", params=params, **options)
+                        else:
+                            response = requests.post(f"{API_ROOT}/{path}", json=payload, **options)
+                    except requests.RequestException as exc:
+                        record_provider_attempt("listenbrainz", remote_operation, timeout=isinstance(exc, requests.Timeout), failed=True)
+                        raise ListenBrainzError("provider_unavailable") from None
+
+                    status = response.status_code
+                    record_provider_attempt("listenbrainz", remote_operation, status_code=status, failed=status != 200)
+                    cooldown = response_cooldown(response.headers, status, time())
+                    if cooldown is not None:
+                        defer_until(cooldown)
+                    if status == 429:
+                        raise ListenBrainzError("rate_limited", retry_at=ceil(cooldown))
+                if status == 200:
+                    try:
+                        body = response.json()
+                    except ValueError:
+                        raise ListenBrainzError("invalid_response") from None
+                    return body if decode is None else decode(body)
+                if status == 404 and remote_operation == "history":
+                    raise ListenBrainzError("account_not_found")
+                if status == 401 and remote_operation == "validate_token":
+                    raise ListenBrainzError("invalid_token")
+                code = "provider_unavailable" if status in TRANSIENT_SERVER_STATUSES else "invalid_response"
+                raise ListenBrainzError(code)
+            except ListenBrainzRateLimited as exc:
+                # A refused retry follows a failed request. Only a first-slot
+                # deferral is safe to treat as a bounded, unattempted page.
+                raise ListenBrainzError("rate_limited", retry_at=exc.retry_at, local_deferral=attempt == 0) from None
+            except OSError:
+                raise ListenBrainzError("provider_unavailable") from None
+            except ListenBrainzError as exc:
+                if exc.code != "provider_unavailable" or attempt + 1 == attempts or monotonic() + 1 >= deadline:
+                    raise
+                with wait("listenbrainz", remote_operation, "retry"):
+                    sleep(0.25)
+
+
+def validate_token(token):
+    """Return the verified public username after one proof request."""
+    token = token.strip()
+    if not token or len(token) > 512 or any(not 33 <= ord(character) <= 126 for character in token):
+        raise ListenBrainzError("invalid_token")
+    response = _request_json("validate_token", "validate-token", token=token)
+    if isinstance(response, dict) and response.get("valid") is False:
+        raise ListenBrainzError("invalid_token")
+    username = response.get("user_name") if isinstance(response, dict) and response.get("valid") is True else None
+    if (not isinstance(username, str) or not username.strip() or len(username) > 255
+            or not username.isprintable()
+            or any(part in {"", ".", ".."} for part in username.split("/"))):
+        raise ListenBrainzError("invalid_response")
+    return username
+
+
+def fetch_history(username, *, min_ts, deadline):
+    """Read one bounded forward page by verified username without authorization."""
+    response = _request_json(
+        "history", f"user/{quote(username, safe='')}/listens",
+        params={"min_ts": min_ts, "count": HISTORY_PAGE_LIMIT}, deadline=deadline, attempts=2,
+    )
+    payload = response.get("payload") if isinstance(response, dict) else None
+    rows = payload.get("listens") if isinstance(payload, dict) else None
+    if (not isinstance(rows, list) or len(rows) > HISTORY_PAGE_LIMIT or payload.get("user_id") != username
+            or type(payload.get("count")) is not int or payload["count"] != len(rows)
+            or payload.get("playing_now")):
+        raise ListenBrainzError("invalid_response")
+    return rows
 
 
 @dataclass(frozen=True)
@@ -73,24 +182,14 @@ def lookup_recordings(queries):
         return {}
     if len(queries) > LOOKUP_LIMIT or any(sum(map(len, query.payload().values())) > INPUT_LENGTH_LIMIT for query in queries):
         raise ValueError("ListenBrainz batch exceeds API limits")
-    with provider_call("listenbrainz", "recording_lookup", attempts_observable=True):
-        response_received = False
-        try:
-            response = requests.post(
-                "https://api.listenbrainz.org/1/metadata/lookup/",
-                json={"recordings": [query.payload() for query in queries]},
-                headers={"Authorization": f"Token {token}", "User-Agent": USER_AGENT},
-                timeout=REQUEST_TIMEOUT, allow_redirects=False,
-            )
-            response_received = True
-            status = response.status_code if type(response.status_code) is int else None
-            record_provider_attempt("listenbrainz", "recording_lookup", status_code=status, failed=status is not None and status >= 400)
-            response.raise_for_status()
-            rows = _associated(response.json(), queries)
-        except (requests.RequestException, ValueError) as exc:
-            if isinstance(exc, requests.RequestException) and not response_received:
-                record_provider_attempt("listenbrainz", "recording_lookup", timeout=isinstance(exc, requests.Timeout), failed=True)
-            raise MetadataUnavailable("ListenBrainz lookup unavailable") from None
+    try:
+        rows = _request_json(
+            "recording_lookup", "metadata/lookup/", token=token,
+            payload={"recordings": [query.payload() for query in queries]},
+            decode=lambda result: _associated(result, queries),
+        )
+    except ListenBrainzError:
+        raise MetadataUnavailable("ListenBrainz lookup unavailable") from None
     matches = {}
     for query, row in zip(queries, rows, strict=True):
         recording = row.get("recording_mbid")
