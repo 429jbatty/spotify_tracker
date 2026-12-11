@@ -1,41 +1,16 @@
 """Owner-authorized lifecycle and safe status for guided ListenBrainz sync."""
 
-from dataclasses import asdict, dataclass, field, replace
-
 from backend.app.clients import listenbrainz
 from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository, SourceConflict, SourceSnapshot
 from backend.app.database.repositories.listening.transaction import listening_write
 from backend.app.database.repositories.song_event_repository import SongEventRepository
 from backend.app.observability import observed, set_fields
-from backend.app.schemas import ListenBrainzCheckError, ListenBrainzStatus
+from backend.app.schemas import ListenBrainzStatus
 from backend.app.services.auth import entrypoints as auth
 from backend.app.services.listening.plays import SECOND_US, iso_time, utc_us
+from backend.app.services.tracking.listenbrainz_checkpoint import ListenBrainzCheckpoint
 
 PROVIDER = "listenbrainz"
-
-
-@dataclass(frozen=True, slots=True)
-class ListenBrainzCheckpoint:
-    """Acquisition coverage and the latest safe status, stored on the existing source."""
-
-    active_from_s: int
-    covered_through_s: int
-    overlap_through_s: int | None = None
-    overlap_first: bool = False
-    last_attempt_us: int | None = None
-    last_success_us: int | None = None
-    counts: dict[str, int] = field(default_factory=dict)
-    last_error: ListenBrainzCheckError | None = None
-    retry_at_us: int | None = None
-    catch_up_remaining: bool = False
-
-    @classmethod
-    def activated_at(cls, now_us):
-        active_from_s = (now_us + SECOND_US - 1) // SECOND_US
-        return cls(active_from_s=active_from_s, covered_through_s=active_from_s - 1)
-
-    def stored(self):
-        return asdict(self)
 
 
 def _iso_optional(value):
@@ -84,9 +59,7 @@ def connect_owned(profile, *, token, open_session):
         current = sources.polling_connection(user.id, PROVIDER)
         if current is not None and current.account_key == username:
             snapshot = SourceSnapshot.capture(current)
-            checkpoint = ListenBrainzCheckpoint(**snapshot.checkpoint)
-            if checkpoint.last_error == "account_not_found":
-                checkpoint = replace(checkpoint, last_error=None, retry_at_us=None)
+            checkpoint = ListenBrainzCheckpoint(**snapshot.checkpoint).after_reverification()
             source = sources.checkpoint_snapshot(snapshot, checkpoint=checkpoint.stored(), now_us=now_us)
         else:
             source = sources.connect_polling_account(

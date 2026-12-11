@@ -20,12 +20,12 @@ from backend.app.services.listening.adapters.listenbrainz import parse_history_p
 from backend.app.services.listening.ingestion import AcquisitionBatch, stage_acquisition
 from backend.app.services.listening.plays import SECOND_US, PlayCandidate, iso_time, utc_us, validate_play
 from backend.app.services.listening.resolution import run_due_resolution
-from backend.app.services.tracking.listenbrainz_connection import PROVIDER, ListenBrainzCheckpoint
-from backend.app.services.tracking.listenbrainz_pages import MAX_PAGES, OVERLAP_SECONDS, POLL_BUDGET_SECONDS, read_prefix
+from backend.app.services.tracking.listenbrainz_checkpoint import ListenBrainzCheckpoint
+from backend.app.services.tracking.listenbrainz_connection import PROVIDER
+from backend.app.services.tracking.listenbrainz_pages import MAX_PAGES, POLL_BUDGET_SECONDS, read_prefix
 from backend.app.services.tracking.models import OpenSession, PollAcquisition, ScheduledPollTarget
 
 logger = structlog.get_logger(__name__)
-TRANSIENT_RETRY_US = 60 * SECOND_US
 
 
 class ListenBrainzDisconnected(LookupError):
@@ -77,15 +77,12 @@ def _guard_snapshot(session, target, expected):
         raise SourceConflict("ListenBrainz sync state changed. Please try again.")
 
 
-def _acquire_prefix(username, checkpoint, upper_s):
+def _read_prefixes(username, checkpoint, upper_s):
     deadline = monotonic() + POLL_BUDGET_SECONDS
-    covered = checkpoint.covered_through_s
-    overlap_upper = min(covered, upper_s)
-    overlap_floor = max(checkpoint.active_from_s - 1, overlap_upper - OVERLAP_SECONDS)
-    overlap_after = max(overlap_floor, checkpoint.overlap_through_s or overlap_floor)
+    overlap_after, overlap_upper = checkpoint.overlap_bounds(upper_s)
     has_overlap = overlap_after < overlap_upper
     lanes = {
-        "forward": (covered, upper_s, MAX_PAGES - int(has_overlap)),
+        "forward": (checkpoint.covered_through_s, upper_s, MAX_PAGES - int(has_overlap)),
         "overlap": (overlap_after, overlap_upper, int(has_overlap)),
     }
     order = ("overlap", "forward") if checkpoint.overlap_first and has_overlap else ("forward", "overlap")
@@ -101,22 +98,7 @@ def _acquire_prefix(username, checkpoint, upper_s):
         if deferred_until is not None:
             raise listenbrainz.ListenBrainzError("rate_limited", retry_at=deferred_until)
         return None
-    overlap_through = overlap.through_s if overlap.through_s < overlap_upper else None
-    last_error = None
-    if forward.saturated or overlap.saturated:
-        last_error = "incomplete_history"
-    elif deferred_until is not None:
-        last_error = "rate_limited"
-    # If a small quota or the page-start budget deferred overlap, give it the
-    # first page next time. Forward gets priority again once overlap has run.
-    next_checkpoint = replace(
-        checkpoint, covered_through_s=forward.through_s, overlap_through_s=overlap_through,
-        overlap_first=has_overlap and bool(forward.pages_read) and not overlap.pages_read,
-        catch_up_remaining=forward.through_s < upper_s or overlap_through is not None,
-        last_error=last_error, retry_at_us=deferred_until * SECOND_US if deferred_until is not None else None,
-    )
-    # The two ranges are disjoint and each prefix is already oldest first.
-    return overlap.rows + forward.rows, next_checkpoint
+    return forward, overlap
 
 
 class ListenBrainzPoll:
@@ -180,30 +162,29 @@ class ListenBrainzPoll:
         set_fields(source_id=snapshot.source.source_id)
         checkpoint = ListenBrainzCheckpoint(**snapshot.source.checkpoint)
         started_us = utc_us()
-        if checkpoint.last_error == "account_not_found":
-            raise listenbrainz.ListenBrainzError("account_not_found")
-        if checkpoint.retry_at_us is not None and checkpoint.retry_at_us > started_us:
-            code = "rate_limited" if checkpoint.last_error == "incomplete_history" else checkpoint.last_error
-            raise listenbrainz.ListenBrainzError(code, retry_at=checkpoint.retry_at_us // SECOND_US)
+        blocked = checkpoint.poll_block(started_us)
+        if blocked is not None:
+            code, retry_at = blocked
+            raise listenbrainz.ListenBrainzError(code, retry_at=retry_at)
         try:
             with stage("fetch_source", detail=True):
-                prefix = _acquire_prefix(snapshot.username, checkpoint, started_us // SECOND_US)
+                prefixes = _read_prefixes(snapshot.username, checkpoint, started_us // SECOND_US)
         except listenbrainz.ListenBrainzError as exc:
             self._record_failure(target, snapshot, checkpoint, started_us, exc)
             raise
 
         prepared, event_ids, counts = [], frozenset(), {}
-        if prefix is not None:
-            rows, checkpoint = prefix
+        if prefixes is not None:
+            forward, overlap = prefixes
             with stage("prepare_source", detail=True):
-                for row in rows:
+                # Disjoint prefixes, with overlap preceding forward in time.
+                for row in overlap.rows + forward.rows:
                     candidate = parse_history_play(row, account_key=snapshot.username, active_from_s=checkpoint.active_from_s)
                     prepared.append(validate_play(candidate, started_us) if isinstance(candidate, PlayCandidate) else candidate)
 
             now_us = utc_us()
-            checkpoint = replace(
-                checkpoint, last_attempt_us=started_us,
-                last_success_us=checkpoint.last_success_us if checkpoint.last_error == "incomplete_history" else now_us,
+            checkpoint = checkpoint.after_acquisition(
+                forward=forward, overlap=overlap, started_us=started_us, finished_us=now_us,
             )
             with stage("persist_acquisition", detail=True):
                 with self.open_session() as session, listening_write(session):
@@ -234,13 +215,9 @@ class ListenBrainzPoll:
 
     def _record_failure(self, target, snapshot, checkpoint, started_us, error):
         now_us = utc_us()
-        retry_at_us = None
-        if error.retry_at is not None:
-            retry_at_us = error.retry_at * SECOND_US
-        elif error.code != "account_not_found":
-            retry_at_us = now_us + TRANSIENT_RETRY_US
-        failed = replace(checkpoint, last_attempt_us=started_us, last_error=error.code,
-                         retry_at_us=retry_at_us, catch_up_remaining=True)
+        failed = checkpoint.after_failure(
+            code=error.code, retry_at_s=error.retry_at, started_us=started_us, failed_us=now_us,
+        )
         with self.open_session() as session, listening_write(session):
             _guard_snapshot(session, target, snapshot)
             IngestionSourceRepository(session).checkpoint_snapshot(

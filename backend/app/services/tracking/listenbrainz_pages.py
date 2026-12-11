@@ -9,7 +9,6 @@ from backend.app.services.listening.adapters.listenbrainz import history_second
 
 MAX_PAGES = 4
 POLL_BUDGET_SECONDS = 16
-OVERLAP_SECONDS = 72 * 60 * 60
 
 
 @dataclass(slots=True)
