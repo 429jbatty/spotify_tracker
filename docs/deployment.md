@@ -37,9 +37,9 @@ follow-up work after establishing a baseline.
   Rehearse schema changes on an isolated backup before production deployment.
 
 Automatic deployment on merge and automatic rollback are out of scope. Validate
-the workflow and recovery procedure in a non-production environment first.
-The current script runs with elevated privileges from the application checkout;
-review checkout ownership and the SSH/sudo privilege boundary before enabling it.
+the workflow, privilege boundary and recovery procedure in a non-production
+environment first. The deployment entry point runs app-owned code as `jacob`;
+root-owned helpers outside the checkout allow only fixed service operations.
 
 The proposed workflow requires a `production` GitHub environment restricted to
 `main`, a Tailscale federated identity limited to `tag:albumary-deploy`, and a
@@ -52,10 +52,12 @@ environment, and grant the Tailscale tag access only to the target host.
 When using a subnet router, set `DEPLOY_HOST` to the container's LAN address;
 approve the advertised route and allow the deployment tag to reach its SSH port.
 
+Before enabling CD, install the reviewed entry-point and service-control helpers
+as root-owned files outside the checkout and configure narrowly scoped sudo rules.
 The deployed checkout must already contain the new `deploy-commit` entry point;
-older scripts reject it. Bootstrap that version through the existing reviewed
-manual procedure, including any required schema rehearsal and backup, before
-enabling CD. Backups are retained in `DATA_DIR/deployment-backups`; configure
+older scripts reject it. Bootstrap through the existing reviewed manual procedure,
+including required schema rehearsal and backup. Backups are retained in
+`DATA_DIR/deployment-backups`; configure
 retention and off-host copies separately. Stop standalone database writers and
 do not run a manual deployment concurrently. If deployment fails, follow
 [recovery](#recover-a-failed-deployment) before retrying.

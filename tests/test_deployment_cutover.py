@@ -101,7 +101,22 @@ class DeploymentServiceBoundaryTests(unittest.TestCase):
         """Isolate service, package and login-shell commands from the host."""
         log = root / 'commands'
         for name, body in {
-                'sudo': 'if [[ "$1" == -n ]]; then shift; fi; exec "$@"',
+                'sudo': '''if [[ "$1" == -n ]]; then shift; fi
+if [[ "$1" == /usr/local/sbin/albumary-service-control ]]; then shift; exec service-control "$@"; fi
+exec "$@"''',
+                'service-control': '''case "$1" in
+stop-timer) exec systemctl stop spotify-tracker-worker.timer ;;
+stop-api) exec systemctl stop spotify-tracker-api.service ;;
+stop-all) exec systemctl stop spotify-tracker-worker.timer spotify-tracker-api.service spotify-tracker-worker.service ;;
+start-api) exec systemctl start spotify-tracker-api.service ;;
+start-timer) exec systemctl start spotify-tracker-worker.timer ;;
+routine) exec systemd-run -m deploy.listening_cutover routine ;;
+backup) if [[ "${FAIL_BACKUP:-0}" == 1 ]]; then echo 'backup failed' >&2; exit 1; fi
+        exec systemd-run -m deploy.deployment_backup ;;
+migrate) exec systemd-run -m alembic upgrade head ;;
+artwork) exec systemd-run -m one_time_scripts._cache_artwork --existing-only ;;
+*) exit 2 ;;
+esac''',
                 'runuser': 'shift 2; [[ "$1" != -- ]] || shift; exec "$@"',
                 'bash': 'if [[ "$1" == -lc ]]; then shift; exec /bin/bash -c "$@"; fi; exec /bin/bash "$@"',
                 'git': 'exit 0',
@@ -141,6 +156,20 @@ exit 0''',
                     self.assertNotEqual(result.returncode, 0)
             self.assertFalse(log.exists())
 
+    def test_privileged_helpers_reject_unapproved_commands(self):
+        root = Path(__file__).resolve().parents[1] / 'deploy'
+        for script, arguments in (
+            ('privileged-deploy-entrypoint.sh', ['main']),
+            ('privileged-deploy-entrypoint.sh', ['a' * 40, 'extra']),
+            ('privileged-service-control.sh', ['systemctl', 'start', 'other.service']),
+            ('privileged-service-control.sh', ['migrate', '--extra']),
+            ('privileged-service-control.sh', ['unknown']),
+        ):
+            with self.subTest(script=script, arguments=arguments):
+                result = subprocess.run(['/bin/bash', str(root / script), *arguments],
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+
     @unittest.skipUnless(sys.platform.startswith('linux'), 'deployment uses Linux flock and systemd')
     def test_deploy_commit_backs_up_before_updating_and_restarts_after_health(self):
         script = Path(__file__).resolve().parents[1] / 'deploy/deploy.sh'
@@ -172,6 +201,13 @@ if [[ "$1" == rev-parse ]]; then echo "$TARGET_SHA"; fi
             self.assertLess(commands.index('deploy.deployment_backup'), commands.index('git merge --ff-only'))
             self.assertLess(commands.index('git merge --ff-only'), commands.index('alembic upgrade head'))
             self.assertLess(commands.index('curl'), commands.index('systemctl start spotify-tracker-worker.timer'))
+            log.write_text('')
+            env['FAIL_BACKUP'] = '1'
+            result = subprocess.run(['bash', str(repo / 'deploy/deploy.sh'), 'deploy-commit', target],
+                                    env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn('git merge --ff-only', log.read_text())
+            self.assertNotIn('systemctl start', log.read_text())
 
     def test_verify_never_starts_services_and_failed_resume_stays_stopped(self):
         script = Path(__file__).resolve().parents[1] / 'deploy/deploy.sh'

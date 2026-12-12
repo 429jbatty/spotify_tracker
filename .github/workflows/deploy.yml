@@ -74,4 +74,4 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/deploy_key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            "$DEPLOY_USER@$DEPLOY_HOST" "sudo -n /opt/spotify_tracker/deploy/deploy.sh deploy-commit $TARGET"
+            "$DEPLOY_USER@$DEPLOY_HOST" "sudo -n /usr/local/sbin/albumary-deploy $TARGET"
