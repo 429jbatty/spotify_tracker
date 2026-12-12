@@ -78,8 +78,10 @@ with backoff. Provider failures, malformed responses and exhausted request
 budgets leave the event retryable. Recording and album misses have separate
 retry schedules.
 
-`ALBUMARY_LISTENBRAINZ_LOOKUP_TOKEN` enables the public recording batch.
-MusicBrainz fallback remains available when the token is absent. Typed
+`ALBUMARY_LISTENBRAINZ_LOOKUP_TOKEN` enables the public recording batch. This
+application token is independent of the one-time user proof for the
+[ListenBrainz connection](listenbrainz.md). The batch and the connection share
+the same ListenBrainz request pacing and upstream cooldown. MusicBrainz fallback remains available when the token is absent. Typed
 `album_lookup_cache` rows contain public candidates or verified provider
 associations. Migrated candidate payloads require current verification.
 Private selections stay profile-scoped.

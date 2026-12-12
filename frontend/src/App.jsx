@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState } from "react";
 import {
   Navigate,
   Route,
@@ -12,8 +12,6 @@ import AlbumTimeView from "./components/PageReleaseDate";
 import AlbumSearch from "./components/AlbumSearch";
 import {
   fetchAlbumState,
-  fetchSpotifyStatus,
-  spotifyConnectUrl,
   fetchUsers,
   createUser,
   beginGoogleSignIn,
@@ -22,6 +20,7 @@ import {
   storeGoogleSessionFromFragment,
 } from "./services/albumApi";
 import normalizeAlbums from "./services/albumNormalizer";
+import useListeningConnections from "./hooks/useListeningConnections";
 import Header from "./components/universalHeader";
 import PageDiscovery from "./components/PageDiscovery";
 import PageConnections from "./components/PageConnections";
@@ -165,11 +164,6 @@ function UserRoute({ view }) {
   const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [dataUserSlug, setDataUserSlug] = useState(null);
-  const [spotifyStatus, setSpotifyStatus] = useState({
-    connected: false,
-    spotify_sync_eligible: false,
-  });
-  const [spotifyStatusUserSlug, setSpotifyStatusUserSlug] = useState(null);
   const [loadError, setLoadError] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [activeFilters, setActiveFilters] = useState([]);
@@ -209,9 +203,21 @@ function UserRoute({ view }) {
       .catch(() => setAuthenticatedAccount(null));
   }, []);
 
+  const albumProfile = useMemo(() => ({ slug: userSlug }), [userSlug]);
+  const albumScope = useRef(null);
+  useLayoutEffect(() => {
+    albumScope.current = { profile: albumProfile, isOwner, owner: authenticatedAccount?.email };
+    return () => { albumScope.current = null; };
+  }, [albumProfile, isOwner, authenticatedAccount?.email]);
+
   const loadAlbumState = useCallback(async (options = {}) => {
-    if (!selectedUser) return null;
-    const json = await fetchAlbumState(selectedUser.slug, options);
+    const scope = albumScope.current;
+    if (!selectedUser || scope?.profile.slug !== selectedUser.slug) return null;
+    const { ownerScoped = false, ...requestOptions } = options;
+    const json = await fetchAlbumState(selectedUser.slug, requestOptions);
+    const current = albumScope.current;
+    if (!current || current.profile !== scope.profile || (ownerScoped && current !== scope)
+        || options.signal?.aborted) return null;
     const normalized = {
       ...json,
       completed_albums: normalizeAlbums(json.completed_albums),
@@ -232,13 +238,13 @@ function UserRoute({ view }) {
     return normalized;
   }, [selectedUser]);
 
-  const loadSpotifyStatus = useCallback(async (options = {}) => {
-    if (!selectedUser) return null;
-    const status = await fetchSpotifyStatus(selectedUser.slug, options);
-    setSpotifyStatus(status);
-    setSpotifyStatusUserSlug(selectedUser.slug);
-    return status;
-  }, [selectedUser]);
+  const refreshOwnedAlbumState = useCallback(() => loadAlbumState({ ownerScoped: true }), [loadAlbumState]);
+  const connections = useListeningConnections({
+    userSlug: selectedUser?.slug,
+    ownerKey: authenticatedAccount?.email,
+    isOwner,
+    onDataChanged: refreshOwnedAlbumState,
+  });
 
   useEffect(() => {
     if (!selectedUser) return undefined;
@@ -255,30 +261,9 @@ function UserRoute({ view }) {
     return () => controller.abort();
   }, [loadAlbumState, selectedUser]);
 
-  useEffect(() => {
-    if (!selectedUser || !isOwner) return undefined;
-    const controller = new AbortController();
-
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    loadSpotifyStatus({ signal: controller.signal }).catch((err) => {
-      if (controller.signal.aborted) return;
-      if (err?.name !== "TypeError") {
-        console.error(err);
-      }
-      setSpotifyStatus({
-        connected: false,
-        spotify_sync_eligible: false,
-        last_sync_error: err.message,
-      });
-    });
-    return () => controller.abort();
-  }, [isOwner, loadSpotifyStatus, selectedUser]);
-
   const handleSwitchUser = () => {
     setData(null);
     setDataUserSlug(null);
-    setSpotifyStatus({ connected: false, spotify_sync_eligible: false });
-    setSpotifyStatusUserSlug(null);
     setInlineAlbumSelection(null);
     navigate("/");
   };
@@ -385,22 +370,14 @@ function UserRoute({ view }) {
     setImportDialogOpen(true);
   };
 
-  const currentSpotifyStatus = spotifyStatusUserSlug === selectedUser.slug
-    ? spotifyStatus
-    : { connected: false, spotify_sync_eligible: false };
-
-  const handleConnectSpotify = async () => {
-    if (!currentSpotifyStatus.spotify_sync_eligible) return;
-    const authorizeUrl = await spotifyConnectUrl(selectedUser.slug);
-    if (authorizeUrl) window.location.assign(authorizeUrl);
-  };
+  const spotify = connections.providers.find(({ id }) => id === "spotify");
 
   const onboardingActions = isOwner
     ? {
       onAddAlbum: () => setAlbumCreateOpen(true),
       onImport: handleImport,
-      onConnectSpotify: handleConnectSpotify,
-      spotifySyncEligible: currentSpotifyStatus.spotify_sync_eligible,
+      onConnectSpotify: () => connections.connect("spotify"),
+      spotifySyncEligible: spotify.canConnect,
     }
     : null;
 
@@ -416,8 +393,8 @@ function UserRoute({ view }) {
             isOwner={isOwner}
             authenticatedAccount={authenticatedAccount}
             onSignOut={handleSignOut}
-            spotifyStatus={currentSpotifyStatus}
-            onSpotifyStatusChanged={loadSpotifyStatus}
+            key={`${selectedUser.slug}:${authenticatedAccount?.email}:${isOwner}`}
+            connections={connections}
             onSwitchUser={handleSwitchUser}
             importDialogOpen={importDialogOpen}
             onImportDialogOpenChange={setImportDialogOpen}

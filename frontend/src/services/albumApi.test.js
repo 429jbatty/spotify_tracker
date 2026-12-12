@@ -3,6 +3,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createAlbum,
+  connectListenBrainz,
+  disconnectListenBrainz,
+  fetchListenBrainzStatus,
   createUser,
   fetchAlbumState,
   fetchCurrentAccount,
@@ -52,6 +55,22 @@ describe("account session storage", () => {
 });
 
 describe("profile-scoped requests", () => {
+  it("uses the existing owner routes and keeps a verification token in the POST body only", async () => {
+    const fetch = respondWith({ connected: true, username: "verified" });
+    storeGoogleSessionFromFragment("#session_token=owner-session");
+    await fetchListenBrainzStatus("profile name");
+    await connectListenBrainz("profile name", "private-proof");
+    expect(fetch).toHaveBeenNthCalledWith(1, "/api/users/profile%20name/listenbrainz/status", expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: "Bearer owner-session" }),
+    }));
+    expect(fetch).toHaveBeenNthCalledWith(2, "/api/users/profile%20name/listenbrainz/connect", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ token: "private-proof" }),
+    }));
+    expect(localStorage.getItem("private-proof")).toBeNull();
+    fetch.mockResolvedValueOnce({ ok: true, status: 204 });
+    expect(await disconnectListenBrainz("profile name")).toBeNull();
+    expect(fetch).toHaveBeenLastCalledWith("/api/users/profile%20name/listenbrainz", expect.objectContaining({ method: "DELETE" }));
+  });
   it("requires a profile before making an album request", async () => {
     const fetch = respondWith({});
 

@@ -3,7 +3,7 @@
 from itertools import islice
 from uuid import uuid4
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.sqlite import insert
 
 from backend.app.database.listening_validation import integer, object_json, submission_key
@@ -67,6 +67,13 @@ class SongEventRepository:
         if row is None:
             raise KeyError("Event not found for profile")
         return row
+
+    def newest_from_source(self, user_id, source_id, *, since_us):
+        """Return the most recent retained first-origin playback in an active period."""
+        return self.session.scalar(select(func.max(SongEvent.listened_at_us)).where(
+            SongEvent.user_id == user_id, SongEvent.ingestion_source_id == source_id,
+            SongEvent.listened_at_us >= since_us,
+        ))
 
     def resolution_inputs(self, event):
         """Return the immutable song identity and active profile for a retained event.

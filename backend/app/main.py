@@ -19,6 +19,7 @@ from backend.app.routers import (
     credit_intelligence,
     health,
     imports,
+    listenbrainz,
     public,
     spotify,
 )
@@ -76,6 +77,7 @@ def create_app() -> FastAPI:
     app.include_router(public.router, prefix=settings.api_prefix)
     app.include_router(users.router, prefix=settings.api_prefix)
     app.include_router(spotify.router, prefix=settings.api_prefix)
+    app.include_router(listenbrainz.router, prefix=settings.api_prefix)
 
     artwork_dir = Path(settings.media_dir) / "artwork"
     artwork_dir.mkdir(parents=True, exist_ok=True)

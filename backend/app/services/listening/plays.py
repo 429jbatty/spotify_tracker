@@ -234,6 +234,8 @@ class SkipReason(str, Enum):
 
     INVALID = "invalid"
     NOW_PLAYING = "now_playing"
+    BEFORE_ACTIVATION = "before_activation"
+    SOURCE_FILTERED = "source_filtered"
     INCOGNITO = "incognito"
     NOT_MUSIC = "not_music"
     SHORT_SKIP = "short_skip"

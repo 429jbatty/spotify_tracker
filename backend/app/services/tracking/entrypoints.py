@@ -9,6 +9,7 @@ from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.job_database import job_session_factory
 from backend.app.persistence_logging import database_error_fields
 from backend.app.services.listening.resolution import run_due_resolution
+from backend.app.services.tracking.listenbrainz import listenbrainz_poll
 from backend.app.services.tracking.models import OpenSession, PollHandler, PollOutcome, ScheduledPollTarget
 from backend.app.services.tracking.spotify import spotify_poll
 
@@ -16,7 +17,10 @@ from backend.app.services.tracking.spotify import spotify_poll
 from backend.app.observability import observed, count
 
 logger = structlog.get_logger(__name__)
-POLL_HANDLERS: dict[str, Callable[[OpenSession], PollHandler]] = {"spotify": spotify_poll}
+POLL_HANDLERS: dict[str, Callable[[OpenSession], PollHandler]] = {
+    "spotify": spotify_poll,
+    "listenbrainz": listenbrainz_poll,
+}
 
 
 @observed("poll_batch", trigger="scheduled")

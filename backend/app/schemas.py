@@ -2,7 +2,7 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 
 class HealthResponse(BaseModel):
@@ -46,6 +46,43 @@ class SpotifyStatus(BaseModel):
     connected_at: str | None = None
     last_successful_sync_at: str | None = None
     last_sync_error: str | None = None
+
+
+class ListenBrainzConnectRequest(BaseModel):
+    token: SecretStr
+
+
+ListenBrainzCheckError = Literal[
+    "account_not_found", "rate_limited", "provider_unavailable", "invalid_response", "incomplete_history",
+]
+
+
+class ListenBrainzStatus(BaseModel):
+    connected: bool
+    username: str | None = None
+    active_from: str | None = None
+    covered_through: str | None = None
+    last_attempt_at: str | None = None
+    last_success_at: str | None = None
+    newest_accepted_at: str | None = None
+    counts: dict[str, int] = Field(default_factory=dict)
+    last_error: ListenBrainzCheckError | None = None
+    retry_at: str | None = None
+    catch_up_remaining: bool = False
+
+
+class ListenBrainzSyncResponse(BaseModel):
+    tracks_fetched: int
+    accepted_plays: int
+    duplicate_plays: int
+    pending_batch_count: int
+    resolution_selected_events: int
+    resolution_applied_events: int
+    resolution_failed: bool
+    catch_up_remaining: bool
+    counts: dict[str, int]
+    last_error: ListenBrainzCheckError | None = None
+    retry_at: str | None = None
 
 
 class AlbumTrack(BaseModel):

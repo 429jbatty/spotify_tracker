@@ -136,7 +136,7 @@ class ListeningIngestionFixture(ListeningPersistenceFixture):
     def connect(self, account="spotify-fixture", token="refresh"):
         with self.sessions() as session, listening_write(session):
             sources = IngestionSourceRepository(session)
-            source = sources.connect_spotify(1, account, now_us=utc_us())
+            source = sources.connect_polling_account(1, "spotify", account, now_us=utc_us())
             SpotifyCredentialsRepository(session).connect_profile(
                 user_id=1, spotify_user_id=account, refresh_token=token, scope=None, connected_at=STAMP,
             )
@@ -242,7 +242,7 @@ class ListeningIngestionTests(ListeningIngestionFixture):
             self.assertEqual(spotify_oauth_service.connect_user_from_callback(session, code="code", state=state), "profile-1")
         with self.sessions() as session:
             credentials = SpotifyCredentialsRepository(session)
-            source = IngestionSourceRepository(session).spotify_connection(1)
+            source = IngestionSourceRepository(session).polling_connection(1, "spotify")
             self.assertEqual(source.account_key, "verified")
             self.assertEqual(credentials.get_for_user(1).refresh_token, "refresh")
             self.assertNotIn("refresh_token", source.checkpoint_json or {})
@@ -394,7 +394,7 @@ class ListeningIngestionTests(ListeningIngestionFixture):
         with patch.object(workflow, "create_user_spotify_client", return_value=client), self.assertRaises(TrackingConflict):
             sync_owned_spotify(self.profile, open_session=self.sessions)
         with self.sessions() as session:
-            connection = IngestionSourceRepository(session).spotify_connection(1)
+            connection = IngestionSourceRepository(session).polling_connection(1, "spotify")
             self.assertIsNone(connection.checkpoint_json)
         self.assertEqual(self.events(), [])
 

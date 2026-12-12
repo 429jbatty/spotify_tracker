@@ -19,6 +19,7 @@ from .listening_catalog_repository import ListeningCatalogRepository
 
 PROVIDER_ORIGINS = {
     ("spotify", "connection"): "spotify_sync",
+    ("listenbrainz", "connection"): "listenbrainz_sync",
     ("spotify", "import"): "spotify_import",
     ("lastfm", "import"): "lastfm_import",
 }

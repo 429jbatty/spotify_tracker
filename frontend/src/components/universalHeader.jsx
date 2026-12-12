@@ -1,8 +1,6 @@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import AlbumCreateDialog from "./AlbumCreateDialog";
-import { disconnectSpotify, spotifyConnectUrl, syncSpotifyNow } from "../services/albumApi";
-import { useToast } from "@/hooks/use-toast";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { DropdownMenu } from "radix-ui";
@@ -16,6 +14,8 @@ import {
   UserRound,
 } from "lucide-react";
 import { PROFILE_ROUTES, profilePath } from "@/routing";
+import ConnectionMenuItems from "./listeningConnections/ConnectionMenuItems";
+import ListenBrainzConnectDialog from "./listeningConnections/ListenBrainzConnectDialog";
 import { accountProfileLabel } from "./utils/accountProfileLabel";
 
 const NAV_ITEMS = [
@@ -57,58 +57,16 @@ function UniversalHeader({
   isOwner = false,
   authenticatedAccount = null,
   onSignOut,
-  spotifyStatus,
-  onSpotifyStatusChanged,
+  connections,
   onSwitchUser,
   importDialogOpen,
   onImportDialogOpenChange,
   albumCreateOpen,
   onAlbumCreateOpenChange,
 }) {
-  const { toast } = useToast();
   const navigate = useNavigate();
-  const [isSyncing, setIsSyncing] = useState(false);
-  const handleConnectSpotify = async () => {
-    const url = await spotifyConnectUrl(selectedUser?.slug);
-    if (url) window.location.href = url;
-  };
-
-  const handleSyncNow = async () => {
-    setIsSyncing(true);
-    try {
-      const { deferred_completions: deferred = 0 } = await syncSpotifyNow(selectedUser?.slug);
-      await onSpotifyStatusChanged?.();
-      await onDataChanged?.();
-      toast({
-        title: "Sync Complete",
-        description: deferred > 0
-          ? `${deferred} album ${deferred === 1 ? "listen is" : "listens are"} waiting for a match and will be retried on the next sync.`
-          : "Your Spotify data has been synchronized successfully.",
-      });
-    } catch (error) {
-      toast({
-        title: "Sync Failed",
-        description: error.message || "An error occurred while syncing.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
-  const handleDisconnectSpotify = async () => {
-    try {
-      await disconnectSpotify(selectedUser?.slug);
-      await onSpotifyStatusChanged?.();
-      toast({ title: "Spotify disconnected" });
-    } catch (error) {
-      toast({
-        title: "Could not disconnect Spotify",
-        description: error.message || "An error occurred while disconnecting.",
-        variant: "destructive",
-      });
-    }
-  };
+  const [setupOpen, setSetupOpen] = useState(false);
+  const listenbrainz = connections?.providers.find(({ id }) => id === "listenbrainz");
 
   return (
     <header className="sticky top-0 z-30 border-b border-primary/20 bg-muted backdrop-blur">
@@ -175,11 +133,8 @@ function UniversalHeader({
               isOwner={isOwner}
               importDialogOpen={importDialogOpen}
               onImportDialogOpenChange={onImportDialogOpenChange}
-              spotifyStatus={spotifyStatus}
-              isSyncing={isSyncing}
-              onConnectSpotify={handleConnectSpotify}
-              onDisconnectSpotify={handleDisconnectSpotify}
-              onSyncSpotify={handleSyncNow}
+              connections={connections}
+              onSetupListenBrainz={() => setSetupOpen(true)}
             />
             <AccountMenu
               account={authenticatedAccount}
@@ -189,6 +144,13 @@ function UniversalHeader({
           </div>
         </div>
       </div>
+      {isOwner && connections && <ListenBrainzConnectDialog
+        key={selectedUser.slug}
+        open={setupOpen}
+        onOpenChange={setSetupOpen}
+        onConnect={(token) => connections.connect("listenbrainz", token)}
+        currentAccount={listenbrainz?.account}
+      />}
     </header>
   );
 }
@@ -227,16 +189,13 @@ function ProfileToolsMenu({
   isOwner,
   importDialogOpen,
   onImportDialogOpenChange,
-  spotifyStatus,
-  isSyncing,
-  onConnectSpotify,
-  onDisconnectSpotify,
-  onSyncSpotify,
+  connections,
+  onSetupListenBrainz,
 }) {
   if (!isOwner) return null;
 
   return (
-    <DropdownMenu.Root>
+    <DropdownMenu.Root onOpenChange={connections?.onMenuOpen}>
       <DropdownMenu.Trigger asChild>
         <Button variant="ghost" size="icon-sm" aria-label="Open profile tools">
           <Ellipsis />
@@ -252,18 +211,16 @@ function ProfileToolsMenu({
             Import history
           </MenuItem>
           <DropdownMenu.Separator className="-mx-1 my-1 h-px bg-border" />
-          {spotifyStatus?.connected ? (
-            <>
-              <MenuItem onSelect={onSyncSpotify} disabled={isSyncing || !spotifyStatus.spotify_sync_eligible}>
-                {isSyncing ? "Syncing Spotify…" : "Sync Spotify"}
-              </MenuItem>
-              <MenuItem onSelect={onDisconnectSpotify}>Disconnect Spotify</MenuItem>
-            </>
-          ) : (
-            <MenuItem onSelect={onConnectSpotify} disabled={!spotifyStatus?.spotify_sync_eligible}>
-              Connect Spotify
-            </MenuItem>
-          )}
+          {connections?.providers.map((connection, index) => <div key={connection.id}>
+            {index > 0 && <DropdownMenu.Separator className="-mx-1 my-1 h-px bg-border" />}
+            <ConnectionMenuItems
+              connection={connection}
+              onConnect={connection.id === "listenbrainz" ? onSetupListenBrainz : () => connections.connect("spotify")}
+              onDisconnect={() => connections.disconnect(connection.id)}
+              onSync={connections.sync}
+              onRetry={() => connections.refresh(connection.id, { force: true })}
+            />
+          </div>)}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

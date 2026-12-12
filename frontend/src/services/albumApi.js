@@ -155,6 +155,22 @@ export async function fetchSpotifyStatus(userSlug, options = {}) {
   return requestJson(`${profileApiPath(userSlug)}/spotify/status`, options);
 }
 
+export async function fetchListenBrainzStatus(userSlug, options = {}) {
+  return requestJson(`${profileApiPath(userSlug)}/listenbrainz/status`, options);
+}
+
+export async function connectListenBrainz(userSlug, token, options = {}) {
+  return requestJson(`${profileApiPath(userSlug)}/listenbrainz/connect`, {
+    ...options,
+    method: "POST",
+    body: JSON.stringify({ token }),
+  });
+}
+
+export async function disconnectListenBrainz(userSlug, options = {}) {
+  return requestJson(`${profileApiPath(userSlug)}/listenbrainz`, { ...options, method: "DELETE" });
+}
+
 export async function fetchRecurringContributors(
   userSlug,
   { limit = 25, ...options } = {}
