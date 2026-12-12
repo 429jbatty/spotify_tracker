@@ -1,0 +1,63 @@
+name: CD rehearsal (temporary)
+
+on:
+  push:
+    branches: [codex/cd-pipeline]
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+concurrency:
+  group: cd-rehearsal
+  cancel-in-progress: false
+
+jobs:
+  rehearse:
+    if: github.event.head_commit.message == 'Rehearse CD on staging'
+    name: Rehearse on CT 111
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+    env:
+      TARGET: 6f162accbcf7b5a39d6a6419cc4118a22da222cb
+    steps:
+      - name: Confirm rehearsal target passed CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=codex%2Fcd-pipeline&head_sha=$TARGET&status=success&per_page=100" --jq '.workflow_runs[].id')
+          for run in $runs; do
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100")
+            if jq -e '([.jobs[] | select(.name == "Backend" and .conclusion == "success")] | length == 1) and ([.jobs[] | select(.name == "Frontend" and .conclusion == "success")] | length == 1)' <<< "$jobs" >/dev/null; then
+              echo "Rehearsing $TARGET, verified by CI run $run."
+              exit 0
+            fi
+          done
+          echo 'Rehearsal target has no successful CI run.' >&2
+          exit 1
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:albumary-deploy
+          args: --accept-routes
+      - name: Run on test container
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY_HOST" == 192.168.1.221 && "$DEPLOY_USER" == albumary-deploy ]] || { echo 'Unexpected rehearsal host or account.' >&2; exit 1; }
+          [[ -n "$SSH_PRIVATE_KEY" && -n "$SSH_KNOWN_HOSTS" ]] || { echo 'Missing staging SSH credentials.' >&2; exit 1; }
+          umask 077
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/deploy_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" "sudo -n /usr/local/sbin/albumary-deploy $TARGET"
