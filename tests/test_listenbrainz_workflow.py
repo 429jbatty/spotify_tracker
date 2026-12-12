@@ -163,6 +163,35 @@ class ListenBrainzLifecycleTests(ListenBrainzWorkflowFixture):
         self.assertEqual(self.events(), [])
         self.assertIsNone(self.sources()[0].checkpoint_json["last_attempt_us"])
 
+    def test_inactive_profile_cannot_fetch_history(self):
+        self.link()
+        checkpoint = self.sources()[0].checkpoint_json
+        with self.engine.begin() as database:
+            database.exec_driver_sql("UPDATE users SET is_active=0 WHERE id=1")
+
+        with self.assertRaisesRegex(SourceConflict, "inactive profile"):
+            self.sync()
+        outcomes = scheduler.poll_connections(open_session=self.sessions)
+        self.assertEqual([(row.provider, row.failure) for row in outcomes], [("listenbrainz", "poll_failed")])
+        self.history.assert_not_called()
+        self.assertEqual(self.events(), [])
+        self.assertEqual(self.sources()[0].checkpoint_json, checkpoint)
+
+    def test_deactivation_during_fetch_preserves_events_and_checkpoint(self):
+        self.link()
+        checkpoint = self.sources()[0].checkpoint_json
+
+        def deactivate(*_args, **_kwargs):
+            with self.engine.begin() as database:
+                database.exec_driver_sql("UPDATE users SET is_active=0 WHERE id=1")
+            return [history_play(START)]
+
+        self.history.side_effect = deactivate
+        with self.assertRaisesRegex(SourceConflict, "inactive profile"):
+            self.sync()
+        self.assertEqual(self.events(), [])
+        self.assertEqual(self.sources()[0].checkpoint_json, checkpoint)
+
     def test_owner_change_during_initial_validation_stores_no_connection(self):
         def transfer(_proof):
             with self.engine.begin() as session:

@@ -57,6 +57,8 @@ def _load_snapshot(session, target):
             else auth.require_current_profile(session, target))
     if user is None:
         raise ProfileAuthorityChanged()
+    if not user.is_active:
+        raise SourceConflict("ListenBrainz sync is unavailable for an inactive profile.")
     source = IngestionSourceRepository(session).polling_connection(user.id, PROVIDER)
     if scheduled:
         if (source is None or target.provider != PROVIDER or target.transport != "poll"

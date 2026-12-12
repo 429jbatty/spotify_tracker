@@ -80,6 +80,22 @@ describe("persistent listening connections", () => {
     expect(api.fetchListenBrainzStatus).toHaveBeenCalledTimes(1);
   });
 
+  it("clears ListenBrainz account diagnostics after disconnect and reopening the menu", async () => {
+    api.fetchListenBrainzStatus.mockResolvedValue({
+      connected: true, username: "verified", last_error: "account_not_found",
+    });
+    const { result } = mount();
+    await act(async () => result.current.onMenuOpen(true));
+    expect(view(result, "listenbrainz")).toMatchObject({ connected: true, needsVerification: true });
+
+    await act(async () => result.current.disconnect("listenbrainz"));
+    await act(async () => result.current.onMenuOpen(true));
+    expect(view(result, "listenbrainz")).toMatchObject({
+      connected: false, account: null, issue: null, needsVerification: false, canConnect: true,
+    });
+    expect(api.fetchListenBrainzStatus).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores late mutations after switching away and back, including toasts", async () => {
     const connecting = deferred();
     api.connectListenBrainz.mockReturnValue(connecting.promise);

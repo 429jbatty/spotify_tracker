@@ -106,7 +106,8 @@ export default function useListeningConnections({ userSlug, ownerKey, isOwner, o
     if (!scope.active || result.cancelled) return result;
     if (result.ok) {
       const entry = scope.entries[id];
-      Object.assign(entry, { data: { ...entry.data, connected: false }, checkedAt: Date.now(), error: null });
+      const data = id === "spotify" ? { ...entry.data, connected: false } : { connected: false };
+      Object.assign(entry, { data, checkedAt: Date.now(), error: null });
       publish();
     }
     toast({ title: result.ok ? `${connectionProviders[id].label} disconnected` : "Could not confirm disconnect",
