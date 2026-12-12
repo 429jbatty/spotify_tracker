@@ -58,8 +58,9 @@ sudo systemctl reload caddy
 
 ## Deploy Updates
 
-Once the server checkout is a real git clone and has a compatible Node runtime,
-deploy updates with one command:
+The production workflow and its recovery guidance are documented in
+[Deployment](../docs/deployment.md). For a manual fallback from a real server
+clone, first follow that guide’s backup and coordination steps, then run:
 
 ```bash
 cd /opt/spotify_tracker
