@@ -57,7 +57,6 @@ jobs:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           audience: ${{ secrets.TS_AUDIENCE }}
           tags: tag:albumary-deploy
-          args: --accept-routes
       - name: Deploy verified commit
         env:
           TARGET: ${{ inputs.commit }}
