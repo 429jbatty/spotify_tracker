@@ -221,7 +221,7 @@ Generation and origin use existing app-state rows. Revision `0003` retires
 the legacy partial marker. See the [migration guide](data-layer.md#schema-migrations)
 for the data removed by that revision and its downgrade limits.
 
-Use the [one-time cutover runbook](deployment.md#one-time-spotify-tracking-cutover)
+Use the [historical cutover plan](listening-data-model-implementation-plan.md#6-rehearse-the-complete-feature-and-prepare-deployment)
 to gate all API traffic, suspend standalone writers, verify import workers have
 exited, and establish exclusive access for any final legacy sync. Back up
 SQLite after all writers stop. The deploy script starts the worker timer
