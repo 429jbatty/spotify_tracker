@@ -4,6 +4,64 @@ The repo includes native Debian/Ubuntu LXC deployment templates under
 `deploy/`. The deployment runs FastAPI with systemd, runs tracking through a
 systemd timer, serves the built frontend, and uses Caddy as the web server.
 
+## CI
+
+`.github/workflows/ci.yml` configures GitHub Actions for pull requests to `main`
+and pushes to any branch. Separate jobs use Python 3.11 and Node 22 to run:
+
+- Backend: `make test`.
+- Frontend: `npm ci`, `npm run test`, `npm run lint`, and `npm run build`.
+- Migrations: the backend suite validates a fresh SQLite database and
+  representative supported upgrades to head, including data preservation,
+  integrity, and foreign-key checks. Maintain coverage for the current
+  production revision as it changes.
+
+Tests will use isolated data and mocked external APIs, without production
+credentials. GitHub branch protection requires both jobs before merging into
+`main`. Backend linting and type checking, and frontend type checking, are
+follow-up work after establishing a baseline.
+
+## CD
+
+**Proposed; not enabled or production-tested.** Deployments remain manually triggered:
+
+- A GitHub Actions workflow accepts a commit on `main` and verifies that the
+  exact commit passed the required CI checks. Only one deployment may run at
+  a time.
+- A temporary Tailscale connection and restricted SSH access reach the LXC.
+  Production credentials belong in a GitHub production environment.
+- Extend `deploy/deploy.sh` to deploy the verified commit. Preserve its worker
+  drain, migration gates, health check, and failure handling. Back up and verify
+  SQLite before migrations; record the deployed commit and outcome.
+- Keep a documented manual recovery path for code, database, and frontend.
+  Rehearse schema changes on an isolated backup before production deployment.
+
+Automatic deployment on merge and automatic rollback are out of scope. Validate
+the workflow, privilege boundary and recovery procedure in a non-production
+environment first. The deployment entry point runs app-owned code as `jacob`;
+root-owned helpers outside the checkout allow only fixed service operations.
+
+The proposed workflow requires a `production` GitHub environment restricted to
+`main`, a Tailscale federated identity limited to `tag:albumary-deploy`, and a
+deployment SSH account restricted to the deployment command. Configure
+`DEPLOY_HOST` and `DEPLOY_USER` as environment variables and
+`TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE`, `DEPLOY_SSH_PRIVATE_KEY`, and
+`DEPLOY_SSH_KNOWN_HOSTS` as environment secrets. Verify the SSH host key out of
+band, restrict the federated identity to this repository and production
+environment, and grant the Tailscale tag access only to the target host.
+When using a subnet router, set `DEPLOY_HOST` to the container's LAN address;
+approve the advertised route and allow the deployment tag to reach its SSH port.
+
+Before enabling CD, install the reviewed entry-point and service-control helpers
+as root-owned files outside the checkout and configure narrowly scoped sudo rules.
+The deployed checkout must already contain the new `deploy-commit` entry point;
+older scripts reject it. Bootstrap through the existing reviewed manual procedure,
+including required schema rehearsal and backup. Backups are retained in
+`DATA_DIR/deployment-backups`; configure
+retention and off-host copies separately. Stop standalone database writers and
+do not run a manual deployment concurrently. If deployment fails, follow
+[recovery](#recover-a-failed-deployment) before retrying.
+
 ## Schema 0006: listen-source cleanup
 
 Deploy the backend and frontend together. Revision `0006` removes album `source`

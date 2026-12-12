@@ -13,6 +13,7 @@ from uuid import UUID
 
 from alembic import command
 from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from alembic.util import CommandError
 from sqlalchemy import event, inspect, text
 from sqlalchemy.exc import IntegrityError
@@ -48,7 +49,8 @@ class DatabaseMigrationTests(unittest.TestCase):
         status = next(column for column in inspect(self.engine).get_columns("song_events") if column["name"] == "resolution_status")
         self.assertEqual(status["default"], "'pending'")
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0006")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")),
+                             ScriptDirectory.from_config(alembic_config()).get_current_head())
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 0)
             self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
@@ -457,7 +459,8 @@ class DatabaseMigrationTests(unittest.TestCase):
         initialize_database(self.engine)
         self.assertFalse(inspect(self.engine).has_table("partial_upgrade"))
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0006")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")),
+                             ScriptDirectory.from_config(alembic_config()).get_current_head())
 
     def test_migration_cannot_commit_invalid_foreign_keys(self):
         self._populate_baseline()
@@ -509,7 +512,8 @@ class DatabaseMigrationTests(unittest.TestCase):
                 child.stdout.close()
 
         with self.engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0006")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")),
+                             ScriptDirectory.from_config(alembic_config()).get_current_head())
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 0)
 
     def test_file_lock_times_out_before_starting_sqlite_initialization(self):
@@ -531,5 +535,6 @@ class DatabaseMigrationTests(unittest.TestCase):
             first.result(timeout=5)
             second.result(timeout=5)
         with engine.connect() as connection:
-            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")), "0006")
+            self.assertEqual(connection.scalar(text("SELECT version_num FROM alembic_version")),
+                             ScriptDirectory.from_config(alembic_config()).get_current_head())
             self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM users")), 0)

@@ -25,6 +25,19 @@ run_as_repo_owner() {
 }
 
 as_root() {
+    local operation
+    if [[ "${deployment_mode:-}" == deploy-commit ]]; then
+        case "$*" in
+            'systemctl stop spotify-tracker-worker.timer') operation=stop-timer ;;
+            'systemctl stop spotify-tracker-api.service') operation=stop-api ;;
+            'systemctl stop spotify-tracker-worker.timer spotify-tracker-api.service spotify-tracker-worker.service') operation=stop-all ;;
+            'systemctl start spotify-tracker-api.service') operation=start-api ;;
+            'systemctl start spotify-tracker-worker.timer') operation=start-timer ;;
+            *) echo 'Unsupported privileged operation.' >&2; return 2 ;;
+        esac
+        sudo -n /usr/local/sbin/albumary-service-control "$operation"
+        return
+    fi
     if [[ $EUID -eq 0 ]]; then
         "$@"
     else
@@ -33,6 +46,18 @@ as_root() {
 }
 
 run_with_api_environment() {
+    local operation
+    if [[ "${deployment_mode:-}" == deploy-commit ]]; then
+        case "$*" in
+            '-m deploy.listening_cutover routine') operation=routine ;;
+            '-m deploy.deployment_backup') operation=backup ;;
+            '-m alembic upgrade head') operation=migrate ;;
+            '-m one_time_scripts._cache_artwork --existing-only') operation=artwork ;;
+            *) echo 'Unsupported application operation.' >&2; return 2 ;;
+        esac
+        sudo -n /usr/local/sbin/albumary-service-control "$operation"
+        return
+    fi
     local service_user
     if ! service_user="$(systemctl show --property=User --value "$API_SERVICE")"; then
         return 1
@@ -91,7 +116,23 @@ check_health() {
 # Parse the deployment steps before git pull can replace this script.
 main() {
     local mode="${1:-deploy}"
-    case "$mode" in deploy|prepare|verify|resume) ;; *) echo "Usage: $0 [deploy|prepare|verify|resume]" >&2; exit 2 ;; esac
+    deployment_mode="$mode"
+    local target="${2:-}"
+    case "$mode" in deploy|prepare|verify|resume|deploy-commit) ;; *) echo "Usage: $0 [deploy|prepare|verify|resume|deploy-commit SHA]" >&2; exit 2 ;; esac
+    if [[ "$mode" == deploy-commit ]]; then
+        [[ $# == 2 && "$target" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a full lowercase commit SHA." >&2; exit 2; }
+        [[ $EUID -ne 0 ]] || { echo 'Automated deployment must run as the application user.' >&2; exit 1; }
+        # Serialize deployments and reject non-main, dirty, or backwards checkouts
+        # before stopping any services. The SHA is validated before interpolation.
+        exec 9>"$REPO_DIR/.deployment.lock"
+        flock -n 9 || { echo "Another deployment is running." >&2; exit 1; }
+        run_as_repo_owner "test \"\$(git branch --show-current)\" = main && git diff --quiet HEAD -- && git fetch origin main && git merge-base --is-ancestor '$target' origin/main && git merge-base --is-ancestor HEAD '$target'"
+        echo "==> Previously deployed commit: $(run_as_repo_owner 'git rev-parse HEAD')"
+        echo "==> Deploying commit $target"
+    elif [[ $# -gt 1 ]]; then
+        echo "Unexpected arguments." >&2
+        exit 2
+    fi
     trap 'deploy_failed "$?"' ERR
     # Stop new timer invocations and let old code finish before changing the checkout.
     echo "==> Stopping timer and API"
@@ -122,14 +163,23 @@ main() {
         return
     fi
 
-    if [[ "$mode" == deploy ]]; then
+    if [[ "$mode" == deploy || "$mode" == deploy-commit ]]; then
         stage="checking the cutover checkpoint"
         run_with_api_environment -m deploy.listening_cutover routine
     fi
 
+    if [[ "$mode" == deploy-commit ]]; then
+        stage="backing up the database"
+        run_with_api_environment -m deploy.deployment_backup
+    fi
+
     stage="updating the repository"
     echo "==> Updating repository"
-    run_as_repo_owner "git pull --ff-only"
+    if [[ "$mode" == deploy-commit ]]; then
+        run_as_repo_owner "git merge --ff-only '$target' && test \"\$(git rev-parse HEAD)\" = '$target'"
+    else
+        run_as_repo_owner "git pull --ff-only"
+    fi
 
     stage="installing backend dependencies"
     echo "==> Installing backend dependencies"

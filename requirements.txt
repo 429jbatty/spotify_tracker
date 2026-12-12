@@ -5,7 +5,8 @@ python-dateutil
 unidecode
 rapidfuzz
 musicbrainzngs
-fastapi
+fastapi==0.136.0
+starlette==1.0.0
 uvicorn
 httpx
 sqlalchemy
