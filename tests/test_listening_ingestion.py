@@ -10,7 +10,7 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import UUID, uuid5
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import httpx
 
@@ -99,7 +99,9 @@ class ListeningIngestionFixture(ListeningPersistenceFixture):
     def archive(self, rows, *, member="Streaming_History_Audio_2026.json"):
         output = BytesIO()
         with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
-            archive.writestr(member, json.dumps(rows))
+            entry = ZipInfo(member, date_time=(2020, 1, 1, 0, 0, 0))
+            entry.compress_type = ZIP_DEFLATED
+            archive.writestr(entry, json.dumps(rows))
         return output.getvalue()
 
     def queue_zip(self, rows, *, profile=None, member="Streaming_History_Audio_2026.json"):
