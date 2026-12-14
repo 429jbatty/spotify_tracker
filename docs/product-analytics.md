@@ -46,10 +46,10 @@ cohort outcomes and counts. It omits application IDs and raw property JSON.
 1. Install `frser-sqlite-datasource` on the private Grafana host. Configure
    a SQLite datasource with UID `albumary-product`, the local report path,
    `pathOptions: mode=ro` and `attachLimit: 0`. Grant Grafana read access only.
-2. Schedule the export and transfer every 15 minutes using the deployment
-   host's scheduler. Transfer only the report over SSH to a temporary path on
-   the Grafana filesystem and rename after success. Keep the last good report
-   if a run fails. Restrict dashboard and datasource access to trusted viewers.
+2. The homelab's Proxmox host runs `albumary-product-report.timer` every
+   15 minutes. It uses `pct` to export from CT 105 and replace the report in
+   CT 108 after validation. The last good file survives failures. See
+   `server-admin/notes/monitoring-runbook.md` for installation and recovery.
 3. Import [the dashboard](../deploy/observability/grafana/dashboards/albumary-product.json)
    or provision it alongside the operations dashboard. Verify the UTC update
    timestamp advances and the example label is absent. The Loki pipeline is unchanged.
