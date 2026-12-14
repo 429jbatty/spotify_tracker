@@ -1,5 +1,6 @@
 """Owner-authorized lifecycle and safe status for guided ListenBrainz sync."""
 
+from backend.app.database.repositories.product_events import record
 from backend.app.clients import listenbrainz
 from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository, SourceConflict, SourceSnapshot
 from backend.app.database.repositories.listening.transaction import listening_write
@@ -66,6 +67,8 @@ def connect_owned(profile, *, token, open_session):
                 user.id, PROVIDER, username, now_us=now_us,
                 activation_checkpoint=ListenBrainzCheckpoint.activated_at(now_us).stored(),
             )
+            record(session, "tracking_connected", user_id=user.id, account_id=profile.actor_account_id,
+                   now_us=now_us, source_id=source.id)
         set_fields(source_id=source.id)
         return _status(session, source)
 

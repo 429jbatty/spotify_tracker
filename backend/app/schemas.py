@@ -2,7 +2,7 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import UUID4, BaseModel, ConfigDict, Field, SecretStr
 
 
 class HealthResponse(BaseModel):
@@ -552,3 +552,15 @@ class ImportSessionLogEntry(BaseModel):
     total: int | None = None
     elapsed_seconds: float | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class LandingView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    visitor_id: UUID4
+    referrer_domain: str | None = Field(None, max_length=253, pattern=r"^[a-zA-Z0-9.-]+$")
+    utm_source: str | None = Field(None, max_length=64, pattern=r"^[a-zA-Z0-9._ -]+$")
+
+
+class SectionView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    section: Literal["discovery", "library", "releases", "connections"]

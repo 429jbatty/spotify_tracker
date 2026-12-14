@@ -5,6 +5,7 @@ from time import monotonic
 
 import structlog
 
+from backend.app.database.repositories.product_events import record
 from backend.app.authorization import AuthorizedProfile, ProfileAuthorityChanged
 from backend.app.clients import listenbrainz
 from backend.app.database.repositories.ingestion_source_repository import IngestionSourceRepository, SourceConflict, SourceSnapshot
@@ -195,6 +196,10 @@ class ListenBrainzPoll:
                         session, snapshot.source, AcquisitionBatch(prepared),
                         now_us=now_us, checkpoint=checkpoint.stored(),
                     )
+                    if staged.counts.get("accepted") and snapshot.owner_account_id is not None:
+                        record(session, "tracking_working", user_id=snapshot.source.user_id,
+                               account_id=snapshot.owner_account_id, now_us=now_us,
+                               key=f"first-play:{snapshot.owner_account_id}")
                 event_ids, counts = staged.current_event_ids, staged.counts
                 checkpoint = ListenBrainzCheckpoint(**staged.snapshot.checkpoint)
                 set_fields(checkpoint_committed=True)

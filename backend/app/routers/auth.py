@@ -1,8 +1,9 @@
 from urllib.parse import urlencode
+from uuid import UUID
 
 import structlog
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, Header, Query, Response, status
 from fastapi.responses import RedirectResponse
 
 from backend.app.config import get_settings
@@ -15,8 +16,10 @@ logger = structlog.get_logger(__name__)
 
 
 @router.get("/google/start", response_model=GoogleAuthorizeResponse)
-def start_google_sign_in(session: AppSession) -> GoogleAuthorizeResponse:
-    url = auth_operations.begin_google_sign_in(session, settings=get_settings())
+def start_google_sign_in(session: AppSession, x_visitor_id: UUID | None = Header(None)) -> GoogleAuthorizeResponse:
+    url = auth_operations.begin_google_sign_in(
+        session, settings=get_settings(), visitor_id=str(x_visitor_id) if x_visitor_id else None,
+    )
     return GoogleAuthorizeResponse(authorize_url=url)
 
 
