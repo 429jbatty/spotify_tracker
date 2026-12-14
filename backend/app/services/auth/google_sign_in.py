@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
+from backend.app.database.repositories.product_events import record
 from backend.app.clients import google_auth
 from backend.app.config import Settings
 from backend.app.database.engine import SessionFactory
@@ -17,12 +18,12 @@ from .sessions import stage_session, token_hash, utc_now
 GOOGLE_STATE_TTL = timedelta(minutes=10)
 
 
-def begin_google_sign_in(session: Session, *, settings: Settings) -> str:
+def begin_google_sign_in(session: Session, *, settings: Settings, visitor_id: str | None = None) -> str:
     _require_configuration(settings)
     state = secrets.token_urlsafe(32)
     url = google_auth.authorization_url(settings, state)
     with session.begin():
-        AccountRepository(session).stage_google_state(token_hash(state), utc_now())
+        AccountRepository(session).stage_google_state(token_hash(state), utc_now(), visitor_id)
     return url
 
 
@@ -35,7 +36,7 @@ def complete_google_sign_in(
     sessions: SessionFactory, *, code: str, state: str, settings: Settings,
 ) -> tuple[int, str]:
     _require_configuration(settings)
-    created_at = _take_state(sessions, state)
+    created_at, visitor_id = _take_state(sessions, state) or (None, None)
     if created_at is None or datetime.fromisoformat(created_at) + GOOGLE_STATE_TTL < datetime.now(timezone.utc):
         raise AuthRejected(
             "invalid_or_expired", "Google sign-in request is invalid or expired. Try again.",
@@ -56,6 +57,7 @@ def complete_google_sign_in(
                 account = repository.create_account(
                     email=identity.email, google_subject=identity.subject, created_at=utc_now(),
                 )
+                record(session, "account_created", account_id=account.id, visitor_id=visitor_id)
             elif account.google_subject is not None:
                 raise AuthRejected(
                     "identity_conflict", "This Google email belongs to a different account identity.",
@@ -67,7 +69,7 @@ def complete_google_sign_in(
     return account_id, bearer
 
 
-def _take_state(sessions: SessionFactory, state: str) -> str | None:
+def _take_state(sessions: SessionFactory, state: str) -> tuple[str, str | None] | None:
     with sessions() as session, session.begin():
         begin_write(session)
         return AccountRepository(session).take_google_state(token_hash(state))

@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from sqlalchemy import func, or_, select, update
 
+from backend.app.database.repositories.product_events import record_import
 from backend.app.database.listening_validation import integer, nonblank, object_json
 from backend.app.database.models.listening import IngestionSource, ListeningImportLog
 from .listening.transaction import require_write
@@ -307,6 +308,8 @@ class IngestionSourceRepository:
             checkpoint_json=object_json(checkpoint) if checkpoint is not None else None)
         self.session.add(row)
         self.session.flush()
+        if kind == "import":
+            record_import(self.session, row)
         return row
 
     def checkpoint(self, user_id, source_id, *, incarnation, generation, expected_checkpoint,
@@ -366,7 +369,10 @@ class IngestionSourceRepository:
         if result.rowcount != 1:
             raise SourceConflict("Stale source generation")
         self.session.flush()
-        return self.require(user_id, source_id)
+        saved = self.require(user_id, source_id)
+        if import_status in ("completed", "failed"):
+            record_import(self.session, saved, finished=True)
+        return saved
 
     @staticmethod
     def public_origin(row):

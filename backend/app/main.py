@@ -20,6 +20,7 @@ from backend.app.routers import (
     health,
     imports,
     listenbrainz,
+    product,
     public,
     spotify,
 )
@@ -74,6 +75,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router, prefix=settings.api_prefix)
     app.include_router(credit_intelligence.router, prefix=settings.api_prefix)
     app.include_router(imports.router, prefix=settings.api_prefix)
+    app.include_router(product.router, prefix=settings.api_prefix)
     app.include_router(public.router, prefix=settings.api_prefix)
     app.include_router(users.router, prefix=settings.api_prefix)
     app.include_router(spotify.router, prefix=settings.api_prefix)

@@ -62,3 +62,7 @@ backfill-artwork:
 
 deploy:
 	./deploy/deploy.sh
+
+.PHONY: product-demo
+product-demo:
+	./scripts/product/dev.sh

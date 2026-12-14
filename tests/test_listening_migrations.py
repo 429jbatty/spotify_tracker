@@ -92,6 +92,9 @@ class ListeningMigrationTests(unittest.TestCase):
             guards = dict(c.exec_driver_sql("SELECT name,sql FROM sqlite_master WHERE type='trigger' "
                                            "AND name!='listening_membership_origin'").all())
         before = snapshot()
+        before["product_events"] = []
+        for state in before["google_oauth_states"]:
+            state["visitor_id"] = None
         initialize_database(self.engine)
         self.assertEqual(snapshot(), before)
         initialize_database(self.engine)

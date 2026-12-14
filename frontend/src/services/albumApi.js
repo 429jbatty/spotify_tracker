@@ -1,3 +1,5 @@
+import { visitorId, landingDetails } from "./productVisitor";
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api";
 const AUTH_SESSION_STORAGE_KEY = "spotify_tracker_auth_session";
 const MANUAL_ALBUM_CREATE_TIMEOUT_MS = 12_000;
@@ -123,7 +125,22 @@ export async function createUser(payload) {
 }
 
 export async function beginGoogleSignIn() {
-  return requestJson("/auth/google/start");
+  const id = visitorId();
+  return requestJson("/auth/google/start", { headers: id ? { "X-Visitor-Id": id } : {} });
+}
+
+export async function recordLanding() {
+  if (localStorage.getItem(AUTH_SESSION_STORAGE_KEY)) return;
+  const details = landingDetails();
+  if (details.visitor_id) {
+    await requestJson("/product/landing", { method: "POST", body: JSON.stringify(details) });
+  }
+}
+
+export async function recordSection(slug, section) {
+  await requestJson(`${profileApiPath(slug)}/product/view`, {
+    method: "POST", body: JSON.stringify({ section }),
+  });
 }
 
 export function storeGoogleSessionFromFragment(fragment = window.location.hash) {

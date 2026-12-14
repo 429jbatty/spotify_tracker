@@ -1,0 +1,878 @@
+{
+  "title": "Albumary · Product analytics",
+  "uid": "albumary-product",
+  "schemaVersion": 40,
+  "timezone": "utc",
+  "refresh": "5m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "tags": [
+    "albumary",
+    "product"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "",
+      "type": "stat",
+      "description": "",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 2
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT CASE example WHEN 1 THEN 'EXAMPLE DATA   /   ' ELSE '' END || 'UTC    •    Updated ' || datetime(as_of,'unixepoch') || '    •    Rates use windows ending in the selected period' AS snapshot FROM report",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": true
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "text": {
+          "valueSize": 14
+        }
+      },
+      "transparent": true
+    },
+    {
+      "id": 2,
+      "title": "Unique visitors",
+      "type": "stat",
+      "description": "Distinct anonymous browsers on the landing page.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 2,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT count(distinct browser) AS value FROM visits WHERE (visited) >= $__from / 1000 AND (visited) < min($__to / 1000, (SELECT as_of FROM report))",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "light-blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "title": "New accounts",
+      "type": "stat",
+      "description": "Organic signups. Excludes prebound profiles.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 3,
+        "y": 2,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT count(*) AS value FROM cohorts WHERE (joined) >= $__from / 1000 AND (joined) < min($__to / 1000, (SELECT as_of FROM report))",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "light-blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "title": "Conversion",
+      "type": "stat",
+      "description": "First-time visitors signing up within seven days.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 2,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT 100.0*avg(converted) AS value FROM acquisition WHERE (arrived+7*86400) >= $__from / 1000 AND (arrived+7*86400) < min($__to / 1000, (SELECT as_of FROM report))",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 5,
+      "title": "Activated · 24h",
+      "type": "stat",
+      "description": "Signups with a completed album added within 24 hours.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 9,
+        "y": 2,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT 100.0*avg(activated IS NOT NULL) AS value FROM cohorts WHERE (joined+86400) >= $__from / 1000 AND (joined+86400) < min($__to / 1000, (SELECT as_of FROM report))",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 6,
+      "title": "Connected",
+      "type": "stat",
+      "description": "Signups connecting ListenBrainz in their first week.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 2,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT 100.0*avg(connected) AS value FROM cohorts WHERE (joined+7*86400) >= $__from / 1000 AND (joined+7*86400) < min($__to / 1000, (SELECT as_of FROM report))",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 7,
+      "title": "Plays synced",
+      "type": "stat",
+      "description": "Signups with accepted Spotify plays via ListenBrainz in their first week.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 15,
+        "y": 2,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT 100.0*avg(working) AS value FROM cohorts WHERE (joined+7*86400) >= $__from / 1000 AND (joined+7*86400) < min($__to / 1000, (SELECT as_of FROM report))",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 8,
+      "title": "Day 7 return",
+      "type": "stat",
+      "description": "Activated accounts visiting their own profile on days 6–8 after activation.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 2,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT 100.0*avg(d7) AS value FROM cohorts WHERE (activated+9*86400) >= $__from / 1000 AND (activated+9*86400) < min($__to / 1000, (SELECT as_of FROM report))",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 9,
+      "title": "Day 30 return",
+      "type": "stat",
+      "description": "Activated accounts visiting their own profile on days 28–32 after activation.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 21,
+        "y": 2,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT 100.0*avg(d30) AS value FROM cohorts WHERE (activated+33*86400) >= $__from / 1000 AND (activated+33*86400) < min($__to / 1000, (SELECT as_of FROM report))",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 10,
+      "title": "Daily reach  /  visitors and signups",
+      "type": "timeseries",
+      "description": "",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 14,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "WITH activity AS (\n SELECT visited AS t, browser FROM visits UNION ALL SELECT joined,NULL FROM cohorts\n) SELECT t/86400*86400 AS time, count(distinct browser) AS Visitors, sum(browser IS NULL) AS Signups\nFROM activity WHERE (t) >= $__from / 1000 AND (t) < min($__to / 1000, (SELECT as_of FROM report)) GROUP BY 1 ORDER BY 1",
+          "queryType": "timeSeries",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 13,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "lineInterpolation": "smooth"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "title": "Feature adoption  /  first week after activation",
+      "type": "bargauge",
+      "description": "Percent of activated accounts visiting each section within seven days. Only owner views count.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 6,
+        "w": 10,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT CASE section WHEN 'releases' THEN 'Release Dates' ELSE upper(substr(section,1,1))||substr(section,2) END AS Section,\n100.0*avg(views>0) AS Adoption FROM sections WHERE (activated+7*86400) >= $__from / 1000 AND (activated+7*86400) < min($__to / 1000, (SELECT as_of FROM report)) GROUP BY section ORDER BY 2 DESC",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "light-blue"
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "values": true,
+          "fields": "",
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "id": 12,
+      "title": "First touch  /  seven-day signup conversion",
+      "type": "table",
+      "description": "",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT channel AS Source,count(*) AS Visitors,sum(converted) AS Signups,100.0*avg(converted) AS Conversion\nFROM acquisition WHERE (arrived+7*86400) >= $__from / 1000 AND (arrived+7*86400) < min($__to / 1000, (SELECT as_of FROM report)) GROUP BY channel ORDER BY 2 DESC",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          },
+          "custom": {
+            "minWidth": 82
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/Conversion/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {}
+    },
+    {
+      "id": 13,
+      "title": "Automatic tracking  /  retention by setup",
+      "type": "table",
+      "description": "Grouped by connection during the first seven days after signup. User counts are eligible denominators.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "WITH windows AS (\nSELECT CASE WHEN connected THEN 'Connected' ELSE 'No setup' END AS setup,\nCASE WHEN (activated+9*86400) >= $__from / 1000 AND (activated+9*86400) < min($__to / 1000, (SELECT as_of FROM report)) THEN d7 END AS early,\nCASE WHEN (activated+33*86400) >= $__from / 1000 AND (activated+33*86400) < min($__to / 1000, (SELECT as_of FROM report)) THEN d30 END AS late FROM cohorts\n) SELECT setup AS ListenBrainz,count(early) AS \"D7 users\",100.0*avg(early) AS \"Day 7\",count(late) AS \"D30 users\",100.0*avg(late) AS \"Day 30\"\nFROM windows WHERE early IS NOT NULL OR late IS NOT NULL GROUP BY setup",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          },
+          "custom": {
+            "minWidth": 82
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^Day /"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {}
+    },
+    {
+      "id": 14,
+      "title": "Weekly activation cohorts  /  completed signup windows",
+      "type": "table",
+      "description": "Signup weeks (UTC Mondays) with 24h windows closing in range. Returns use only mature activated accounts. A dash means no eligible users.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 15,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT date(joined,'unixepoch','-6 days','weekday 1') AS \"Week of\", count(*) AS Signups,\nsum(activated IS NOT NULL) AS Activated, 100.0*avg(activated IS NOT NULL) AS Activation,\nround(avg(minutes)) AS \"Avg min\",100.0*avg(CASE WHEN activated+9*86400<=min($__to/1000,as_of) THEN d7 END) AS \"Day 7\",\n100.0*avg(CASE WHEN activated+33*86400<=min($__to/1000,as_of) THEN d30 END) AS \"Day 30\"\nFROM cohorts CROSS JOIN report WHERE (joined+86400) >= $__from / 1000 AND (joined+86400) < min($__to / 1000, (SELECT as_of FROM report)) GROUP BY 1 ORDER BY 1 DESC",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          },
+          "custom": {
+            "minWidth": 82
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(Activation|Day )/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {}
+    },
+    {
+      "id": 15,
+      "title": "Import results  /  acquisition only",
+      "type": "table",
+      "description": "Listens credited to this source as of export. Mixed-source listens can contribute to multiple imports.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 15,
+        "y": 22,
+        "w": 9,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT source AS Source,count(*) AS Finished,sum(success) AS Success, sum(plays) AS Plays, sum(albums) AS Listens\nFROM imports WHERE (finished) >= $__from / 1000 AND (finished) < min($__to / 1000, (SELECT as_of FROM report)) GROUP BY source",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          },
+          "custom": {
+            "minWidth": 82
+          }
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 16,
+      "title": "Getting started  /  first 24 hours",
+      "type": "table",
+      "description": "Counts of distinct accounts. Importing is optional.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "albumary-product"
+      },
+      "gridPos": {
+        "x": 15,
+        "y": 27,
+        "w": 9,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "albumary-product"
+          },
+          "rawQueryText": "SELECT count(*) AS Signups,sum(profile) AS Profiles,sum(started) AS \"Tried import\",sum(activated IS NOT NULL) AS Activated\nFROM cohorts WHERE (joined+86400) >= $__from / 1000 AND (joined+86400) < min($__to / 1000, (SELECT as_of FROM report))",
+          "queryType": "table",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          },
+          "custom": {
+            "minWidth": 82
+          }
+        },
+        "overrides": []
+      },
+      "options": {}
+    }
+  ]
+}
