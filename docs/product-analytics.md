@@ -13,7 +13,7 @@ Migration 0007 adds `product_events` and an optional visitor ID on Google OAuth
 state. A random first-party UUID in browser storage links landing views to
 organic account creation. Clearing storage or changing browsers splits identity.
 The first landing determines attribution, preferring UTM source over external
-referrer hostname and falling back to direct. These labels are untrusted.
+referrer hostname and falling back to **Direct / Unknown**. These labels are untrusted.
 Landing counts can include bots and exclude blocked telemetry. No fingerprinting,
 full URLs, OAuth tokens, emails, or track metadata are needed.
 
@@ -64,6 +64,13 @@ as failures. A dash means no eligible users. All durations are elapsed UTC time.
 - Conversion counts first-time browsers creating an account within seven days.
   Repeat visitors and signups without attribution explain differences from
   dividing the two headline totals.
+- The first-touch breakdown attributes an account to its browser’s first source
+  only if signup occurred within seven days of that landing. Missing referrer
+  and UTM labels appear as **Direct / Unknown**. Accounts without a matching
+  landing still count in overall metrics. A shared browser converts once,
+  while each attributed account can activate and return independently.
+  Each column uses its own window ending in the selected period, so the
+  activation and day-30 rates can describe earlier signups in the same channel.
 - Activation requires an album listen added within 24 hours of signup, even
   if its listening date was years earlier. A successful import alone is insufficient.
   Import results count credited listens as of export, including later resolution.

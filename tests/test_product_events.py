@@ -117,7 +117,37 @@ class ProductReportTests(unittest.TestCase):
                 for panel in json.loads(dashboard.read_text())["panels"]:
                     sql = panel["targets"][0]["rawQueryText"]
                     values[panel["title"]] = report.execute(sql, {"__from": 0, "__to": now * 1000}).fetchall()
-                self.assertEqual(values["Activated · 24h"], [(50.0,)])
-                self.assertEqual(values["Unique visitors"], [(2,)])
-                self.assertEqual(values["New accounts"], [(3,)])
+                self.assertEqual(values["Acquisition"], [(2, 3)])
+                self.assertEqual(values["Onboarding"], [(50.0, 50.0)])
+                self.assertEqual(values["Retention"], [(100.0, 0.0)])
+                self.assertEqual(values["Automatic tracking"], [(0.0, 0.0)])
+                self.assertEqual(values["First touch  /  acquisition and retention"],
+                                 [("blog", 2, 1, 50.0, 100.0, 0.0)])
+            report.close()
+
+    def test_source_rates_follow_separate_maturity_windows(self):
+        day = 86400
+        with tempfile.TemporaryDirectory() as directory:
+            source, target = (Path(directory) / name for name in ("source", "target"))
+            with sqlite3.connect(source) as db:
+                db.execute("CREATE TABLE product_events(event_name, occurred_at_us, visitor_id, account_id, properties_json)")
+                for actor, start in [(1, 1), (2, 28), (3, 34)]:
+                    for name, offset in [("landing_page_viewed", 0), ("account_created", 1),
+                                         ("album_logged", 2), ("page_viewed", 30 * day)]:
+                        if actor != 1 and offset > 1:
+                            continue
+                        db.execute("INSERT INTO product_events VALUES(?,?,?,?,?)",
+                                   (name, (start * day + offset) * 1000000, str(actor),
+                                    None if offset == 0 else actor, "{}"))
+            db.close()
+            export(source, target, now=35 * day)
+            panels = json.loads(Path("deploy/observability/grafana/dashboards/albumary-product.json").read_text())["panels"]
+            query = next(p["targets"][0]["rawQueryText"] for p in panels if p["title"].startswith("First touch"))
+            with sqlite3.connect(target) as report:
+                def results(start, end):
+                    return report.execute(query, {"__from": start * day * 1000, "__to": end * day * 1000}).fetchall()
+
+                self.assertEqual(results(0, 40), [("Direct / Unknown", 1, 1, 100.0, 50.0, 100.0)])
+                self.assertEqual(results(33, 35), [("Direct / Unknown", 0, 0, None, None, 100.0)])
+                self.assertEqual(results(0, 10), [("Direct / Unknown", 1, 1, 100.0, 100.0, None)])
             report.close()

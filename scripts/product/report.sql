@@ -15,7 +15,8 @@ CREATE INDEX temp.by_visitor ON facts(visitor,event,t);
 
 CREATE TEMP TABLE arrivals AS
 SELECT visitor, min(t) AS first_at,
-       lower(coalesce(json_extract(props,'$.utm_source'),json_extract(props,'$.referrer_domain'),'direct')) AS channel
+       coalesce(lower(coalesce(json_extract(props,'$.utm_source'),json_extract(props,'$.referrer_domain'))),
+                'Direct / Unknown') AS channel
 FROM facts WHERE event='landing_page_viewed' GROUP BY visitor;
 
 -- Surrogate keys let Grafana count distinct browsers across arbitrary ranges.
@@ -28,10 +29,15 @@ SELECT first_at/1000000 AS arrived, channel, EXISTS(
     AND t>=first_at AND t<first_at+7*86400000000
 ) AS converted FROM arrivals a;
 
+-- Keep attribution account-scoped after signup. A shared browser still converts once.
+CREATE UNIQUE INDEX temp.first_touch ON arrivals(visitor);
 CREATE TEMP TABLE starts AS
-SELECT actor, min(t) AS signup FROM facts WHERE event='account_created' GROUP BY actor;
+SELECT actor, min(t) AS signup, channel
+FROM facts f LEFT JOIN arrivals a ON f.visitor=a.visitor
+  AND t>=first_at AND t<first_at+7*86400000000
+WHERE event='account_created' GROUP BY actor;
 CREATE TEMP TABLE milestones AS
-SELECT s.actor, signup,
+SELECT s.actor, signup, channel,
        min(CASE WHEN event='album_logged' AND t<signup+86400000000 THEN t END) AS activation,
        max(event='profile_created' AND t<signup+86400000000) AS profile,
        max(event='import_started' AND t<signup+86400000000) AS started,
@@ -40,7 +46,7 @@ SELECT s.actor, signup,
 FROM starts s JOIN facts f ON s.actor=f.actor AND t>=signup GROUP BY s.actor;
 
 CREATE TABLE cohorts AS
-SELECT signup/1000000 AS joined, profile, started, activation/1000000 AS activated,
+SELECT signup/1000000 AS joined, channel, profile, started, activation/1000000 AS activated,
        (activation-signup)/60000000.0 AS minutes, connected, working,
        max(CASE WHEN t>=activation+6*86400000000 AND t<activation+9*86400000000 THEN 1 ELSE 0 END) AS d7,
        max(CASE WHEN t>=activation+28*86400000000 AND t<activation+33*86400000000 THEN 1 ELSE 0 END) AS d30

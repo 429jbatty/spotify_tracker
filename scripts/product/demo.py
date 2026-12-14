@@ -26,7 +26,7 @@ def seed(db, now):
         for _ in range(rng.randint(13, 36)):
             visitor += 1
             start = now - day * DAY - rng.randrange(DAY)
-            channel = rng.choice(["reddit", "reddit", "google", "newsletter", "direct", "bsky.app"])
+            channel = rng.choice(["reddit", "reddit", "google", "newsletter", None, "bsky.app"])
             emit("landing_page_viewed", start, visitor=visitor, utm_source=channel)
             if rng.random() > (0.32 if channel == "newsletter" else 0.21):
                 continue
