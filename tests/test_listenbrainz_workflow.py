@@ -12,6 +12,7 @@ from structlog.testing import capture_logs
 
 from backend.app.authorization import ProfileAuthorityChanged
 from backend.app.clients import listenbrainz
+from backend.app.database.models import product_events
 from backend.app.database.models.listening import IngestionSource
 from backend.app.database.repositories.account_repository import AccountRepository
 from backend.app.database.repositories.ingestion_source_repository import SourceConflict
@@ -77,6 +78,10 @@ class ListenBrainzLifecycleTests(ListenBrainzWorkflowFixture):
         self.rows.append(history_play(START + 5, "During ordinary downtime"))
         self.assertEqual(self.sync().accepted_plays, 1)
         self.assertEqual([row.listened_at_us // SECOND_US for row in self.events()], [START + 1, START + 5])
+
+        with self.sessions() as session:
+            self.assertEqual(session.scalars(select(product_events.c.event_name).order_by(product_events.c.id)).all(),
+                             ["tracking_connected", "tracking_working"])
 
     def test_reconnect_and_switch_back_each_exclude_the_disconnected_period(self):
         self.link()

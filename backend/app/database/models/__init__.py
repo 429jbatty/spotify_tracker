@@ -9,6 +9,7 @@ from .authentication import (
     SpotifyOAuthState,
 )
 from .base import Base
+from .product import product_events
 from .spotify import UserSpotifyCredentials
 from .users import User, UserAppState
 from . import listening as listening
@@ -16,5 +17,5 @@ from . import listening as listening
 __all__ = [
     "Account", "AccountSession", "AlbumCreditFact", "Base", "GoogleOAuthState",
     "ProfileOwnershipAssignment", "SpotifyOAuthState", "User", "UserAppState",
-    "UserSpotifyCredentials", "listening",
+    "UserSpotifyCredentials", "listening", "product_events",
 ]

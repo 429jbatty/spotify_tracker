@@ -45,6 +45,7 @@ class GoogleOAuthState(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     state_hash: Mapped[str] = mapped_column(String, unique=True, index=True)
     created_at: Mapped[str] = mapped_column(String, index=True)
+    visitor_id: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 class ProfileOwnershipAssignment(Base):

@@ -16,6 +16,13 @@ with the registered method/path pairs, including the Connections path converter.
 | `POST /auth/logout` | Special: session revocation | Session revocation and idempotent 204 for missing, invalid, and used tokens. | Verified |
 | `GET /auth/google/callback` | Special: OAuth state | Google state consumption, verified identity, and existing error and redirect responses. | Verified |
 
+### product.py
+
+| Route | Policy | Implemented behavior | Status |
+| --- | --- | --- | --- |
+| `POST /product/landing` | Public | Anonymous browser UUID and bounded acquisition labels only. | Verified |
+| `POST /users/{user_slug}/product/view` | Profile owner | One of four sections. Actor and profile come from the owner dependency. | Verified |
+
 ### credit_intelligence.py
 
 | Route | Policy | Implemented behavior | Status |

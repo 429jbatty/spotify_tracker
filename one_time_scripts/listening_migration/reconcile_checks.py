@@ -15,6 +15,8 @@ def fingerprint(connection, table, *, skip_tracking=False):
     digest = hashlib.sha256()
     for row in connection.execute('SELECT * FROM "' + table + '" ORDER BY ' + ','.join('"' + x + '"' for x in (pk or columns))):
         data = dict(zip(columns, row))
+        if table == "google_oauth_states" and data.get("visitor_id") is None:
+            data.pop("visitor_id", None)  # 0007 adds nullable attribution to existing states.
         if skip_tracking and data["key"] in TRACKING_KEYS:
             continue
         digest.update(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()); digest.update(b"\n")
@@ -35,7 +37,7 @@ def capture(path):
 def verify(path, before, expected=None):
     with sqlite3.connect(path) as c:
         c.row_factory = sqlite3.Row
-        assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0] in ("0005", "0006")
+        assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0] in ("0005", "0006", "0007")
         assert c.execute("PRAGMA integrity_check").fetchall()[0][0] == "ok"
         assert not c.execute("PRAGMA foreign_key_check").fetchall()
         for table, value in before["preserved"].items():

@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 
+from backend.app.database.repositories.product_events import record
 from backend.app.listening_rules import can_start, required_tracks
 
 from sqlalchemy import delete, select, update
@@ -182,6 +183,8 @@ class ListeningLibraryRepository:
         row = ListeningAlbumListen(user_id=self.user_id, album_id=album_id, listened_at_us=listened_at_us,
                                    source="manual", attempt_id=None, legacy_context_json=None)
         self.session.add(row); self.session.flush()
+        record(self.session, "album_logged", user_id=self.user_id, now_us=now_us,
+               method="manual", listen_id=row.id)
         return row
 
     def remove_listen(self, listen_id, *, now_us):
@@ -320,4 +323,7 @@ class ListeningLibraryRepository:
         listen = ListeningAlbumListen(user_id=self.user_id, album_id=row.album_id, source="automatic",
                                       listened_at_us=progress.crossing_us, attempt_id=row.id, legacy_context_json=None)
         self.session.add(listen); self.session.flush()
+        record(self.session, "album_logged", user_id=self.user_id, now_us=now_us,
+               method="automatic", listen_id=listen.id,
+               source_ids=sorted({event.ingestion_source_id for _, event in links}))
         return listen

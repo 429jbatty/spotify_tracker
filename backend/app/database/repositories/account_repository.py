@@ -8,10 +8,10 @@ class AccountRepository:
     def __init__(self, session: Session):
         self.session = session
 
-    def stage_google_state(self, state_hash: str, created_at: str) -> None:
-        self.session.add(GoogleOAuthState(state_hash=state_hash, created_at=created_at))
+    def stage_google_state(self, state_hash: str, created_at: str, visitor_id: str | None = None) -> None:
+        self.session.add(GoogleOAuthState(visitor_id=visitor_id, state_hash=state_hash, created_at=created_at))
 
-    def take_google_state(self, state_hash: str) -> str | None:
+    def take_google_state(self, state_hash: str) -> tuple[str, str | None] | None:
         """Stage consumption of a state. The caller must hold the write lock."""
         state = self.session.scalars(
             select(GoogleOAuthState).where(GoogleOAuthState.state_hash == state_hash)
@@ -19,7 +19,7 @@ class AccountRepository:
         if state is None:
             return None
         self.session.delete(state)
-        return state.created_at
+        return state.created_at, state.visitor_id
 
     def find_by_subject(self, subject: str) -> Account | None:
         return self.session.scalars(select(Account).where(Account.google_subject == subject)).first()

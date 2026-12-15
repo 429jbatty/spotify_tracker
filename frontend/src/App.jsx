@@ -1,3 +1,4 @@
+import useProductView from "./hooks/useProductView";
 import { useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState } from "react";
 import {
   Navigate,
@@ -115,6 +116,7 @@ function RootRoute() {
   const [searchParams, setSearchParams] = useSearchParams();
   const openCreateProfileAfterSignIn = searchParams.get("create_profile") === "1";
   const authError = searchParams.get("auth_error");
+  useProductView({ landing: !authError && !openCreateProfileAfterSignIn });
   useDocumentMetadata({
     title: "Albumary | Your album listening history",
     description: "Track album listens, revisit favorites, and explore the stories in your music library.",
@@ -179,6 +181,7 @@ function UserRoute({ view }) {
   const isOwner = Boolean(
     selectedUser && authenticatedAccount?.profiles?.some(({ slug }) => slug === selectedUser.slug)
   );
+  useProductView({ slug: isOwner ? userSlug : null, section: view });
   const profileName = selectedUser?.display_name || userSlug;
   const viewName = {
     [PROFILE_ROUTES.discovery]: "Discovery",

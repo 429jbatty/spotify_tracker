@@ -1,4 +1,5 @@
 import os
+from uuid import uuid4
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -15,7 +16,7 @@ from google.auth.exceptions import TransportError
 from sqlalchemy import select
 
 from backend.app.clients import google_auth
-from backend.app.database.models import Account, AccountSession, GoogleOAuthState
+from backend.app.database.models import Account, AccountSession, GoogleOAuthState, product_events
 from backend.app.main import create_app
 from backend.app.services.auth import google_sign_in
 from tests.google_account_fixture import create_google_account, stage_google_session
@@ -57,6 +58,21 @@ class GoogleAuthCallbackApiTests(unittest.TestCase):
             google_auth.id_token, "verify_oauth2_token", return_value=claims,
         ):
             yield
+
+    def test_oauth_preserves_visitor_only_on_initial_signup(self):
+        visitor = str(uuid4())
+        with tempfile.TemporaryDirectory() as temp_dir, self._google_identity():
+            client, sessions = self._client(temp_dir)
+            for browser in (visitor, str(uuid4())):
+                response = client.get("/api/auth/google/start", headers={"X-Visitor-Id": browser})
+                state = parse_qs(urlsplit(response.json()["authorize_url"]).query)["state"][0]
+                result = client.get("/api/auth/google/callback", params={"code": "code", "state": state},
+                                    follow_redirects=False)
+                self.assertIn("session_token", result.headers["location"])
+            with sessions() as session:
+                signup = session.execute(select(product_events)).one()
+                self.assertEqual((signup.event_name, signup.visitor_id), ("account_created", visitor))
+                self.assertEqual(signup.account_id, session.scalar(select(Account.id)))
 
     def test_cancelled_google_sign_in_returns_to_the_app_and_consumes_state(self):
         with tempfile.TemporaryDirectory() as temp_dir:

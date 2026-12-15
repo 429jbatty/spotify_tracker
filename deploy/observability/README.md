@@ -187,3 +187,5 @@ or a separately configured journal collector.
 - Restart Alloy and Loki individually, check the app API and timer remain healthy, and verify fresh messages arrive. Reboot the observability guest during an appropriate window to verify autostart and persistence. Journal retention and finite retry buffers limit outage recovery.
 - Inspect `journalctl -u alloy`, `journalctl -u loki`, `df -h`, and memory use. Review Loki Compactor logs and metrics; retention deletion is delayed and does not immediately reclaim disk.
 - Update packages manually with APT, review release notes and config changes, validate the configs, and restart affected services. Reapply repository-managed config and local allowlist changes when updating. Back up or export Grafana settings separately if they become valuable; log history is not backed up by this setup.
+
+See [product analytics](../../docs/product-analytics.md) for the separate SQLite reporting dashboard and local example.

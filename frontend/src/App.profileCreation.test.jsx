@@ -18,6 +18,8 @@ import {
 
 vi.mock("./services/albumApi", () => ({
   createUser: vi.fn(),
+  recordLanding: vi.fn().mockResolvedValue(),
+  recordSection: vi.fn().mockResolvedValue(),
   disconnectSpotify: vi.fn(),
   fetchAlbumState: vi.fn(),
   fetchSpotifyStatus: vi.fn(),

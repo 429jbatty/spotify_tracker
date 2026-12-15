@@ -2,6 +2,7 @@
 
 from sqlalchemy.orm import Session
 
+from backend.app.database.repositories.product_events import record
 from backend.app.database.repositories.account_repository import AccountRepository
 from backend.app.database.transactions import begin_write
 
@@ -62,4 +63,5 @@ def create_owned_profile(
     with session.begin():
         begin_write(session)
         user = stage_owned_profile(session, account_id=account.id, slug=slug, display_name=display_name)
+        record(session, "profile_created", user_id=user.id, account_id=account.id)
         return {"id": user.id, "slug": user.slug, "display_name": user.display_name, "is_active": user.is_active}
