@@ -11,6 +11,10 @@ const FOOTER_TOPICS = [
       ["Your account", "Albumary uses your Google account ID and email to sign you in and connect you to your profile."],
       ["Your library", "Your profile name, album listens, dates, ratings, tags and notes can appear publicly. Recent listens may also appear on the home page."],
       ["Listening history", "When you import history or connect a listening service, Albumary stores listening events to identify completed albums and build your library."],
+      [
+        "Usage analytics",
+        "Albumary stores a random ID in your browser to measure landing page visits and how people find the site, such as through a campaign or referring website. If you sign up, Albumary can link those visits to your account. Albumary also records usage events such as profile creation, visits to your own profile sections, imports, service connections, and listens added to your library to understand how people use the app.",
+      ],
     ],
   },
   {
