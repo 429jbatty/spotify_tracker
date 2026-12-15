@@ -54,11 +54,35 @@ class MetadataRefreshTests(AuthorizationFixture):
         self.assertEqual(len(album["listens"]), 1)
         self.assertEqual(album["image_url"], f"https://coverartarchive.org/release/{STANDARD}/front-500")
 
-    def test_conflicting_refresh_preserves_a_private_album_and_its_listens(self):
+    def _create_private_album(self):
         with patch("backend.app.services.library.entrypoints.prepare_manual_metadata", return_value=None):
-            created = self.client.post("/api/users/listener/albums", headers=self.listener_headers, json={
+            response = self.client.post("/api/users/listener/albums", headers=self.listener_headers, json={
                 "artist": "Artist", "name": "Record", "listen_date": "2025-02-01",
-            }).json()
+            })
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
+
+    def test_private_refresh_distinguishes_incomplete_lookup_from_no_unique_match(self):
+        created = self._create_private_album()
+        self.assertIsNone(created["release_group_mbid"])
+        self.assertEqual(len(created["listens"]), 1)
+        with patch("backend.app.services.metadata.refresh.find_manual_metadata",
+                   side_effect=[mb.MetadataUnavailable("secret-url"), None]):
+            incomplete = self._refresh(created["id"])
+            unmatched = self._refresh(created["id"])
+
+        self.assertEqual(incomplete.status_code, 502)
+        self.assertEqual(incomplete.json()["detail"],
+                         "Couldn’t complete the MusicBrainz lookup. Your album and listens are unchanged. Try again later.")
+        self.assertEqual(unmatched.status_code, 502)
+        self.assertEqual(unmatched.json()["detail"],
+                         "No unique MusicBrainz match found. Check the artist and album title.")
+        with self.sessions() as session:
+            self.assertIsNone(session.get(ListeningAlbum, created["id"]).release_group_mbid)
+            self.assertEqual(session.get(ListeningAlbumListen, created["listens"][0]["id"]).album_id, created["id"])
+
+    def test_conflicting_refresh_preserves_a_private_album_and_its_listens(self):
+        created = self._create_private_album()
         existing = self._seed()
         self._refresh_contexts.enter_context(patch.object(entrypoints, "require_operator_profile", wraps=entrypoints.require_operator_profile))
         with patch("backend.app.services.metadata.refresh.find_manual_metadata",

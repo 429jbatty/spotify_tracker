@@ -160,11 +160,11 @@ function AlbumCreateDialog({
       });
       await refreshAlbumState(onDataChanged);
       handleOpenChange(false);
-      if (createdAlbum?.source === "manual") {
+      if (createdAlbum?.id && !createdAlbum.release_group_mbid) {
         toast({
-          title: "Album added without automatic metadata",
+          title: "Album saved.",
           description:
-            "It is safely in your Library. Open it and choose Refresh metadata to try again.",
+            "This album isn’t linked to MusicBrainz yet. Open it later and choose Refresh metadata to try again.",
         });
       }
     } catch (err) {

@@ -159,7 +159,9 @@ def refresh_selection(
                     context = AlbumContext(selection.title, selection.artist, True, spotify_album=spotify_album)
                     prepared = find_manual_metadata(facts, context, now_us)
                     if prepared is None:
-                        raise NoMetadataError("MusicBrainz could not uniquely identify this album.")
+                        raise NoMetadataError(
+                            "No unique MusicBrainz match found. Check the artist and album title."
+                        )
                     group, reference, release = prepared
                     dependencies = facts.dependencies()
                 else:
@@ -195,7 +197,9 @@ def refresh_selection(
     except (mb.MetadataUnavailable, LookupDeferred) as exc:
         current_operation().outcome = "deferred"
         log_refresh_failure(target.album_key, exc, album_id=target.album_id)
-        raise RefreshUnavailable("MusicBrainz could not provide a complete album lookup.") from None
+        raise RefreshUnavailable(
+            "Couldn’t complete the MusicBrainz lookup. Your album and listens are unchanged. Try again later."
+        ) from None
     except Exception as exc:
         if isinstance(exc, (AlbumChanged, ProfileAuthorityChanged)):
             current_operation().outcome = "conflict"
