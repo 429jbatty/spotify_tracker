@@ -8,21 +8,25 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import {
+  connectListenBrainz,
   createUser,
   fetchAlbumState,
   fetchCurrentAccount,
+  fetchListenBrainzStatus,
   fetchSpotifyStatus,
   fetchUsers,
   spotifyConnectUrl,
 } from "./services/albumApi";
 
 vi.mock("./services/albumApi", () => ({
+  connectListenBrainz: vi.fn(),
   createUser: vi.fn(),
   recordLanding: vi.fn().mockResolvedValue(),
   recordSection: vi.fn().mockResolvedValue(),
   disconnectSpotify: vi.fn(),
   fetchAlbumState: vi.fn(),
   fetchSpotifyStatus: vi.fn(),
+  fetchListenBrainzStatus: vi.fn(),
   fetchCurrentAccount: vi.fn().mockRejectedValue(new Error("No active session")),
   fetchUsers: vi.fn(),
   login: vi.fn(),
@@ -135,17 +139,18 @@ describe("profile creation route", () => {
     );
 
     await screen.findByRole("tab", { name: "Discovery" });
-    expect(screen.queryByRole("button", { name: "Connect Spotify" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect Spotify via ListenBrainz" })).not.toBeInTheDocument();
     expect(fetchSpotifyStatus).not.toHaveBeenCalled();
   });
 
-  it("starts Spotify authorization from an empty owned profile", async () => {
+  it("connects an empty owned profile through ListenBrainz without direct Spotify access", async () => {
     const user = userEvent.setup();
     fetchUsers.mockResolvedValue([{ slug: "owner", display_name: "Owner" }]);
     fetchCurrentAccount.mockResolvedValue({ profiles: [{ slug: "owner", display_name: "Owner" }] });
     fetchAlbumState.mockResolvedValue({ completed_albums: {} });
-    fetchSpotifyStatus.mockResolvedValue({ connected: false, spotify_sync_eligible: true });
-    spotifyConnectUrl.mockResolvedValue(null);
+    fetchSpotifyStatus.mockResolvedValue({ connected: false, spotify_sync_eligible: false });
+    fetchListenBrainzStatus.mockResolvedValue({ connected: false });
+    connectListenBrainz.mockResolvedValue({ connected: true, username: "listener" });
 
     render(
       <MemoryRouter initialEntries={["/owner/discovery"]}>
@@ -153,7 +158,13 @@ describe("profile creation route", () => {
       </MemoryRouter>
     );
 
-    await user.click(await screen.findByRole("button", { name: "Connect Spotify" }));
-    expect(spotifyConnectUrl).toHaveBeenCalledWith("owner");
+    await user.click(await screen.findByRole("button", { name: "Connect Spotify via ListenBrainz" }));
+    expect(screen.getByRole("dialog", { name: "Connect Spotify via ListenBrainz" })).toBeVisible();
+    await user.type(screen.getByLabelText("ListenBrainz user token"), "test-proof");
+    await user.click(screen.getByRole("button", { name: "Verify and connect" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(connectListenBrainz).toHaveBeenCalledWith("owner", "test-proof");
+    expect(spotifyConnectUrl).not.toHaveBeenCalled();
   });
 });

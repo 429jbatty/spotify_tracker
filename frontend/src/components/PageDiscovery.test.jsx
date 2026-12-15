@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PageDiscovery from "./PageDiscovery";
@@ -72,7 +72,7 @@ describe("PageDiscovery", () => {
   it("guides an empty owned profile to each supported first-listen path", () => {
     const onAddAlbum = vi.fn();
     const onImport = vi.fn();
-    const onConnectSpotify = vi.fn();
+    const onConnectListenBrainz = vi.fn();
 
     render(
       <MemoryRouter>
@@ -81,38 +81,26 @@ describe("PageDiscovery", () => {
           allAlbums={[]}
           onAddAlbum={onAddAlbum}
           onImport={onImport}
-          onConnectSpotify={onConnectSpotify}
-          spotifySyncEligible
+          onConnectListenBrainz={onConnectListenBrainz}
         />
       </MemoryRouter>
     );
 
     expect(screen.getByText("Turn album listens into a map of your taste.")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Add your first album" }));
-    fireEvent.click(screen.getByRole("button", { name: "Import Last.fm" }));
-    fireEvent.click(screen.getByRole("button", { name: "Upload Spotify ZIP" }));
-    fireEvent.click(screen.getByRole("button", { name: "Connect Spotify" }));
+    const add = screen.getByRole("button", { name: "Add your first album" });
+    const connect = screen.getByRole("button", { name: "Connect Spotify via ListenBrainz" });
+    const history = screen.getByRole("region", { name: "Import listening history" });
+    const lastfm = within(history).getByRole("button", { name: "Import Last.fm" });
+    const spotifyZip = within(history).getByRole("button", { name: "Upload Spotify ZIP" });
+
+    expect(screen.getAllByRole("button").filter((button) => [add, connect, lastfm, spotifyZip].includes(button)))
+      .toEqual([add, connect, lastfm, spotifyZip]);
+    expect(connect).toBeEnabled();
+    [add, connect, lastfm, spotifyZip].forEach((button) => fireEvent.click(button));
 
     expect(onAddAlbum).toHaveBeenCalledOnce();
+    expect(onConnectListenBrainz).toHaveBeenCalledOnce();
     expect(onImport).toHaveBeenNthCalledWith(1, "lastfm");
     expect(onImport).toHaveBeenNthCalledWith(2, "spotify_import");
-    expect(onConnectSpotify).toHaveBeenCalledOnce();
-  });
-
-  it("keeps Connect Spotify visible but disabled when sync access is unavailable", () => {
-    render(
-      <MemoryRouter>
-        <PageDiscovery
-          albums={[]}
-          allAlbums={[]}
-          onAddAlbum={vi.fn()}
-          onImport={vi.fn()}
-          onConnectSpotify={vi.fn()}
-        />
-      </MemoryRouter>
-    );
-
-    expect(screen.getByRole("button", { name: "Connect Spotify" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Upload Spotify ZIP" })).toBeEnabled();
   });
 });

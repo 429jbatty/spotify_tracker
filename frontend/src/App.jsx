@@ -172,6 +172,7 @@ function UserRoute({ view }) {
   const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [importDialogSource, setImportDialogSource] = useState("lastfm");
   const [albumCreateOpen, setAlbumCreateOpen] = useState(false);
+  const [listenBrainzSetupProfile, setListenBrainzSetupProfile] = useState(null);
   const [inlineAlbumSelection, setInlineAlbumSelection] = useState(null);
   const [authenticatedAccount, setAuthenticatedAccount] = useState(null);
   const selectedUser = useMemo(
@@ -373,14 +374,16 @@ function UserRoute({ view }) {
     setImportDialogOpen(true);
   };
 
-  const spotify = connections.providers.find(({ id }) => id === "spotify");
+  const handleListenBrainzSetupOpenChange = (open) => {
+    setListenBrainzSetupProfile(open ? albumProfile : null);
+    if (open) connections.refresh("listenbrainz");
+  };
 
   const onboardingActions = isOwner
     ? {
       onAddAlbum: () => setAlbumCreateOpen(true),
       onImport: handleImport,
-      onConnectSpotify: () => connections.connect("spotify"),
-      spotifySyncEligible: spotify.canConnect,
+      onConnectListenBrainz: () => handleListenBrainzSetupOpenChange(true),
     }
     : null;
 
@@ -398,6 +401,8 @@ function UserRoute({ view }) {
             onSignOut={handleSignOut}
             key={`${selectedUser.slug}:${authenticatedAccount?.email}:${isOwner}`}
             connections={connections}
+            listenBrainzSetupOpen={isOwner && listenBrainzSetupProfile === albumProfile}
+            onListenBrainzSetupOpenChange={handleListenBrainzSetupOpenChange}
             onSwitchUser={handleSwitchUser}
             importDialogOpen={importDialogOpen}
             onImportDialogOpenChange={setImportDialogOpen}

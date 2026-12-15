@@ -2,7 +2,6 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import AlbumaryLogo from "./AlbumaryLogo";
 import AlbumCreateDialog from "./AlbumCreateDialog";
-import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { DropdownMenu } from "radix-ui";
 import {
@@ -58,6 +57,8 @@ function UniversalHeader({
   authenticatedAccount = null,
   onSignOut,
   connections,
+  listenBrainzSetupOpen,
+  onListenBrainzSetupOpenChange,
   onSwitchUser,
   importDialogOpen,
   onImportDialogOpenChange,
@@ -65,7 +66,6 @@ function UniversalHeader({
   onAlbumCreateOpenChange,
 }) {
   const navigate = useNavigate();
-  const [setupOpen, setSetupOpen] = useState(false);
   const listenbrainz = connections?.providers.find(({ id }) => id === "listenbrainz");
 
   return (
@@ -129,7 +129,7 @@ function UniversalHeader({
               importDialogOpen={importDialogOpen}
               onImportDialogOpenChange={onImportDialogOpenChange}
               connections={connections}
-              onSetupListenBrainz={() => setSetupOpen(true)}
+              onSetupListenBrainz={() => onListenBrainzSetupOpenChange(true)}
             />
             <AccountMenu
               account={authenticatedAccount}
@@ -141,8 +141,8 @@ function UniversalHeader({
       </div>
       {isOwner && connections && <ListenBrainzConnectDialog
         key={selectedUser.slug}
-        open={setupOpen}
-        onOpenChange={setSetupOpen}
+        open={listenBrainzSetupOpen}
+        onOpenChange={onListenBrainzSetupOpenChange}
         onConnect={(token) => connections.connect("listenbrainz", token)}
         currentAccount={listenbrainz?.account}
       />}

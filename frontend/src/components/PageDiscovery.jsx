@@ -60,8 +60,7 @@ export default function Discovery({
   onOpenAlbum,
   onAddAlbum,
   onImport,
-  onConnectSpotify,
-  spotifySyncEligible = false,
+  onConnectListenBrainz,
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const timeRange = normalizeDiscoveryRange(
@@ -142,8 +141,7 @@ export default function Discovery({
             view="discovery"
             onAddAlbum={onAddAlbum}
             onImport={onImport}
-            onConnectSpotify={onConnectSpotify}
-            spotifySyncEligible={spotifySyncEligible}
+            onConnectListenBrainz={onConnectListenBrainz}
           />
         )}
         {allAlbumsArray.length > 0 && <div className="px-6">
