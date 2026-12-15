@@ -1,49 +1,48 @@
-import {
-  ArrowRight,
-  Disc3,
-  Headphones,
-  Radio,
-  Upload,
-} from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
+import { Link } from "react-router-dom";
 
+import googleIcon from "@/assets/google-g.png";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DISPLAY_FONT, FEATURED_DISCOVERY_PATH } from "./splashPresentation";
 
 const HISTORY_SOURCES = [
   {
-    title: "Connect Spotify",
-    description: "Sync new completed album listens as you keep listening.",
-    icon: Headphones,
+    title: "Track Spotify automatically",
+    description: "Sync new album listens through a free ListenBrainz account.",
   },
   {
     title: "Import Last.fm",
-    description: "Turn public scrobbles into completed album listens.",
-    icon: Radio,
+    description: "Turn public scrobbles into album listens.",
   },
   {
     title: "Upload Spotify history",
-    description: "Bring in past listening from your Extended Streaming History ZIP.",
-    icon: Upload,
+    description: "Import your Extended Streaming History ZIP.",
   },
   {
-    title: "Log an album yourself",
-    description: "Add an album and its listening date yourself.",
-    icon: Disc3,
+    title: "Log an album",
+    description: "Add an album and the date you listened.",
   },
 ];
 
+const BACKGROUND_COVERS = [
+  { file: "titanic-rising", tilt: "-rotate-6 translate-y-[6%]" },
+  { file: "bitches-brew", tilt: "-rotate-2" },
+  { file: "madvillainy", tilt: "rotate-3" },
+  { file: "blonde", tilt: "rotate-6 translate-y-[6%]" },
+];
+
 export default function SplashProductStory({
-  onExplore,
   onCreateProfile,
   profileSetupIncomplete = false,
 }) {
   return (
     <div className="flex flex-col gap-10">
-      <section className="relative overflow-hidden rounded-2xl bg-[linear-gradient(125deg,rgba(236,201,75,0.09),rgba(255,255,255,0)_42%,rgba(114,160,193,0.08))]">
-        <div className="absolute -left-24 -top-36 size-80 rounded-full bg-primary/10 blur-3xl" />
+      <section className="relative overflow-hidden rounded-2xl bg-[linear-gradient(125deg,rgba(236,201,75,0.09),transparent_42%,rgba(114,160,193,0.12))]">
+        <div className="absolute -left-24 -top-36 size-80 rounded-full bg-primary/5 blur-3xl" />
         <div className="absolute -bottom-40 right-0 size-96 rounded-full bg-[oklch(0.72_0.09_210/0.13)] blur-3xl" />
-        <div className="relative grid min-h-[500px] items-center gap-8 px-6 py-8 sm:px-10 lg:grid-cols-[minmax(0,0.92fr)_minmax(460px,1fr)] lg:px-12 lg:py-10">
+        <div className="relative grid items-center gap-7 px-4 py-6 sm:gap-9 sm:px-10 sm:py-12 lg:grid-cols-[0.9fr_1fr] lg:px-8 xl:gap-12 xl:px-12 xl:py-14">
           <SplashHeroCopy
-            onExplore={onExplore}
             onCreateProfile={onCreateProfile}
             profileSetupIncomplete={profileSetupIncomplete}
           />
@@ -56,107 +55,93 @@ export default function SplashProductStory({
   );
 }
 
-function SplashHeroCopy({ onExplore, onCreateProfile, profileSetupIncomplete }) {
+function SplashHeroCopy({ onCreateProfile, profileSetupIncomplete }) {
   return (
-    <div className="flex flex-col gap-7">
-      <div className="flex flex-col gap-5">
-        <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-primary">
-          <span className="size-1.5 rounded-full bg-primary" />
-          Your personal album-listening history
-        </p>
-        <h1 className="max-w-2xl text-5xl font-semibold leading-[1.02] tracking-[-0.045em] text-foreground sm:text-6xl">
-          Keep a history of the albums you listen to.
-        </h1>
-        <p className="max-w-xl text-lg leading-8 text-muted-foreground">
-          Build a lasting record from Spotify, Last.fm, or albums you log yourself.
-          See your first listens, returning favorites, listening eras, and how your
-          taste changes over time.
-        </p>
-      </div>
+    <div className="mx-auto flex w-full max-w-xl flex-col gap-4 text-center sm:gap-6 lg:text-left">
+      <h1 className={`${DISPLAY_FONT} text-[clamp(2.5rem,13.5vw,4.75rem)] leading-[0.93] font-bold tracking-tight lg:text-[clamp(4rem,7vw,5.625rem)]`}>
+        Your life in <span className="block text-primary">albums.</span>
+      </h1>
+      <p className="text-base leading-6 text-pretty text-foreground/75 sm:text-lg sm:leading-7 xl:text-xl xl:leading-8">
+        Track the albums you finish, rediscover forgotten favorites, and see how
+        your listening habits evolve over time.
+      </p>
 
-      <div className="flex flex-col gap-3 sm:flex-row">
+      <div className="flex flex-col justify-center gap-2 sm:flex-row sm:flex-wrap sm:gap-3 lg:justify-start xl:mt-1 xl:gap-4">
         {onCreateProfile && (
-          <Button type="button" size="lg" onClick={onCreateProfile}>
-            {profileSetupIncomplete ? "Finish setting up your profile" : "Start your album history"}
-            <ArrowRight data-icon="inline-end" />
+          <Button
+            type="button"
+            size="lg"
+            aria-description={profileSetupIncomplete ? undefined : "Continue with Google"}
+            className="h-11 gap-2 rounded-lg px-4 text-base font-semibold sm:h-12 xl:px-5 xl:text-lg"
+            onClick={onCreateProfile}
+          >
+            {profileSetupIncomplete ? "Finish profile setup" : (
+              <>
+                <img src={googleIcon} alt="" className="size-6 rounded-full bg-white object-contain p-1" />
+                Start for free
+              </>
+            )}
           </Button>
         )}
-        <Button type="button" size="lg" variant="outline" onClick={onExplore}>
-          Explore a real profile
+        <Button
+          asChild
+          size="lg"
+          variant="outline"
+          className="h-11 rounded-lg border-input px-4 text-base sm:h-12 xl:px-5 xl:text-lg"
+        >
+          <Link to={FEATURED_DISCOVERY_PATH}>
+            Explore a real profile
+            <ArrowUpRight aria-hidden="true" className="size-4" />
+          </Link>
         </Button>
       </div>
-
     </div>
   );
 }
 
 function ListeningJournalPreview() {
   return (
-    <div className="relative mx-auto w-full max-w-xl py-4 lg:py-6">
-      <div className="absolute inset-x-6 top-0 grid grid-cols-4 gap-2 opacity-55 sm:inset-x-12">
-        {[
-          ["/splash-artwork/titanic-rising.jpg", "Titanic Rising by Weyes Blood"],
-          ["/splash-artwork/bitches-brew.jpg", "Bitches Brew by Miles Davis"],
-          ["/splash-artwork/madvillainy.jpg", "Madvillainy by Madvillain"],
-          ["/splash-artwork/blonde.jpg", "Blonde by Frank Ocean"],
-        ].map(([src, alt]) => (
+    <div className="@container mx-auto w-full max-w-xl">
+      <div aria-hidden="true" className="flex justify-center">
+        {BACKGROUND_COVERS.map(({ file, tilt }) => (
           <img
-            key={src}
-            src={src}
-            alt={alt}
-            className="aspect-square w-full rounded-lg border border-white/70 object-cover shadow-sm"
+            key={file}
+            src={`/splash-artwork/${file}.jpg`}
+            alt=""
+            className={`aspect-square w-[24%] -ml-[2%] rounded-md border border-white/70 object-cover shadow-md first:ml-0 ${tilt}`}
           />
         ))}
       </div>
 
-      <article className="relative mt-20 rounded-xl border border-border/80 bg-background/95 p-4 shadow-lg backdrop-blur sm:ml-8 sm:p-5">
-        <div className="flex items-center justify-between gap-3 border-b border-border/70 pb-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-primary">Album record</p>
-            <p className="mt-1 text-sm text-muted-foreground">A real history, album by album</p>
-          </div>
-          <span className="rounded-full border border-primary/20 bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary">
-            Example profile
-          </span>
+      <article className="relative -mt-[4%] rounded-xl border border-border bg-card p-3.5 shadow-lg @md:p-5">
+        <div className="flex items-center justify-between border-b pb-3">
+          <p className="text-base font-semibold tracking-tight text-primary @md:text-xl">Album record</p>
+          <Badge className="h-auto border-primary/15 bg-primary/10 text-primary">Example</Badge>
         </div>
 
-        <div className="mt-5 grid grid-cols-[76px_minmax(0,1fr)] gap-4 sm:grid-cols-[112px_minmax(0,1fr)]">
+        <div className="my-4 grid grid-cols-[32%_1fr] items-center gap-3 @md:my-5 @md:grid-cols-[29%_1fr] @md:gap-x-5">
           <img
             src="/splash-artwork/homogenic.jpg"
             alt="Homogenic by Björk"
-            className="aspect-square w-full rounded-lg border border-border/70 object-cover shadow-sm"
+            className="aspect-square w-full rounded-lg object-cover shadow-md @md:row-span-2"
           />
-          <div className="min-w-0 self-center">
-            <p className="text-xs font-semibold uppercase tracking-[0.12em] text-primary">3 listens logged</p>
-            <h2 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">Homogenic</h2>
-            <p className="text-sm text-muted-foreground">Björk</p>
-            <p className="mt-3 text-xs leading-5 text-muted-foreground">
-              First: Jun 8, 2024 · Last: Aug 15, 2026
+          <div className="@md:self-end">
+            <h2 className="text-xl font-bold tracking-tight @md:text-3xl">Homogenic</h2>
+            <p className="text-foreground/75 @md:text-lg">Björk</p>
+            <p className="mt-1 text-xs text-foreground/80 @min-[18rem]:text-sm @md:mt-2 @md:text-base">
+              3 listens <span className="mx-1">·</span> 9/10 rating
             </p>
+          </div>
+          <div className="col-span-full flex flex-wrap justify-between gap-1 text-xs text-foreground/75 @min-[18rem]:text-sm @md:col-span-1 @md:justify-start @md:gap-x-4 @md:self-start @lg:text-base">
+            <span>First <time dateTime="2024-06-08">Jun 8, 2024</time></span>
+            <span>Last <time dateTime="2026-08-15">Aug 15, 2026</time></span>
           </div>
         </div>
 
-        <div className="mt-5 rounded-lg border border-border/70 bg-muted/55 px-4 py-3">
-          <p className="text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground">Album notes</p>
-          <blockquote className="mt-1 text-sm leading-6 text-foreground">
-            “The production opens up more every time I return.”
-          </blockquote>
-        </div>
-
-        <div className="mt-4 grid grid-cols-2 gap-3">
-          <JournalStat label="Your album rating" value="9/10" />
-          <JournalStat label="First listens this year" value="33%" />
-        </div>
+        <blockquote className="rounded-lg border bg-muted/70 px-3 py-2.5 text-sm leading-relaxed text-pretty text-foreground/80 @md:px-4 @md:py-3 @lg:text-lg">
+          The production opens up more every time I return.
+        </blockquote>
       </article>
-    </div>
-  );
-}
-
-function JournalStat({ label, value }) {
-  return (
-    <div className="rounded-lg border border-border/70 px-3 py-3">
-      <p className="text-xl font-semibold tracking-tight text-foreground">{value}</p>
-      <p className="mt-0.5 text-xs leading-4 text-muted-foreground">{label}</p>
     </div>
   );
 }
@@ -164,38 +149,18 @@ function JournalStat({ label, value }) {
 function HistorySources() {
   return (
     <section id="how-it-works" className="scroll-mt-24">
-      <div className="max-w-2xl">
-        <p className="text-xs font-semibold uppercase tracking-[0.14em] text-primary">How it works</p>
-        <h2 className="mt-2 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
-          Start with the listening history you already have.
-        </h2>
-        <p className="mt-3 text-base leading-7 text-muted-foreground">
-          Add one album, bring in years of listening, or let Albumary keep tracking as you listen.
-        </p>
+      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-primary">How it works</p>
+      <h2 className="mt-2 text-[clamp(1.625rem,8vw,1.875rem)] font-bold tracking-tight sm:text-4xl">
+        Choose how to start.
+      </h2>
+      <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {HISTORY_SOURCES.map(({ title, description }) => (
+          <article key={title} className="rounded-lg border border-input bg-card p-4 shadow-xs lg:px-3 xl:p-5">
+            <h3 className="font-bold tracking-tight lg:max-xl:tracking-[-0.04em] xl:text-lg">{title}</h3>
+            <p className="mt-1 text-sm text-pretty text-foreground/75 xl:text-base">{description}</p>
+          </article>
+        ))}
       </div>
-
-      <div className="mt-7 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {HISTORY_SOURCES.map((source, index) => {
-          const Icon = source.icon;
-          return (
-            <article key={source.title} className="rounded-xl border border-border/80 bg-card p-5 shadow-sm">
-              <div className="flex items-center justify-between">
-                <span className="flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                  <Icon className="size-5" />
-                </span>
-                <span className="text-xs font-medium text-muted-foreground">0{index + 1}</span>
-              </div>
-              <h3 className="mt-5 font-semibold tracking-tight text-foreground">{source.title}</h3>
-              <p className="mt-2 text-sm leading-6 text-muted-foreground">{source.description}</p>
-            </article>
-          );
-        })}
-      </div>
-
-      <p className="mt-4 flex items-start gap-2 text-sm leading-6 text-muted-foreground">
-        <Disc3 className="mt-1 size-4 shrink-0 text-primary" />
-        Albumary is organized around completed album listens—not every individual song play.
-      </p>
     </section>
   );
 }

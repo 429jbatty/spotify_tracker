@@ -20,32 +20,35 @@ function LegendItem({ color, label }) {
   );
 }
 
-export default function NewToYouTrend({ series }) {
-  const hasActivity = series.some((point) => point.total > 0);
+export default function NewToYouTrend({ series, compact = false }) {
+  const newColor = getChartColor(compact ? "--chart-4" : "--chart-3");
+  const catalogColor = compact ? "#ffce91" : getChartColor("--chart-1");
   const data = useMemo(
     () => ({
       labels: series.map((point) => point.label),
       datasets: [
         {
-          backgroundColor: getChartColor("--chart-3"),
+          backgroundColor: newColor,
           borderSkipped: false,
           data: series.map((point) => point.newToYou),
           label: "New-to-you listening",
         },
         {
-          backgroundColor: getChartColor("--chart-1"),
+          backgroundColor: catalogColor,
+          borderRadius: compact ? { topLeft: 3, topRight: 3 } : 0,
           borderSkipped: false,
           data: series.map((point) => point.catalog),
           label: "Catalog listening",
         },
       ],
     }),
-    [series]
+    [series, newColor, catalogColor, compact]
   );
 
   const options = useMemo(
     () => ({
       responsive: true,
+      ...(compact && { animation: false }),
       maintainAspectRatio: false,
       interaction: { intersect: false, mode: "index" },
       plugins: {
@@ -54,7 +57,7 @@ export default function NewToYouTrend({ series }) {
           callbacks: {
             footer: (items) => {
               const point = series[items[0]?.dataIndex];
-              return point ? point.rangeLabel : "";
+              return point?.rangeLabel ?? "";
             },
             label: (context) =>
               `${context.dataset.label}: ${context.parsed.y.toLocaleString()}`,
@@ -67,11 +70,16 @@ export default function NewToYouTrend({ series }) {
           border: { display: false },
           grid: { display: false },
           ticks: {
-            autoSkip: true,
+            autoSkip: !compact,
             color: getChartColor("--muted-foreground"),
-            font: { size: 10 },
+            font: { size: compact ? 12 : 10 },
             maxRotation: 0,
-            maxTicksLimit: 8,
+            ...(compact ? {
+              callback(value) {
+                const month = this.getLabelForValue(value);
+                return this.chart.width < 390 ? month[0] : month;
+              },
+            } : { maxTicksLimit: 8 }),
           },
         },
         y: {
@@ -82,13 +90,42 @@ export default function NewToYouTrend({ series }) {
           ticks: {
             color: getChartColor("--muted-foreground"),
             precision: 0,
+            ...(compact && { display: false, maxTicksLimit: 5 }),
           },
         },
       },
     }),
-    [series]
+    [series, compact]
   );
 
+  const legend = (
+    <div className={compact ? "flex justify-center gap-6" : "flex flex-wrap gap-4"}>
+      <LegendItem color={newColor} label="New to you" />
+      <LegendItem color={catalogColor} label="Catalog" />
+    </div>
+  );
+  const chart = (
+    <Bar
+      aria-label="New-to-you listening compared with catalog listening over time"
+      aria-description={compact ? series.map(({ label, newToYou, catalog }) =>
+        `${label} — ${newToYou} new to you, ${catalog} catalog`
+      ).join(". ") : undefined}
+      data={data}
+      options={options}
+      role="img"
+    />
+  );
+
+  if (compact) {
+    return (
+      <div className="grid min-w-0 gap-2">
+        <div className="relative h-32 min-w-0 sm:h-40">{chart}</div>
+        {legend}
+      </div>
+    );
+  }
+
+  const hasActivity = series.some((point) => point.total > 0);
   return (
     <section className="rounded-lg border border-border/80 bg-background p-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -100,21 +137,11 @@ export default function NewToYouTrend({ series }) {
             How much of each period was spent with new discoveries versus your catalog.
           </p>
         </div>
-        <div className="flex flex-wrap gap-4">
-          <LegendItem color={getChartColor("--chart-3")} label="New to you" />
-          <LegendItem color={getChartColor("--chart-1")} label="Catalog" />
-        </div>
+        {legend}
       </div>
 
       {hasActivity ? (
-        <div className="mt-4 h-60">
-          <Bar
-            aria-label="New-to-you listening compared with catalog listening over time"
-            data={data}
-            options={options}
-            role="img"
-          />
-        </div>
+        <div className="mt-4 h-60">{chart}</div>
       ) : (
         <div className="mt-4 flex h-60 items-center justify-center text-sm text-muted-foreground">
           New-to-you listening trends will appear after dated listens are available.

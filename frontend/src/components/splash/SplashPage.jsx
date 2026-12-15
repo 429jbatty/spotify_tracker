@@ -1,56 +1,17 @@
 import { useEffect, useState } from "react";
-import {
-  ArrowRight,
-  BarChart3,
-  CalendarClock,
-  Disc3,
-  History,
-  Library,
-  Music2,
-  RefreshCw,
-  Sparkles,
-} from "lucide-react";
+import { Disc3 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { fetchCurrentAccount, fetchSplashData, signOut } from "@/services/albumApi";
+import AlbumaryLogo from "@/components/AlbumaryLogo";
 import CreateProfileDialog from "@/components/CreateProfileDialog";
 import LoginDialog from "@/components/LoginDialog";
 import ResponsiveAlbumImage from "@/components/ResponsiveAlbumImage";
 import { accountProfileLabel } from "@/components/utils/accountProfileLabel";
+import SplashConnectionsPreview from "@/components/splash/SplashConnectionsPreview";
+import SplashDiscoveryPreview from "@/components/splash/SplashDiscoveryPreview";
+import SplashFooter from "./SplashFooter";
 import SplashProductStory from "@/components/splash/SplashProductStory";
-
-const TRACKED_FEATURES = [
-  {
-    title: "First listens",
-    description: "See which albums entered your history for the first time.",
-    icon: Sparkles,
-  },
-  {
-    title: "Replays",
-    description: "See which albums actually stuck.",
-    icon: RefreshCw,
-  },
-  {
-    title: "Listening trends",
-    description: "Watch your listening change across months and years.",
-    icon: BarChart3,
-  },
-  {
-    title: "Release Eras",
-    description: "Map your taste by decade and year.",
-    icon: CalendarClock,
-  },
-  {
-    title: "Credits",
-    description: "Trace producers, musicians, and collaborators.",
-    icon: Music2,
-  },
-  {
-    title: "Ratings and notes",
-    description: "Remember what an album meant to you at the time.",
-    icon: History,
-  },
-];
 
 const SAMPLE_COVERS = [
   "linear-gradient(135deg, oklch(0.78 0.14 70), oklch(0.45 0.11 35))",
@@ -61,6 +22,7 @@ const SAMPLE_COVERS = [
   "linear-gradient(135deg, oklch(0.68 0.07 290), oklch(0.35 0.08 315))",
 ];
 
+const RECENT_ACTIVITY_LIMIT = 6;
 const EMPTY_ARRAY = [];
 
 function SplashPage({
@@ -112,7 +74,7 @@ function SplashPage({
   }, []);
 
   const featuredUsers = payload?.featured_users || EMPTY_ARRAY;
-  const recentActivity = payload?.recent_activity || EMPTY_ARRAY;
+  const recentActivity = payload?.recent_activity?.slice(0, RECENT_ACTIVITY_LIMIT) || EMPTY_ARRAY;
   const hasOwnedProfile = (authenticatedAccount?.profiles?.length ?? 0) > 0;
   const canCreateProfile = authLoaded && !hasOwnedProfile;
   const profileSetupIncomplete = canCreateProfile && Boolean(authenticatedAccount);
@@ -167,7 +129,7 @@ function SplashPage({
   };
 
   return (
-    <main className="min-h-screen bg-background text-foreground">
+    <div id="top" className="min-h-screen bg-background text-foreground">
       <SplashHeader
         onBrowse={handleExplore}
         onAbout={handleAbout}
@@ -177,7 +139,7 @@ function SplashPage({
         onSignOut={handleSignOut}
         onOpenProfile={onOpenProfile}
       />
-      <div className="mx-auto flex max-w-7xl flex-col gap-14 px-5 pb-14 pt-4 sm:px-6 lg:px-8">
+      <main className="mx-auto flex max-w-7xl flex-col gap-14 px-5 pb-14 pt-4 sm:px-6 lg:px-8">
         {authError && (
           <GoogleSignInNotice
             errorCode={authError}
@@ -189,12 +151,13 @@ function SplashPage({
           <ProfileSetupPrompt onFinishSetup={handleCreateProfile} />
         )}
         <SplashProductStory
-          onExplore={handleExplore}
           onCreateProfile={canCreateProfile ? handleCreateProfile : undefined}
           profileSetupIncomplete={profileSetupIncomplete}
         />
 
-        <TrackedFeatures />
+        <SplashDiscoveryPreview />
+
+        <SplashConnectionsPreview />
 
         <FeaturedProfiles
           users={featuredUsers}
@@ -204,15 +167,13 @@ function SplashPage({
           onOpenProfile={onOpenProfile}
         />
 
-        <HeroConnectionPreview />
-
         <RecentActivity
           activity={recentActivity}
           status={status}
           onOpenProfile={onOpenProfile}
         />
-
-      </div>
+      </main>
+      <SplashFooter />
       {canCreateProfile && (
         <CreateProfileDialog
           open={profileDialogOpen}
@@ -221,7 +182,7 @@ function SplashPage({
         />
       )}
       <LoginDialog open={loginOpen} onOpenChange={setLoginOpen} onLogin={onLogin} />
-    </main>
+    </div>
   );
 }
 
@@ -230,13 +191,10 @@ function SplashHeader({ onBrowse, onAbout, onCreateProfile, onLogin, authenticat
   return (
     <header className="sticky top-0 z-20 border-b border-border/70 bg-background/95 backdrop-blur">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-5 py-4 sm:gap-4 sm:px-6 lg:px-8">
-        <div className="flex items-center gap-3" aria-label="Albumary home">
-          <span className="flex size-10 items-center justify-center rounded-md border border-primary/20 bg-primary/10 text-primary">
-            <Library className="size-5" />
-          </span>
-          <span className="text-lg font-semibold tracking-tight">Albumary</span>
+        <div className="flex h-10 min-w-0 items-center" role="img" aria-label="Albumary home">
+          <AlbumaryLogo />
         </div>
-        <nav className="flex items-center gap-2 text-sm font-medium text-muted-foreground sm:gap-4">
+        <nav className="flex shrink-0 items-center gap-2 text-sm font-medium text-muted-foreground sm:gap-4">
           <button
             type="button"
             onClick={onBrowse}
@@ -336,102 +294,11 @@ function GoogleSignInNotice({ errorCode, onRetry, onDismiss }) {
   );
 }
 
-const HERO_CONNECTION_ALBUMS = [
-  {
-    artist: "Taylor Swift",
-    name: "Midnights",
-    cover: "/splash-artwork/midnights.jpg",
-  },
-  {
-    artist: "Kendrick Lamar",
-    name: "To Pimp a Butterfly",
-    cover: "/splash-artwork/to-pimp-a-butterfly.jpg",
-  },
-  {
-    artist: "Nas",
-    name: "Illmatic",
-    cover: "/splash-artwork/illmatic.jpg",
-  },
-];
-
-function HeroConnectionPreview() {
-  return (
-    <div className="grid gap-5 rounded-lg border border-primary/25 bg-[linear-gradient(110deg,rgba(236,201,75,0.12),rgba(255,255,255,0)_42%)] p-4 shadow-sm sm:p-5 lg:grid-cols-[220px_minmax(0,1fr)] lg:items-center lg:gap-8">
-      <div>
-        <p className="text-xs font-medium uppercase tracking-[0.14em] text-primary">
-          Hidden connections
-        </p>
-        <p className="mt-2 text-lg font-semibold tracking-tight text-foreground">
-          Unexpected paths through your music.
-        </p>
-        <p className="mt-1 text-sm leading-5 text-muted-foreground">
-          Follow the people linking albums across your library.
-        </p>
-      </div>
-
-      <div>
-        <div>
-          <p className="text-sm font-semibold tracking-tight text-foreground">
-            Three albums. Two creative links.
-          </p>
-        </div>
-
-        <div className="mt-3 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:gap-4">
-          <ConnectionAlbum album={HERO_CONNECTION_ALBUMS[0]} />
-          <ConnectionContributor name="Sounwave" role="writer · producer" />
-          <ConnectionAlbum album={HERO_CONNECTION_ALBUMS[1]} featured />
-          <ConnectionContributor name="Pete Rock" role="performer · producer" />
-          <ConnectionAlbum album={HERO_CONNECTION_ALBUMS[2]} />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ConnectionAlbum({ album, featured = false }) {
-  return (
-    <div className="min-w-0 text-center">
-      <img
-        src={album.cover}
-        alt={`${album.name} by ${album.artist}`}
-        className={`mx-auto aspect-square w-full max-w-16 rounded-md border object-cover shadow-sm sm:max-w-20 ${
-          featured ? "border-primary/50 ring-2 ring-primary/10" : "border-border/80"
-        }`}
-      />
-      <p className="mt-1.5 truncate text-[11px] font-semibold leading-4 text-foreground sm:text-xs">
-        {album.name}
-      </p>
-      <p className="truncate text-[10px] leading-4 text-muted-foreground">
-        {album.artist}
-      </p>
-    </div>
-  );
-}
-
-function ConnectionContributor({ name, role }) {
-  return (
-    <div className="flex min-w-8 flex-col items-center sm:min-w-14">
-      <ArrowRight
-        aria-hidden="true"
-        className="size-5 text-primary/60 sm:size-6"
-        strokeWidth={1.5}
-      />
-      <span className="my-1 whitespace-nowrap rounded-full border border-primary/25 bg-primary/10 px-1 py-0.5 text-[8px] font-semibold text-primary sm:px-2 sm:text-[10px]">
-        {name}
-      </span>
-      <span className="hidden text-[9px] text-muted-foreground sm:block">{role}</span>
-    </div>
-  );
-}
-
 function FeaturedProfiles({ users, totalUsers, status, onBrowse, onOpenProfile }) {
   return (
     <section id="profiles" className="scroll-mt-24">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <SectionHeading
-          title="Explore listening profiles"
-          description="A compact preview of public listening libraries."
-        />
+        <SectionHeading title="Explore listening profiles" />
         {totalUsers > 0 && (
           <button
             type="button"
@@ -592,14 +459,14 @@ function RecentActivity({ activity, status, onOpenProfile }) {
         <SectionHeading title="Recently on Albumary" />
         {activity.length > 0 && (
           <span className="text-sm font-medium text-muted-foreground">
-            Latest {activity.length} listens
+            Latest {activity.length} {activity.length === 1 ? "listen" : "listens"}
           </span>
         )}
       </div>
       <div className="mt-5 overflow-hidden rounded-lg border border-border/80 bg-card shadow-sm">
         {status === "loading" ? (
           <div className="grid">
-            {Array.from({ length: 5 }).map((_, index) => (
+            {Array.from({ length: RECENT_ACTIVITY_LIMIT }).map((_, index) => (
               <div
                 key={index}
                 className="h-16 border-b border-border/70 bg-muted last:border-b-0"
@@ -607,7 +474,7 @@ function RecentActivity({ activity, status, onOpenProfile }) {
             ))}
           </div>
         ) : activity.length > 0 ? (
-          <div className="max-h-[34rem] divide-y divide-border/70 overflow-y-auto">
+          <div className="divide-y divide-border/70">
             {activity.map((item) => (
               <ActivityItem
                 key={item.listen_id}
@@ -653,53 +520,8 @@ function ActivityItem({ item, onOpenProfile }) {
   );
 }
 
-function TrackedFeatures() {
-  return (
-    <section id="tracks" className="scroll-mt-24">
-      <SectionHeading
-        title="See the patterns behind the albums"
-        description="As your history grows, Albumary reveals the artists, eras, habits, and creative connections within it."
-      />
-      <div className="mt-5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {TRACKED_FEATURES.map((feature) => {
-          const Icon = feature.icon;
-          return (
-            <article
-              key={feature.title}
-              className="grid grid-cols-[28px_minmax(0,1fr)] gap-3 rounded-md border border-border/80 bg-card px-3 py-2.5 shadow-sm"
-            >
-              <div className="flex size-7 items-center justify-center rounded-md bg-primary/10 text-primary">
-                <Icon className="size-4" />
-              </div>
-              <div className="min-w-0">
-                <h3 className="text-sm font-semibold leading-5 tracking-tight text-foreground">
-                  {feature.title}
-                </h3>
-                <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
-                  {feature.description}
-                </p>
-              </div>
-            </article>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
-function SectionHeading({ title, description, compact = false }) {
-  return (
-    <div className={`flex flex-col ${compact ? "gap-1" : "gap-2"}`}>
-      <h2 className={`${compact ? "text-xl" : "text-2xl"} font-semibold tracking-tight text-foreground`}>
-        {title}
-      </h2>
-      {description && (
-        <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
-          {description}
-        </p>
-      )}
-    </div>
-  );
+function SectionHeading({ title }) {
+  return <h2 className="text-2xl font-semibold tracking-tight text-foreground">{title}</h2>;
 }
 
 function ProfileSkeleton() {
