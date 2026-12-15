@@ -1,5 +1,6 @@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
+import AlbumaryLogo from "./AlbumaryLogo";
 import AlbumCreateDialog from "./AlbumCreateDialog";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -8,7 +9,6 @@ import {
   BarChart3,
   CalendarDays,
   Ellipsis,
-  Library,
   Network,
   Table2,
   UserRound,
@@ -79,17 +79,12 @@ function UniversalHeader({
               className="-mx-1 -my-1 flex items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-primary/10 hover:text-primary active:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-muted"
               aria-label="Go to Albumary splash page"
             >
-              <div className="flex size-9 items-center justify-center rounded-md border border-primary/20 bg-primary/30 text-primary shadow-sm">
-                <Library className="size-5" />
-              </div>
-              <div>
-                <h1 className="text-lg font-semibold text-foreground">
-                  Albumary
-                </h1>
-                <p className="hidden text-xs text-muted-foreground 2xl:block">
+              <span className="flex h-9 flex-col justify-center 2xl:h-11 2xl:gap-1">
+                <AlbumaryLogo />
+                <span className="hidden shrink-0 text-xs text-muted-foreground 2xl:block">
                   {selectedUser?.display_name ? `${selectedUser.display_name}'s listening history` : "Album listening history"}
-                </p>
-              </div>
+                </span>
+              </span>
             </button>
           </div>
 
