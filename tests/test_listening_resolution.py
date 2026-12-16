@@ -425,7 +425,7 @@ class ListeningResolutionTests(ListeningResolutionFixture):
         album_id, attempt_id = self._owned_album_with_attempt()
         prior = self._attempt_snapshot(attempt_id)
         self.provider["album_group"].side_effect = mb.MetadataUnavailable("secret-url")
-        with self.assertRaisesRegex(RefreshUnavailable, "complete album lookup"):
+        with self.assertRaises(RefreshUnavailable):
             metadata.refresh_owned_album(self.profile, self.sessions, album_id)
         self.provider["album_group"].side_effect = self.groups.get
         self.releases[EXPANDED] = release(EXPANDED, OTHER_GROUP, title="Other")

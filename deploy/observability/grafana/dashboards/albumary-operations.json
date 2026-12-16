@@ -3696,6 +3696,39 @@
             }
           }
         }
+      },
+      "panel-60": {
+        "kind": "Panel",
+        "spec": {
+          "id": 60,
+          "title": "",
+          "description": "",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "text",
+            "version": "",
+            "spec": {
+              "options": {
+                "mode": "markdown",
+                "content": "**Run ID** `${operation_id}`"
+              },
+              "fieldConfig": {
+                "defaults": {},
+                "overrides": []
+              }
+            }
+          },
+          "transparent": true
+        }
       }
     },
     "layout": {
@@ -4077,6 +4110,19 @@
                                 "spec": {
                                   "x": 0,
                                   "y": 0,
+                                  "width": 24,
+                                  "height": 2,
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-60"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "GridLayoutItem",
+                                "spec": {
+                                  "x": 0,
+                                  "y": 2,
                                   "width": 6,
                                   "height": 5,
                                   "element": {
@@ -4089,7 +4135,7 @@
                                 "kind": "GridLayoutItem",
                                 "spec": {
                                   "x": 6,
-                                  "y": 0,
+                                  "y": 2,
                                   "width": 6,
                                   "height": 5,
                                   "element": {
@@ -4102,7 +4148,7 @@
                                 "kind": "GridLayoutItem",
                                 "spec": {
                                   "x": 12,
-                                  "y": 0,
+                                  "y": 2,
                                   "width": 6,
                                   "height": 5,
                                   "element": {
@@ -4115,7 +4161,7 @@
                                 "kind": "GridLayoutItem",
                                 "spec": {
                                   "x": 18,
-                                  "y": 0,
+                                  "y": 2,
                                   "width": 6,
                                   "height": 5,
                                   "element": {
@@ -4128,7 +4174,7 @@
                                 "kind": "GridLayoutItem",
                                 "spec": {
                                   "x": 0,
-                                  "y": 5,
+                                  "y": 7,
                                   "width": 24,
                                   "height": 9,
                                   "element": {
@@ -4141,7 +4187,7 @@
                                 "kind": "GridLayoutItem",
                                 "spec": {
                                   "x": 0,
-                                  "y": 14,
+                                  "y": 16,
                                   "width": 24,
                                   "height": 11,
                                   "element": {

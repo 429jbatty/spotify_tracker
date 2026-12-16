@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import UniversalHeader from "./universalHeader";
@@ -25,7 +26,16 @@ beforeEach(() => {
 });
 function Header({ isOwner = true, onDataChanged = vi.fn() }) {
   const connections = useListeningConnections({ userSlug: "listener", ownerKey: "owner", isOwner, onDataChanged });
-  return <UniversalHeader view="discovery" albums={[]} selectedUser={{ slug: "listener" }} isOwner={isOwner} connections={connections} />;
+  const [setupOpen, setSetupOpen] = useState(false);
+  return <UniversalHeader
+    view="discovery"
+    albums={[]}
+    selectedUser={{ slug: "listener" }}
+    isOwner={isOwner}
+    connections={connections}
+    listenBrainzSetupOpen={setupOpen}
+    onListenBrainzSetupOpenChange={setSetupOpen}
+  />;
 }
 const showHeader = (props = {}) => render(<MemoryRouter><Header {...props} /></MemoryRouter>);
 async function openTools(user) { await user.click(screen.getByRole("button", { name: "Open profile tools" })); }
