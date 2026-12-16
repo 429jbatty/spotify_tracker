@@ -1,0 +1,7 @@
+[Unit]
+Description=Check Albumary API, disk and backups for node exporter
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/albumary-reliability
+TimeoutStartSec=45

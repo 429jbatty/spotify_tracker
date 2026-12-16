@@ -73,4 +73,20 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/deploy_key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            "$DEPLOY_USER@$DEPLOY_HOST" "sudo -n /usr/local/sbin/albumary-deploy $TARGET"
+            "$DEPLOY_USER@$DEPLOY_HOST" "sudo -n /usr/local/sbin/albumary-deploy $TARGET" 2>&1 | tee "$RUNNER_TEMP/albumary-deploy.log"
+      - name: Report unsuccessful deployment
+        if: failure() || cancelled()
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/albumary-deploy.log"
+          detail="Check the deployment stage and service health."
+          if [[ -f "$log" ]]; then
+            if grep -qx ALBUMARY_DEPLOY_RECOVERY_FAILED "$log"; then
+              detail="Automatic recovery failed. Inspect the API and timer immediately."
+            elif grep -qx ALBUMARY_DEPLOY_RECOVERED "$log"; then
+              detail="The previous service state was restored."
+            fi
+          fi
+          message="Albumary production deployment did not complete. $detail $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo "::error::$message"
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"

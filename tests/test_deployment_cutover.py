@@ -97,6 +97,13 @@ class DeploymentCutoverTests(unittest.TestCase):
 
 
 class DeploymentServiceBoundaryTests(unittest.TestCase):
+    @staticmethod
+    def mock_service_control():
+        # Use the real fixed-operation allowlist with local command stubs.
+        helper = Path(__file__).resolve().parents[1] / 'deploy/privileged-service-control.sh'
+        return '\n'.join(line.replace('exec /usr/bin/', 'exec ') for line in helper.read_text().splitlines()
+                         if not line.startswith('export PATH='))
+
     def fake_commands(self, root):
         """Isolate service, package and login-shell commands from the host."""
         log = root / 'commands'
@@ -104,36 +111,56 @@ class DeploymentServiceBoundaryTests(unittest.TestCase):
                 'sudo': '''if [[ "$1" == -n ]]; then shift; fi
 if [[ "$1" == /usr/local/sbin/albumary-service-control ]]; then shift; exec service-control "$@"; fi
 exec "$@"''',
-                'service-control': '''case "$1" in
-stop-timer) exec systemctl stop spotify-tracker-worker.timer ;;
-stop-api) exec systemctl stop spotify-tracker-api.service ;;
-stop-all) exec systemctl stop spotify-tracker-worker.timer spotify-tracker-api.service spotify-tracker-worker.service ;;
-start-api) exec systemctl start spotify-tracker-api.service ;;
-start-timer) exec systemctl start spotify-tracker-worker.timer ;;
-routine) exec systemd-run -m deploy.listening_cutover routine ;;
-backup) if [[ "${FAIL_BACKUP:-0}" == 1 ]]; then echo 'backup failed' >&2; exit 1; fi
-        exec systemd-run -m deploy.deployment_backup ;;
-migrate) exec systemd-run -m alembic upgrade head ;;
-artwork) exec systemd-run -m one_time_scripts._cache_artwork --existing-only ;;
-*) exit 2 ;;
-esac''',
+                'service-control': self.mock_service_control(),
                 'runuser': 'shift 2; [[ "$1" != -- ]] || shift; exec "$@"',
                 'bash': 'if [[ "$1" == -lc ]]; then shift; exec /bin/bash -c "$@"; fi; exec /bin/bash "$@"',
-                'git': 'exit 0',
+                'git': '''echo "git $*" >> "$COMMAND_LOG"
+if [[ "$1" == branch ]]; then echo main; fi
+if [[ "$1" == rev-parse ]]; then
+    if [[ -f "$COMMAND_LOG.updated" ]]; then echo "$TARGET_SHA"; else echo "$OLD_SHA"; fi
+fi
+if [[ "$1" == merge ]]; then
+    touch "$COMMAND_LOG.updated"
+    exit "${FAIL_UPDATE:-0}"
+fi''',
                 'npm': '''if [[ "$*" == 'run build' ]]; then
 mkdir -p dist/assets
 printf '<html>fixture</html>' > dist/index.html
 printf 'body {}' > dist/assets/new.css
 fi''',
-                'curl': 'echo curl >> "$COMMAND_LOG"; exit "${FAIL_HEALTH:-0}"',
+                'curl': '''echo "curl $*" >> "$COMMAND_LOG"
+if [[ -f "$QUEUED_IMPORT" && "$*" == *recent-listens* ]]; then exit "${FAIL_READ:-0}"; fi
+exit "${FAIL_HEALTH:-0}"''',
                 'sleep': 'exit 0',
                 'systemctl': '''echo "systemctl $*" >> "$COMMAND_LOG"
-if [[ "$1" == show && "$*" == *ActiveState* ]]; then echo inactive; fi
+if [[ "$1" == show && "$*" == *ActiveState* ]]; then
+    case "$*" in
+        *worker.timer) echo "${TIMER_STATE:-active}" ;;
+        *api.service) echo "${API_STATE:-active}" ;;
+        *worker.service)
+            if [[ "${SIGNAL_DRAIN:-0}" == 1 ]]; then kill -TERM "$DEPLOY_PID"; fi
+            echo "${WORKER_STATE:-inactive}" ;;
+    esac
+fi
 if [[ "$1" == show && "$*" == *User* ]]; then echo fixture; fi
 if [[ "$1" == start && "$*" == *api* ]]; then echo consumed > "$QUEUED_IMPORT"; fi
+if [[ "$1" == start && "$*" == *timer* ]]; then exit "${FAIL_TIMER:-0}"; fi
 exit 0''',
                 'systemd-run': '''echo "systemd-run $*" >> "$COMMAND_LOG"
 if [[ -n "${PRIVATE_MARKER:-}" ]]; then : > "$PRIVATE_MARKER"; fi
+case "$*" in
+    *deployment_backup)
+        if [[ "${SIGNAL_BACKUP:-0}" == 1 ]]; then kill -TERM "$DEPLOY_PID"; fi
+        if [[ "${CHANGE_HEAD:-0}" == 1 ]]; then touch "$COMMAND_LOG.updated"; fi
+        touch "$COMMAND_LOG.backup"
+        exit "${FAIL_BACKUP:-0}" ;;
+    *deployment_backup*preflight) exit "${FAIL_SPACE:-0}" ;;
+    *deployment_backup*recovery-check) exit "${FAIL_RECOVERY_CHECK:-0}" ;;
+    *deployment_backup*rotate) exit "${FAIL_ROTATE:-0}" ;;
+    *listening_cutover*routine)
+        if [[ -f "$COMMAND_LOG.backup" ]]; then exit "${FAIL_RECHECK:-0}"; fi
+        exit "${FAIL_ROUTINE:-0}" ;;
+esac
 if [[ "${FAIL_CHECK:-0}" == 1 && ( "$*" == *check-resume* || "$*" == *listening_cutover\\ verify* ) ]]; then exit 1; fi
 exit 0''',
             }.items():
@@ -170,44 +197,126 @@ exit 0''',
                                         capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
 
-    @unittest.skipUnless(sys.platform.startswith('linux'), 'deployment uses Linux flock and systemd')
-    def test_deploy_commit_backs_up_before_updating_and_restarts_after_health(self):
-        script = Path(__file__).resolve().parents[1] / 'deploy/deploy.sh'
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            log, env = self.fake_commands(root)
-            target = 'a' * 40
-            git = root / 'git'
-            git.write_text('''#!/bin/bash
-echo "git $*" >> "$COMMAND_LOG"
-if [[ "$1" == branch ]]; then echo main; fi
-if [[ "$1" == rev-parse ]]; then echo "$TARGET_SHA"; fi
-''')
-            git.chmod(0o755)
-            env.update(FAIL_CHECK='0', TARGET_SHA=target)
-            repo = root / 'repo'
-            (repo / 'deploy').mkdir(parents=True)
-            shutil.copy2(script, repo / 'deploy/deploy.sh')
-            (repo / '.venv/bin').mkdir(parents=True)
-            python = repo / '.venv/bin/python'
-            python.write_text('#!/bin/bash\nexit 0\n')
-            python.chmod(0o755)
-            (repo / 'frontend').mkdir()
-            result = subprocess.run(['bash', str(repo / 'deploy/deploy.sh'), 'deploy-commit', target],
-                                    env=env, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            commands = log.read_text()
-            self.assertLess(commands.index('systemctl stop spotify-tracker-api.service'), commands.index('deploy.deployment_backup'))
-            self.assertLess(commands.index('deploy.deployment_backup'), commands.index('git merge --ff-only'))
-            self.assertLess(commands.index('git merge --ff-only'), commands.index('alembic upgrade head'))
-            self.assertLess(commands.index('curl'), commands.index('systemctl start spotify-tracker-worker.timer'))
-            log.write_text('')
-            env['FAIL_BACKUP'] = '1'
-            result = subprocess.run(['bash', str(repo / 'deploy/deploy.sh'), 'deploy-commit', target],
-                                    env=env, capture_output=True, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn('git merge --ff-only', log.read_text())
-            self.assertNotIn('systemctl start', log.read_text())
+    def deploy_commit(self, **overrides):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        log, env = self.fake_commands(root)
+        env.update(FAIL_CHECK='0', TARGET_SHA='a' * 40, OLD_SHA='b' * 40, **overrides)
+        if not shutil.which('flock'):
+            # macOS lacks the Linux flock executable.
+            lock = root / 'flock'
+            lock.write_text('#!/bin/bash\n[[ "$*" == "-n 9" ]]\n')
+            lock.chmod(0o755)
+        repo = root / 'repo'
+        (repo / 'deploy').mkdir(parents=True)
+        scripts = Path(__file__).resolve().parents[1] / 'deploy'
+        shutil.copy2(scripts / 'recovery.sh', repo / 'deploy')
+        # Fail the drain deadline immediately if a worker remains active.
+        script = repo / 'deploy/deploy.sh'
+        script.write_text((scripts / 'deploy.sh').read_text().replace('WORKER_DRAIN_SECONDS=300',
+                                                                      'WORKER_DRAIN_SECONDS=0'))
+        (repo / '.venv/bin').mkdir(parents=True)
+        python = repo / '.venv/bin/python'
+        python.write_text('#!/bin/bash\nexit 0\n')
+        python.chmod(0o755)
+        (repo / 'frontend').mkdir()
+        result = subprocess.run(['/bin/bash', '-c', 'export DEPLOY_PID=$$; exec /bin/bash "$@"', '_',
+                                 str(script), 'deploy-commit', env['TARGET_SHA']],
+                                env=env, capture_output=True, text=True, timeout=15)
+        return result, log.read_text()
+
+    def test_deploy_commit_orders_preflight_backup_startup_and_rotation(self):
+        result, commands = self.deploy_commit()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cursor = 0
+        for step in (
+                'listening_cutover routine', 'deployment_backup preflight', '/api/public/recent-listens',
+                'systemctl stop spotify-tracker-worker.timer', 'list-jobs', 'systemctl stop spotify-tracker-api',
+                'listening_cutover routine', 'deploy.deployment_backup\n', 'git merge --ff-only',
+                'alembic upgrade head', 'systemctl start spotify-tracker-api', 'curl',
+                '/api/public/recent-listens', 'systemctl start spotify-tracker-worker.timer',
+                'deployment_backup rotate'):
+            cursor = commands.index(step, cursor) + len(step)
+
+    def test_preflight_failure_does_not_stop_services(self):
+        for option in ('FAIL_SPACE', 'FAIL_ROUTINE', 'FAIL_HEALTH', 'API_STATE'):
+            with self.subTest(option=option):
+                result, commands = self.deploy_commit(**{option: '1' if option != 'API_STATE' else 'inactive'})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('systemctl stop', commands)
+                self.assertNotIn('systemctl start', commands)
+                self.assertNotIn('git merge --ff-only', commands)
+
+    def test_destination_failure_validates_and_recovers_previous_release_but_fails_deploy(self):
+        result, commands = self.deploy_commit(FAIL_BACKUP='75')
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertIn('ALBUMARY_DEPLOY_RECOVERED', result.stderr)
+        self.assertNotIn('git merge --ff-only', commands)
+        self.assertNotIn('deployment_backup rotate', commands)
+        recovery = commands.split('deploy.deployment_backup\n')[1]
+        self.assertLess(recovery.index('listening_cutover routine'), recovery.index('recovery-check'))
+        self.assertLess(recovery.index('recovery-check'), recovery.index('systemctl start spotify-tracker-api'))
+        self.assertLess(recovery.index('/api/public/recent-listens'), recovery.index('systemctl start spotify-tracker-worker.timer'))
+
+    def test_restore_only_services_that_were_active(self):
+        for api in ('active', 'inactive'):
+            with self.subTest(api=api):
+                result, commands = self.deploy_commit(FAIL_BACKUP='75', API_STATE=api, TIMER_STATE='inactive')
+                self.assertEqual(result.returncode, 75)
+                self.assertNotIn('systemctl start spotify-tracker-worker.timer', commands)
+                self.assertEqual('systemctl start spotify-tracker-api' in commands, api == 'active')
+
+    def test_drain_timeout_and_cancel_keep_api_running_and_restore_timer(self):
+        for prompt in ({'WORKER_STATE': 'active'}, {'SIGNAL_DRAIN': '1'}):
+            with self.subTest(prompt=prompt):
+                result, commands = self.deploy_commit(**prompt)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('ALBUMARY_DEPLOY_RECOVERED', result.stderr)
+                self.assertNotIn('systemctl stop spotify-tracker-api', commands)
+                self.assertIn('systemctl start spotify-tracker-worker.timer', commands)
+                self.assertNotIn('git merge --ff-only', commands)
+
+    def test_uncertain_backup_and_partial_update_do_not_restart(self):
+        for option in ('FAIL_BACKUP', 'SIGNAL_BACKUP', 'FAIL_UPDATE'):
+            with self.subTest(option=option):
+                result, commands = self.deploy_commit(**{option: '1'})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('systemctl start', commands)
+                self.assertNotIn('recovery-check', commands)
+                self.assertNotIn('ALBUMARY_DEPLOY_RECOVERED', result.stderr)
+
+    def test_recovery_guards_prevent_unsafe_restart(self):
+        for option in ('CHANGE_HEAD', 'FAIL_RECHECK', 'FAIL_RECOVERY_CHECK', 'FAIL_READ'):
+            with self.subTest(option=option):
+                result, commands = self.deploy_commit(FAIL_BACKUP='75', **{option: '1'})
+                self.assertEqual(result.returncode, 75)
+                self.assertIn('ALBUMARY_DEPLOY_RECOVERY_FAILED', result.stderr)
+                self.assertNotIn('systemctl start spotify-tracker-worker.timer', commands)
+                if option == 'FAIL_READ':
+                    self.assertEqual(commands.count('systemctl stop spotify-tracker-api'), 2)
+                else:
+                    self.assertNotIn('systemctl start', commands)
+
+    def test_recovery_timer_failure_reports_failure_and_preserves_restored_api(self):
+        result, commands = self.deploy_commit(FAIL_BACKUP='75', FAIL_TIMER='1')
+        self.assertEqual(result.returncode, 75)
+        self.assertIn('ALBUMARY_DEPLOY_RECOVERY_FAILED', result.stderr)
+        self.assertIn('systemctl start spotify-tracker-api', commands)
+        self.assertNotIn('systemctl stop', commands.split('systemctl start spotify-tracker-api')[1])
+
+    def test_failed_database_read_after_update_stops_new_api_without_rotation(self):
+        result, commands = self.deploy_commit(FAIL_READ='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('systemctl stop spotify-tracker-worker.timer spotify-tracker-api.service', commands)
+        self.assertNotIn('systemctl start spotify-tracker-worker.timer', commands)
+        self.assertNotIn('deployment_backup rotate', commands)
+
+    def test_rotation_failure_does_not_take_down_healthy_new_release(self):
+        result, commands = self.deploy_commit(FAIL_ROTATE='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('systemctl stop', commands.split('deployment_backup rotate')[1])
+        self.assertNotIn('recovery-check', commands)
 
     def test_verify_never_starts_services_and_failed_resume_stays_stopped(self):
         script = Path(__file__).resolve().parents[1] / 'deploy/deploy.sh'

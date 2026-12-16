@@ -9,6 +9,8 @@ WORKER_TIMER="spotify-tracker-worker.timer"
 WORKER_DRAIN_SECONDS=300
 stage="stopping services"
 starting_services=false
+recovery_allowed=false
+api_stop_attempted=false
 HEALTH_URL="http://127.0.0.1:8000/api/health"
 
 cd "$REPO_DIR"
@@ -51,6 +53,9 @@ run_with_api_environment() {
         case "$*" in
             '-m deploy.listening_cutover routine') operation=routine ;;
             '-m deploy.deployment_backup') operation=backup ;;
+            '-m deploy.deployment_backup preflight') operation=preflight ;;
+            '-m deploy.deployment_backup recovery-check') operation=recovery-check ;;
+            '-m deploy.deployment_backup rotate') operation=rotate ;;
             '-m alembic upgrade head') operation=migrate ;;
             '-m one_time_scripts._cache_artwork --existing-only') operation=artwork ;;
             *) echo 'Unsupported application operation.' >&2; return 2 ;;
@@ -92,19 +97,25 @@ wait_for_worker() {
 
 deploy_failed() {
     local result="$1"
-    trap - ERR
+    trap - ERR HUP INT TERM
     echo "Deployment failed while $stage." >&2
-    if $starting_services; then
+    if $recovery_allowed; then
+        if recover_previous_release; then
+            echo "ALBUMARY_DEPLOY_RECOVERED" >&2
+            exit "$result"
+        fi
+        echo "ALBUMARY_DEPLOY_RECOVERY_FAILED" >&2
+    elif $starting_services; then
         as_root systemctl stop "$WORKER_TIMER" "$API_SERVICE" "$WORKER_SERVICE" || true
     fi
     systemctl --no-pager status "$API_SERVICE" "$WORKER_TIMER" "$WORKER_SERVICE" >&2 || true
-    echo "See docs/deployment.md for recovery before starting the services." >&2
+    echo "See docs/deployment.md for recovery. Inspect service state before retrying." >&2
     exit "$result"
 }
 
 check_health() {
     local attempts=0
-    until curl --fail --silent --show-error "$HEALTH_URL" >/dev/null; do
+    until curl --fail --silent --show-error --max-time 3 "$HEALTH_URL" >/dev/null; do
         attempts=$((attempts + 1))
         if [[ $attempts -ge 15 ]]; then
             return 1
@@ -125,23 +136,43 @@ main() {
         # Serialize deployments and reject non-main, dirty, or backwards checkouts
         # before stopping any services. The SHA is validated before interpolation.
         exec 9>"$REPO_DIR/.deployment.lock"
-        flock -n 9 || { echo "Another deployment is running." >&2; exit 1; }
+        flock -n 9 || { echo "Another deployment or backup is running." >&2; exit 1; }
         run_as_repo_owner "test \"\$(git branch --show-current)\" = main && git diff --quiet HEAD -- && git fetch origin main && git merge-base --is-ancestor '$target' origin/main && git merge-base --is-ancestor HEAD '$target'"
-        echo "==> Previously deployed commit: $(run_as_repo_owner 'git rev-parse HEAD')"
+        previous_commit=$(run_as_repo_owner 'git rev-parse HEAD')
+        [[ "$previous_commit" =~ ^[0-9a-f]{40}$ ]] || exit 1
+        echo "==> Previously deployed commit: $previous_commit"
         echo "==> Deploying commit $target"
     elif [[ $# -gt 1 ]]; then
         echo "Unexpected arguments." >&2
         exit 2
     fi
     trap 'deploy_failed "$?"' ERR
-    # Stop new timer invocations and let old code finish before changing the checkout.
-    echo "==> Stopping timer and API"
+    if [[ "$mode" == deploy-commit ]]; then
+        source "$REPO_DIR/deploy/recovery.sh"
+        deployment_preflight
+        trap 'deploy_failed 129' HUP
+        trap 'deploy_failed 130' INT
+        trap 'deploy_failed 143' TERM
+        recovery_allowed=true
+    fi
+    stage="stopping the worker timer"
     as_root systemctl stop "$WORKER_TIMER"
-    as_root systemctl stop "$API_SERVICE"
+    if [[ "$mode" != deploy-commit ]]; then
+        stage="stopping the API"
+        as_root systemctl stop "$API_SERVICE"
+    fi
 
     stage="waiting for the worker"
     echo "==> Waiting for any active worker to finish"
     wait_for_worker
+    if [[ "$mode" == deploy-commit ]]; then
+        # Serve requests during worker drain. Stop writers before the final
+        # checkpoint check and backup.
+        stage="stopping the API"
+        api_stop_attempted=true
+        as_root systemctl stop "$API_SERVICE"
+        recovery_allowed=false
+    fi
 
     if [[ "$mode" == verify || "$mode" == resume ]]; then
         stage="checking the cutover checkpoint"
@@ -169,8 +200,7 @@ main() {
     fi
 
     if [[ "$mode" == deploy-commit ]]; then
-        stage="backing up the database"
-        run_with_api_environment -m deploy.deployment_backup
+        backup_before_update
     fi
 
     stage="updating the repository"
@@ -230,12 +260,22 @@ main() {
 
     stage="checking API health"
     echo "==> Verifying health"
-    check_health
+    if [[ "$mode" == deploy-commit ]]; then
+        check_release
+    else
+        check_health
+    fi
 
     stage="starting the worker timer"
     echo "==> Starting worker timer"
     as_root systemctl start "$WORKER_TIMER"
 
+    if [[ "$mode" == deploy-commit ]]; then
+        # Cleanup failure must not stop the healthy, newly deployed release.
+        starting_services=false
+        stage="rotating deployment backups"
+        run_with_api_environment -m deploy.deployment_backup rotate
+    fi
     echo "Deployment complete."
 }
 

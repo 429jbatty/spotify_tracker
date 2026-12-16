@@ -1,0 +1,2 @@
+# Install separately from the existing deployment allowlist after review.
+jacob ALL=(root) NOPASSWD: /usr/local/sbin/albumary-service-control preflight, /usr/local/sbin/albumary-service-control recovery-check, /usr/local/sbin/albumary-service-control rotate

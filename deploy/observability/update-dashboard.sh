@@ -3,7 +3,7 @@
 set -eu
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-    echo "Usage: $0 PROXMOX_SSH_HOST GRAFANA_CT_ID [operations|backlog|alerts]" >&2
+    echo "Usage: $0 PROXMOX_SSH_HOST GRAFANA_CT_ID [operations|backlog|alerts|reliability]" >&2
     exit 2
 fi
 host=$1
@@ -17,21 +17,28 @@ resource=dashboards
 case "${3-operations}" in
     operations) uid=albumary-operations ;;
     backlog) uid=albumary-backlog ;;
-    alerts)
+    alerts|reliability)
         uid=albumary-backlog
+        if [ "$3" = reliability ]; then uid=albumary-reliability; fi
         resource=alerting
         target=/opt/monitoring/grafana/provisioning/alerting ;;
     *) echo "Unknown Grafana resource" >&2; exit 2 ;;
 esac
 file="$script_dir/grafana/$resource/$uid.json"
+if [ "$uid" = albumary-reliability ]; then
+    file=$(mktemp)
+    trap 'rm -f "$file"' EXIT
+    python3 "$script_dir/reliability_rules.py" > "$file"
+fi
 python3 - "$file" "$resource" "$uid" <<'PY'
 import json, sys
 path, resource, uid = sys.argv[1:]
 with open(path) as stream:
     data = json.load(stream)
 if resource == "alerting":
+    name = "Deployment reliability" if uid == "albumary-reliability" else "Listening backlog"
     valid = (data.get("apiVersion") == 1 and set(data) == {"apiVersion", "groups"}
-             and len(data["groups"]) == 1 and data["groups"][0]["name"] == "Listening backlog"
+             and len(data["groups"]) == 1 and data["groups"][0]["name"] == name
              and data["groups"][0]["rules"])
 else:
     valid = (data.get("apiVersion") == "dashboard.grafana.app/v2"

@@ -11,6 +11,7 @@ case "$1" in
     start-api) exec /usr/bin/systemctl start spotify-tracker-api.service ;;
     start-timer) exec /usr/bin/systemctl start spotify-tracker-worker.timer ;;
     routine) args=(-m deploy.listening_cutover routine) ;;
+    preflight|recovery-check|rotate) args=(-m deploy.deployment_backup "$1") ;;
     backup) args=(-m deploy.deployment_backup) ;;
     migrate) args=(-m alembic upgrade head) ;;
     artwork) args=(-m one_time_scripts._cache_artwork --existing-only) ;;

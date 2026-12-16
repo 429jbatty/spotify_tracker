@@ -43,6 +43,10 @@ os.execl('/bin/sh', 'sh', '-c', script)
                 result = stage(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(target.read_bytes(), (ROOT / "grafana" / resource / target.name).read_bytes())
+            result = stage("reliability")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            health = json.loads((base / "provisioning/alerting/albumary-reliability.json").read_text())
+            self.assertEqual(health["groups"][0]["name"], "Deployment reliability")
             self.assertEqual(stage("../invalid").returncode, 2)
 
     def test_rules_distinguish_absence_volume_and_stalls(self):
