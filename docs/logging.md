@@ -147,6 +147,39 @@ connected source. Operator command JSON goes to stderr and requires opt-in
 collection as described in the observability runbook. A missing
 terminal log means “no terminal observed,” not a durable active/failed job state.
 
+## Listening backlog
+
+After each all-profile worker pass, the worker opens an independent read
+session for one aggregate query across active profiles. This happens after
+`poll_batch` finishes so snapshot costs stay separate from polling costs.
+Individual imports and profile-specific commands do not run this query.
+Setting `ALBUMARY_OPERATION_LOGGING_ENABLED=false` skips it.
+
+A successful read emits `listening_backlog_source` for each active profile's
+source, including zeroes for cleared sources, followed by a single
+`listening_backlog_snapshot` for the entire system. Empty internal migration
+guards with no song reports are omitted. Source events contain internal
+`user_id`, `source_id` and `workload` fields. Workload describes origin, regardless
+of import completion or connection status. Migrated receipts and internal
+legacy plays are `migrated`, other imports are `import` and connections are
+`live`. The global record splits outstanding work into `migrated_count`,
+`import_count` and `live_count` and includes `snapshot_duration_ms` for the read.
+
+Both events report gauges at `snapshot_unix_seconds` (UTC). Use the latest
+sample instead of adding successive samples. No sample means unknown.
+A failed query emits `listening_backlog_snapshot_failed` with the error type
+and leaves the scheduled worker outcome unchanged.
+
+| Field | Meaning |
+|---|---|
+| `outstanding_count` | All nonexcluded pending and no-match plays on active profiles, including future retries. |
+| `untouched_count` | Outstanding plays with no next-check timestamp. |
+| `retry_due_count` | Outstanding plays with a next check at or before the sample. |
+| `due_count` | Untouched plus due retries, before applying the worker batch limit. |
+| `scheduled_count` | Future retries. Due plus scheduled equals outstanding. |
+| `oldest_due_age_seconds` | Age since receipt of the earliest received due play, zero if none. Migrated plays use migration capture time. This includes previous retry waits. |
+| `budget_count`, `provider_count` | Subsets of outstanding plays whose latest reasons are `batch_budget` or `provider_unavailable`, including future retries. |
+
 ## Bind context to a unit of work
 
 Structlog's `merge_contextvars` processor and a context manager attach identifiers to compatible log events

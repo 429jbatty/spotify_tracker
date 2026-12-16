@@ -1,0 +1,333 @@
+{
+  "apiVersion": 1,
+  "groups": [
+    {
+      "orgId": 1,
+      "name": "Listening backlog",
+      "folder": "Albumary",
+      "interval": "5m",
+      "rules": [
+        {
+          "uid": "albumary-backlog-missing",
+          "title": "Albumary · No backlog snapshot",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 3600,
+                "to": 0
+              },
+              "datasourceUid": "albumary-loki",
+              "model": {
+                "refId": "A",
+                "expr": "sum(count_over_time({app=\"albumary\",environment=\"production\",service=\"worker\"} |= \"listening_backlog_snapshot\" | json | __error__=\"\" | event=\"listening_backlog_snapshot\" | snapshot_unix_seconds!=\"\" | keep app [45m])) or vector(0)",
+                "queryType": "instant",
+                "editorMode": "code",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "loki",
+                  "uid": "albumary-loki"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "threshold",
+                "expression": "A",
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "conditions": [
+                  {
+                    "type": "query",
+                    "evaluator": {
+                      "type": "lt",
+                      "params": [
+                        1
+                      ]
+                    },
+                    "operator": {
+                      "type": "and"
+                    },
+                    "query": {
+                      "params": [
+                        "B"
+                      ]
+                    },
+                    "reducer": {
+                      "type": "last",
+                      "params": []
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s",
+          "labels": {
+            "app": "albumary",
+            "environment": "production",
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "No valid backlog report in 45 minutes. Check the worker timer, snapshot failures and log delivery.",
+            "description": "Open Albumary Backlog in Grafana. Check snapshot freshness, then inspect matching runs in Albumary Operations."
+          }
+        },
+        {
+          "uid": "albumary-backlog-large",
+          "title": "Albumary · Large ready backlog",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 3600,
+                "to": 0
+              },
+              "datasourceUid": "albumary-loki",
+              "model": {
+                "refId": "A",
+                "expr": "last_over_time({app=\"albumary\",environment=\"production\",service=\"worker\"} |= \"listening_backlog_snapshot\" | json | __error__=\"\" | event=\"listening_backlog_snapshot\" | keep app, due_count | unwrap due_count | __error__=\"\" [45m]) by (app)",
+                "queryType": "instant",
+                "editorMode": "code",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "loki",
+                  "uid": "albumary-loki"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "threshold",
+                "expression": "A",
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "conditions": [
+                  {
+                    "type": "query",
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        10000
+                      ]
+                    },
+                    "operator": {
+                      "type": "and"
+                    },
+                    "query": {
+                      "params": [
+                        "B"
+                      ]
+                    },
+                    "reducer": {
+                      "type": "last",
+                      "params": []
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "1h",
+          "labels": {
+            "app": "albumary",
+            "environment": "production",
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Over 10,000 plays have been ready for matching for an hour. Inspect the workload breakdown.",
+            "description": "Open Albumary Backlog in Grafana. Check snapshot freshness, then inspect matching runs in Albumary Operations."
+          }
+        },
+        {
+          "uid": "albumary-backlog-stalled",
+          "title": "Albumary · No matching progress",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 3600,
+                "to": 0
+              },
+              "datasourceUid": "albumary-loki",
+              "model": {
+                "refId": "A",
+                "expr": "(sum(last_over_time({app=\"albumary\",environment=\"production\",service=\"worker\"} |= \"listening_backlog_snapshot\" | json | __error__=\"\" | event=\"listening_backlog_snapshot\" | keep app, due_count | unwrap due_count | __error__=\"\" [45m]) by (app)) unless ((sum(sum_over_time({app=\"albumary\",environment=\"production\"} |= \"operation_finished\" | json | __error__=\"\" | validation_run_id=\"\" | event=\"operation_finished\" | operation_type=\"metadata_resolution\" | keep resolution_resolved_events | unwrap resolution_resolved_events | __error__=\"\" [1h])) or vector(0)) > 0)) or vector(0)",
+                "queryType": "instant",
+                "editorMode": "code",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "loki",
+                  "uid": "albumary-loki"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "threshold",
+                "expression": "A",
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "conditions": [
+                  {
+                    "type": "query",
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        0
+                      ]
+                    },
+                    "operator": {
+                      "type": "and"
+                    },
+                    "query": {
+                      "params": [
+                        "B"
+                      ]
+                    },
+                    "reducer": {
+                      "type": "last",
+                      "params": []
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "15m",
+          "labels": {
+            "app": "albumary",
+            "environment": "production",
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Work is due and no resolved plays were observed in the last hour. Check provider errors and matching retries.",
+            "description": "Open Albumary Backlog in Grafana. Check snapshot freshness, then inspect matching runs in Albumary Operations."
+          }
+        },
+        {
+          "uid": "albumary-import-stalled",
+          "title": "Albumary · Import awaiting first processing",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 3600,
+                "to": 0
+              },
+              "datasourceUid": "albumary-loki",
+              "model": {
+                "refId": "A",
+                "expr": "(min_over_time({app=\"albumary\",environment=\"production\",service=\"worker\"} |= \"listening_backlog_source\" | json | __error__=\"\" | event=\"listening_backlog_source\" | workload=\"import\" | keep user_id, source_id, untouched_count | unwrap untouched_count | __error__=\"\" [35m]) by (user_id,source_id) == max_over_time({app=\"albumary\",environment=\"production\",service=\"worker\"} |= \"listening_backlog_source\" | json | __error__=\"\" | event=\"listening_backlog_source\" | workload=\"import\" | keep user_id, source_id, untouched_count | unwrap untouched_count | __error__=\"\" [35m]) by (user_id,source_id))",
+                "queryType": "instant",
+                "editorMode": "code",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "loki",
+                  "uid": "albumary-loki"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "threshold",
+                "expression": "A",
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "conditions": [
+                  {
+                    "type": "query",
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        0
+                      ]
+                    },
+                    "operator": {
+                      "type": "and"
+                    },
+                    "query": {
+                      "params": [
+                        "B"
+                      ]
+                    },
+                    "reducer": {
+                      "type": "last",
+                      "params": []
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "1h",
+          "labels": {
+            "app": "albumary",
+            "environment": "production",
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Untouched plays are waiting on profile {{ $labels.user_id }}, source {{ $labels.source_id }}. Check whether other sources are monopolizing matching.",
+            "description": "Open Albumary Backlog in Grafana. Check snapshot freshness, then inspect matching runs in Albumary Operations."
+          }
+        }
+      ]
+    }
+  ]
+}

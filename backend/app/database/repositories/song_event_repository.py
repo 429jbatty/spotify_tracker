@@ -3,7 +3,7 @@
 from itertools import islice
 from uuid import uuid4
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
 
 from backend.app.database.listening_validation import integer, object_json, submission_key
@@ -11,6 +11,7 @@ from backend.app.database.models import User
 from backend.app.database.models.listening import SongEvent, SubmittedMetadata
 from .ingestion_source_repository import IngestionSourceRepository, SourceConflict
 from .listening.acquisition_batch import WRITE_CHUNK_ROWS, stage_chunk, verify_replay
+from .listening.backlog import outstanding, ready
 from .listening.transaction import require_write
 
 
@@ -206,10 +207,7 @@ class SongEventRepository:
         # limit on how much pending work can eventually be recovered.
         if not 1 <= limit <= 1000:
             raise ValueError("Due batch must be bounded")
-        query = select(SongEvent).join(User, User.id == SongEvent.user_id).where(
-            User.is_active.is_(True), SongEvent.excluded_from_completion == 0,
-            SongEvent.resolution_status.in_(("pending", "no_match")),
-            or_(SongEvent.next_check_us.is_(None), SongEvent.next_check_us <= now_us))
+        query = outstanding(SongEvent).where(ready(now_us))
         if user_id is not None:
             query = query.where(SongEvent.user_id == user_id)
         ordered = query.order_by(SongEvent.next_check_us, SongEvent.id)

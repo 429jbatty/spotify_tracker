@@ -158,7 +158,9 @@ The manual sync route calls `sync_owned_spotify` in
 sources and creates one handler per source. A scheduled target carries the
 profile ID, source ID, provider, transport, incarnation and generation. An
 intervening checkpoint or reconnect makes a queued target stale. The next
-scheduler run selects the current generation.
+scheduler run selects the current generation. After each all-profile pass,
+`tracking/backlog.py` reads [backlog gauges](logging.md#listening-backlog)
+in a separate read session. Telemetry failures leave poll results intact.
 
 `SpotifyPoll` reads the eligible profile, protected credentials and exact
 connection, then closes the read unit. It verifies the Spotify account and

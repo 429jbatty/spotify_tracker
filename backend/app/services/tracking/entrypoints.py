@@ -9,6 +9,7 @@ from backend.app.database.repositories.user_repository import UserRepository
 from backend.app.job_database import job_session_factory
 from backend.app.persistence_logging import database_error_fields
 from backend.app.services.listening.resolution import run_due_resolution
+from backend.app.services.tracking.backlog import report_backlog
 from backend.app.services.tracking.listenbrainz import listenbrainz_poll
 from backend.app.services.tracking.models import OpenSession, PollHandler, PollOutcome, ScheduledPollTarget
 from backend.app.services.tracking.spotify import spotify_poll
@@ -68,4 +69,6 @@ def poll_connections(*, open_session: OpenSession, user_slug: str | None = None)
 def run_tracking_for_all_users() -> list[PollOutcome]:
     """Reuse one job engine while giving each poll independent transaction units."""
     with job_session_factory() as sessions:
-        return poll_connections(open_session=sessions)
+        results = poll_connections(open_session=sessions)
+        report_backlog(sessions)
+        return results

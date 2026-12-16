@@ -162,6 +162,69 @@ Grafana polls for updates every 30 seconds. The datasource and dashboard
 provider must already exist. To roll back, restore an earlier dashboard file
 in the checkout and rerun the script.
 
+### Listening backlog
+
+[Albumary Listening Backlog](grafana/dashboards/albumary-backlog.json) opens
+from **Listening backlog** on Operations. Use the same environment and time
+range to compare the inventory with matching activity. See the
+[Phase 1 plan](../../docs/processing-reliability.md) and
+[event definitions](../../docs/logging.md#listening-backlog).
+
+1. Check **Last report**. The scheduled worker normally samples every 15
+   minutes. Current counts expire after 30 minutes. If they disappear, look
+   for `listening_backlog_snapshot_failed` in the worker journal, check the
+   timer, the operation logging switch and Alloy delivery. No sample means
+   unknown. Only a recorded zero confirms the queue was empty.
+2. Check that **Outstanding plays** equals **Ready now** plus future retries.
+   The migration, import and live counts also sum to outstanding. The source
+   table uses internal profile and source IDs. A closed or deleted source may
+   remain visible until its last sample expires. Loki limits metric series per
+   query. Allow seven series per source when sizing the table.
+3. Compare **Never checked** for an import with global throughput over several
+   passes. Use the time picker end to inspect earlier snapshots. A growing
+   retry count with a declining untouched count can indicate budget pressure.
+   The oldest age includes time in backoff. Logical MusicBrainz calls can
+   include internal SDK retries. Resolved plays do not imply published albums.
+4. The drain estimate divides current outstanding plays by the observed net
+   decrease per second between samples about six hours apart. It is suppressed
+   during growth, flat periods and missing history. It cannot predict when
+   a specific import will finish.
+
+#### Provisioning and verification
+
+Deploy the application first, then confirm a worker report in Explore with
+`{app="albumary",environment="production",service="worker"} | json | event="listening_backlog_snapshot"`.
+Check the query duration in `snapshot_duration_ms`. Update the dashboard files
+and stage the [alert rules](grafana/alerting/albumary-backlog.json) separately.
+
+```sh
+./deploy/observability/update-dashboard.sh nuc 108 backlog
+./deploy/observability/update-dashboard.sh nuc 108 operations
+./deploy/observability/update-dashboard.sh nuc 108 alerts
+```
+
+The last command only stages the file in the central Grafana provisioning
+mount. Apply it through the authorized Grafana admin alerting provisioning
+reload or a planned Grafana restart. See [Grafana file provisioning](https://grafana.com/docs/grafana/latest/alerting/set-up/provision-alerting-resources/file-provisioning/).
+Verify the **Albumary** folder, **Listening backlog** evaluation group, latest
+evaluation and notification routing. The rules inherit the existing policy.
+They do not create a receiver. Check the dashboard figures against the same
+worker snapshot, then verify the origin and activity trends after another run.
+
+| Production alert | Condition at five-minute evaluations |
+|---|---|
+| No backlog snapshot | No successful worker sample in 45 minutes. |
+| Large ready backlog | Over 10,000 due plays for an hour. This is roughly a full day of selections at 100 per 15 minutes. |
+| No matching progress | Ready work with no recorded resolutions in the trailing hour, sustained for 15 minutes. Inspect provider failures and retry reasons. |
+| Import awaiting first processing | A non-migrated import has positive, unchanged untouched counts across the trailing 35 minutes, sustained for an hour. Other sources can still be making progress. |
+
+The thresholds are initial operating choices. The existing migrated backlog
+should trigger the volume rule. A Loki query failure produces a Grafana error
+state. For rollback, restore earlier files and reload. On first installation,
+remove the four provisioned rules using Grafana's `deleteRules` provisioning
+with their UIDs and orgId 1, then reload before removing the worker telemetry.
+Removing the provisioning file alone does not delete the rules.
+
 ### Development example
 
 Start the optional development collector, then run:
