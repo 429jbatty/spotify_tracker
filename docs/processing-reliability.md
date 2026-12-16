@@ -1,10 +1,11 @@
-# Listening processing reliability
+# Albumary reliability roadmap
 
 ## Roadmap
 
 | Phase | Issues | Outcome |
 |---|---|---|
 | 1 | 3 | Measure the persistent backlog, throughput and provider use. Alert on stalls and missing data. |
+| **1.5** | Deployment reliability | [Preflight, safe recovery, retention, restore tests and independent monitoring](deployment-reliability.md) |
 | 2 | 5, 8 | Audit migrated evidence and recovered listens. Decide backfill controls and retry policies. |
 | 3 | 1, 2, 4 | Decouple matching from polling. Share MusicBrainz pacing across processes and schedule profiles fairly. |
 | 4 | 6, 7 | Separate acquisition and matching progress. Only preview measured statistics. |

@@ -80,6 +80,9 @@ the server entry point can bypass the workflow's CI check.
 
 ## Updates
 
+For Phase 1.5, follow the [one-time reliability rollout](deployment-reliability.md#first-rollout)
+before the normal update. The installed checkout controls the first deployment.
+
 1. Merge the reviewed change into `main` and wait for its exact push CI run to
    pass. Choose its full 40-character commit SHA. A same-SHA deployment can
    exercise the workflow, but still stops services and rebuilds the app.
@@ -98,13 +101,13 @@ The workflow serializes automated deployments, validates the SHA and CI,
 connects through Tailscale, and invokes the SSH entry point. On the server,
 `deploy/deploy.sh deploy-commit` checks a clean tracked checkout on `main`,
 fetches `main`, checks ancestry and forward-only movement, and takes a lock.
-It stops the timer and API, drains the worker, checks the cutover checkpoint,
-backs up SQLite and verifies integrity and foreign keys, fast-forwards the
-checkout, installs dependencies, builds the frontend, applies migrations,
-optimizes artwork, starts the API, checks health, and starts the timer. It logs
-the previous and target commits and failure stage. It does not automatically
-roll back. The deployment lock does not protect against a concurrent manual
-run or standalone writers.
+It checks the cutover checkpoint, capacity, service state and running API
+before downtime. It stops the timer, drains the worker while the API remains
+available, then stops the API and rechecks the checkpoint. It verifies a private
+SQLite snapshot before updating the checkout, dependencies, frontend, schema
+and artwork. After both API probes pass, it starts the timer and rotates verified
+backups. The nightly job shares the lock once installed. Manual deployments and
+other standalone writers still require coordination.
 
 The manual fallback runs `sudo ./deploy/deploy.sh` from the checkout and pulls
 the configured upstream; it is not pinned to the SHA supplied to GitHub and
@@ -149,7 +152,9 @@ investigation. Do not assume a failed deployment rolled back.
 Automated deployment makes a private, integrity-checked SQLite backup before
 changing the checkout or running migrations. Find it under
 `DATA_DIR/deployment-backups` using the configured production environment.
-These backups need a separate retention and off-host copy policy. Before a
+Keep two managed snapshots from successful deployments. The
+[nightly backup and restore check](deployment-reliability.md#nightly-backup)
+provides separate historical coverage. Before a
 schema change, verify a recoverable private bundle containing a consistent
 SQLite backup, the matching code commit, frontend build and environment,
 configuration, checkpoint, and media/artwork. Record locations and verify
@@ -158,8 +163,10 @@ should be used for a consistent copy, not a bare copy of a live WAL database.
 
 ### Recover a failed deployment
 
-Keep the API, timer, worker, and standalone writers stopped while investigating
-or restoring. Preserve the failed database and logs for diagnosis. Find the
+First read the [failure and recovery table](deployment-reliability.md#failure-handling).
+A preflight rejection leaves services alone. A recovered release or a rotation
+failure can also leave a healthy app serving requests. For uncertain state
+after changes or a manual restore, keep all writers stopped. Preserve the failed database and logs for diagnosis. Find the
 previous commit and matching backup from the run logs and recovery bundle. For a
 schema rollback, restoring old code alone or running an Alembic downgrade may
 not restore data: restore the matching database and code/frontend/environment

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Installed as a root-owned executable on the Proxmox host, outside the app checkout.
+set -euo pipefail
+umask 077
+mount=${BACKUP_MOUNT:-/mnt/proxmox-usb-backup}
+directory=${BACKUP_DIR:-$mount/albumary-sqlite}
+days=${KEEP_DAYS:-30}
+vmid=${ALBUMARY_VMID:-105}
+database=${ALBUMARY_DB_PATH:-/opt/spotify_tracker/data/spotify_tracker.sqlite}
+[[ "$days" =~ ^[1-9][0-9]*$ ]] || exit 2
+mountpoint -q "$mount" || { echo "Backup drive unavailable" >&2; exit 1; }
+mkdir -p "$directory"
+work=$(mktemp -d "$directory/.nightly.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+archive="$directory/albumary-sqlite.$(date +%Y%m%d-%H%M%S).sqlite.gz"
+
+# Keep the deployment lock through temporary-file cleanup. Only the verified
+# snapshot travels on stdout. Do not execute code from the writable checkout.
+pct exec "$vmid" -- runuser -u jacob -- flock -w 1800 /opt/spotify_tracker/.deployment.lock \
+    bash -euo pipefail -c '
+    umask 077
+    tmp=$(mktemp -d /tmp/albumary-backup.XXXXXXXX)
+    trap "rm -rf -- \"$tmp\"" EXIT
+    IFS="|" read -r pages size < <(sqlite3 -readonly "$1" "SELECT page_count,page_size FROM pragma_page_count,pragma_page_size")
+    available=$(df -B1 --output=avail "$tmp" | tail -1)
+    (( available >= pages * size + 3 * 1024 ** 3 )) || { echo "Insufficient nightly snapshot space" >&2; exit 1; }
+    sqlite3 -readonly "$1" ".timeout 15000" ".backup $tmp/copy"
+    sqlite3 -readonly "$tmp/copy" "PRAGMA integrity_check;" | grep -qx ok
+    cat "$tmp/copy"
+' backup "$database" | gzip -n > "$work/archive.gz"
+
+# Exercise the full restore path on USB before publishing or pruning anything.
+gzip -dc "$work/archive.gz" > "$work/restored.sqlite"
+result=$(sqlite3 -readonly "$work/restored.sqlite" \
+    "PRAGMA integrity_check; PRAGMA foreign_key_check; SELECT count(*) FROM users; SELECT count(*) FROM alembic_version;")
+[[ "$result" =~ ^ok$'\n'[0-9]+$'\n'1$ ]] || { echo "SQLite restore check failed" >&2; exit 1; }
+sync "$work/archive.gz"
+ln "$work/archive.gz" "$archive"
+sync "$directory"
+echo "Restored and verified $archive"
+
+# Only expire generated daily archives, never manual copies or cutover evidence.
+find "$directory" -maxdepth 1 -regextype posix-extended -type f \
+    -regex '.*/albumary-sqlite\.[0-9]{8}-[0-9]{6}\.sqlite\.gz' -mtime "+$days" -delete
