@@ -16,21 +16,23 @@ def schedule_retry(event, status, explanation, now_us, *, cached_miss=False):
         return None
     reason = explanation["reason"]
     prior = event.explanation or {}
-    previous_reason = prior.get("retry_reason", prior.get("reason"))
-    previous_count = 0 if prior.get("parked") else prior.get("retry_count", 0)
-    if reason in YIELD_REASONS:
-        if previous_count:
-            explanation.update(retry_reason=previous_reason, retry_count=previous_count)
-        return now_us + (TRANSIENT_RETRY_US[0] if reason == "provider_cooldown" else BUDGET_RETRY_US)
-
-    count = previous_count if previous_reason == reason else 0
-    if cached_miss and count:
-        # The shared negative cache can be newer than this event's last search.
+    if prior.get("parked"):
+        prior = {}
+    # Completed checks and consecutive outages have independent clocks.
+    count = prior.get("retry_count", 0)
+    outages = prior.get("outage_count", 0)
+    if count:
         explanation["retry_count"] = count
+    if reason in YIELD_REASONS:
+        if outages:
+            explanation["outage_count"] = outages
+        return now_us + (TRANSIENT_RETRY_US[0] if reason == "provider_cooldown" else BUDGET_RETRY_US)
+    if reason == "provider_unavailable":
+        explanation["outage_count"] = min(outages + 1, len(TRANSIENT_RETRY_US))
+        return now_us + TRANSIENT_RETRY_US[explanation["outage_count"] - 1]
+    if cached_miss:
         return now_us + DAY_US
     explanation["retry_count"] = count + 1
-    if reason == "provider_unavailable":
-        return now_us + TRANSIENT_RETRY_US[min(count, len(TRANSIENT_RETRY_US) - 1)]
     if count >= len(MISS_RETRY_US):
         explanation.update(parked=True, parked_at_us=now_us)
         return None
