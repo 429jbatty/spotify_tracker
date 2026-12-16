@@ -10,6 +10,12 @@ loki.source.journal "worker" {
   labels = { app = "albumary", environment = "production", service = "worker" }
   forward_to = [loki.relabel.clean.receiver]
 }
+loki.source.journal "matcher" {
+  matches = "_SYSTEMD_UNIT=spotify-tracker-matcher.service"
+  max_age = "72h"
+  labels = { app = "albumary", environment = "production", service = "worker" }
+  forward_to = [loki.relabel.clean.receiver]
+}
 loki.relabel "clean" {
   forward_to = [loki.write.shared.receiver]
   rule {

@@ -92,3 +92,24 @@ normal matching and publication guards, and skips future checks. It commits
 decisions and can publish listens. It never enables general backfill.
 Repeat only for the chosen IDs when due if a scan needs another pass. Compare
 new albums and repeat listens per provider call before expanding recovery.
+
+## Phase 3 implementation
+
+The [paired systemd timers](../deploy/README.md#matcher-rollout-and-rollback)
+separate scheduled polling from matching. Polling commits plays and checkpoints
+every 15 minutes. The matcher runs one bounded pass, then waits two minutes
+after completion. It reads SQLite even when no connections are active. The
+Phase 2 selector gives profiles and live/import workloads turns within each
+batch. No separate queue or handoff is needed.
+
+Manual syncs and imports retain their immediate matching pass. API requests,
+scheduled jobs and operator commands share the same writable `DATA_DIR` on
+one host. A file lock protects the next permitted request start in
+`.musicbrainz-rate`. The lock covers the request through its response, with a
+1.1-second gap before the next call. A 429 extends the shared deadline
+using Retry-After. A wait beyond five seconds defers work instead of blocking
+a request or deployment drain for the entire cooldown.
+
+Check both the poll completion and matcher snapshot alerts. On the first
+rollout, keep the old combined worker unit until the new deploy script can
+drain both jobs. The split needs no data conversion.

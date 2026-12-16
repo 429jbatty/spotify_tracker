@@ -170,7 +170,7 @@ range to compare the inventory with matching activity. See the
 [Phase 1 plan](../../docs/processing-reliability.md) and
 [event definitions](../../docs/logging.md#listening-backlog).
 
-1. Check **Last report**. The scheduled worker normally samples every 15
+1. Check **Last report**. The matcher normally samples every 2
    minutes. Current counts expire after 30 minutes. If they disappear, look
    for `listening_backlog_snapshot_failed` in the worker journal, check the
    timer, the operation logging switch and Alloy delivery. No sample means
@@ -216,8 +216,9 @@ worker snapshot, then verify the origin and activity trends after another run.
 
 | Production alert | Condition at five-minute evaluations |
 |---|---|
-| No backlog snapshot | No successful worker sample in 45 minutes. |
-| Large ready backlog | Over 10,000 due plays for an hour. This is roughly a full day of selections at 100 per 15 minutes. |
+| No backlog snapshot | No successful matcher snapshot in 45 minutes. |
+| No scheduled poll | No polling batch completed in 45 minutes. |
+| Large ready backlog | Over 10,000 due plays for an hour. The matcher selects up to 100 per pass, with two minutes between completed passes. |
 | No matching progress | Ready work with no recorded resolutions in the trailing hour, sustained for 15 minutes. Inspect provider failures and retry reasons. |
 | Live retry overdue | The oldest live retry is more than 24 hours overdue for a sustained hour. |
 | Import awaiting first processing | A non-migrated import has positive, unchanged untouched counts across the trailing 35 minutes, sustained for an hour. Other sources can still be making progress. |
@@ -225,7 +226,7 @@ worker snapshot, then verify the origin and activity trends after another run.
 The thresholds are initial operating choices. Deferred migration history is
 excluded from the volume rule. A Loki query failure produces a Grafana error
 state. For rollback, restore earlier files and reload. On first installation,
-remove the five provisioned rules using Grafana's `deleteRules` provisioning
+remove the six provisioned rules using Grafana's `deleteRules` provisioning
 with their UIDs and orgId 1, then reload before removing the worker telemetry.
 Removing the provisioning file alone does not delete the rules.
 

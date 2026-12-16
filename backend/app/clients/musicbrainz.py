@@ -1,8 +1,8 @@
 """MusicBrainz and Cover Art Archive requests, pacing, and retries."""
 
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import socket
-import threading
 import time
 from uuid import UUID
 
@@ -10,6 +10,7 @@ import musicbrainzngs
 import requests
 import structlog
 
+from backend.app.clients import musicbrainz_rate
 from backend.app.observability import provider_call, wait, record_provider_attempt, record
 from backend.app.observability.measurements import remote
 
@@ -20,7 +21,6 @@ musicbrainzngs.set_useragent(
 )
 
 
-RATE_LIMIT = 1.1
 MAX_RETRIES = 5
 RETRY_DELAY = 3
 REQUEST_TIMEOUT_SECONDS = 20
@@ -32,20 +32,15 @@ NetworkError = musicbrainzngs.NetworkError
 
 logger = structlog.get_logger(__name__)
 
-_rate_lock = threading.Lock()
-_last_request_time: float | None = None
 
-
+@contextmanager
 def _rate_limited_request(provider="musicbrainz", operation="entity_lookup"):
-    global _last_request_time
-
-    with wait(provider, operation, "pacing"):
-        with _rate_lock:
-            if _last_request_time is not None:
-                remaining = RATE_LIMIT - (time.monotonic() - _last_request_time)
-                if remaining > 0:
-                    time.sleep(remaining)
-            _last_request_time = time.monotonic()
+    with ExitStack() as stack:
+        try:
+            defer = stack.enter_context(musicbrainz_rate.request_slot(provider, operation))
+        except (OSError, ValueError) as exc:
+            raise ProviderOutage("MusicBrainz pacing unavailable") from exc
+        yield defer
 
 
 @remote("cover_art_archive", "image_list")
@@ -65,9 +60,9 @@ def _with_retries(func, *args, **kwargs):
     """
     for attempt in range(MAX_RETRIES):
         try:
-            _rate_limited_request("cover_art_archive", "image_list")
-            record("provider", {"remote_provider": "cover_art_archive", "remote_operation": "image_list", "attempts_observable": False}, sdk_wrapper_attempt_count=1)
-            return func(*args, **kwargs)
+            with _rate_limited_request("cover_art_archive", "image_list"):
+                record("provider", {"remote_provider": "cover_art_archive", "remote_operation": "image_list", "attempts_observable": False}, sdk_wrapper_attempt_count=1)
+                return func(*args, **kwargs)
         except NetworkError:
             if attempt < MAX_RETRIES - 1:
                 with wait("cover_art_archive", "image_list", "retry"):
@@ -173,16 +168,18 @@ def _perform_listening_request(entity, *, mbid=None, remote_operation="entity_lo
         mbid: Optional canonical MusicBrainz entity identifier.
         params: Provider query parameters, including requested relationships or format.
     """
-    _rate_limited_request("musicbrainz", remote_operation)
     path = f"{entity}/{mbid}" if mbid else entity
     response_received = False
     try:
-        response = requests.get(
-            f"https://musicbrainz.org/ws/2/{path}", params=params,
-            headers={"User-Agent": USER_AGENT}, timeout=LISTENING_TIMEOUT_SECONDS,
-            allow_redirects=False,
-        )
-        response_received = True
+        with _rate_limited_request("musicbrainz", remote_operation) as defer:
+            response = requests.get(
+                f"https://musicbrainz.org/ws/2/{path}", params=params,
+                headers={"User-Agent": USER_AGENT}, timeout=LISTENING_TIMEOUT_SECONDS,
+                allow_redirects=False,
+            )
+            response_received = True
+            if response.status_code == 429:
+                defer(response.headers.get("Retry-After"))
         record_provider_attempt("musicbrainz", remote_operation, status_code=response.status_code, failed=response.status_code not in (200, 404))
         if response.status_code == 404:
             return None

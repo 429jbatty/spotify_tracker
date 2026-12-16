@@ -1133,7 +1133,7 @@
             "spec": {
               "options": {
                 "mode": "markdown",
-                "content": "**Check the last report first.** The worker measures active profiles after each scheduled pass, normally every 15 minutes. Current counts use the latest snapshot within 30 minutes of the time picker’s end. A gap means no recent sample. A measured zero means no work in that category.\n\n**Watch “Never checked” by source.** If one import stays flat while other sources shrink, inspect the scheduling order. A successful worker run can leave work waiting.\n\n**Drain estimate** projects the last six hours of net change. A blank estimate means no net decline or insufficient history. New arrivals, retries and deleted history affect the estimate."
+                "content": "**Check the last report first.** The matcher measures active profiles after each scheduled pass, normally two minutes after the previous pass finishes. Current counts use the latest snapshot within 30 minutes of the time picker’s end. A gap means no recent sample. A measured zero means no work in that category.\n\n**Watch “Never checked” by source.** If one import stays flat while other sources shrink, inspect the scheduling order. A successful worker run can leave work waiting.\n\n**Drain estimate** projects the last six hours of net change. A blank estimate means no net decline or insufficient history. New arrivals, retries and deleted history affect the estimate."
               },
               "fieldConfig": {
                 "defaults": {},

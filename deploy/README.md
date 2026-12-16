@@ -44,6 +44,8 @@ Install the systemd units:
 sudo cp deploy/spotify-tracker-api.service /etc/systemd/system/
 sudo cp deploy/spotify-tracker-worker.service /etc/systemd/system/
 sudo cp deploy/spotify-tracker-worker.timer /etc/systemd/system/
+sudo cp deploy/spotify-tracker-matcher.service /etc/systemd/system/
+sudo cp deploy/spotify-tracker-matcher.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now spotify-tracker-api.service
 sudo systemctl enable --now spotify-tracker-worker.timer
@@ -74,23 +76,48 @@ cd /opt/spotify_tracker
 sudo make deploy
 ```
 
-The deploy script pauses the timer and API, drains the running worker, pulls
+The deploy script pauses the timers and API, drains both running jobs, pulls
 the release, installs dependencies, builds the frontend, applies Alembic
 migrations, and optimizes local artwork. It starts the API, checks its health,
 and starts the timer. See the deployment guide for
 [one-time database adoption](../docs/deployment.md#adopt-an-existing-sqlite-database)
 and [failure recovery](../docs/deployment.md#recover-a-failed-deployment).
 
-The worker timer invokes `backend.app.jobs.track_all_users` through
-`spotify-tracker-worker.service`. From the configured checkout, `make track-all`
-runs the same batch manually. Each invocation initializes the schema once
-and processes eligible profiles in separate sessions.
+The worker timer invokes `backend.app.jobs.track_all_users --poll-only` every
+15 minutes. The matcher timer invokes `backend.app.jobs.match_plays` two minutes
+after each completion, and reports backlog snapshots. The matcher timer follows
+the worker timer: starting or stopping the worker timer also starts or stops
+the matcher timer. From the configured checkout, `make track-all` runs the
+combined batch manually.
+
+### Matcher rollout and rollback
+
+First deploy the release containing the upgraded `deploy.sh` while the matcher
+timer is absent. Older deployment scripts cannot drain the matcher and must not
+be used once it is active. After that deployment succeeds, stop the worker
+timer and wait until `spotify-tracker-worker.service` is inactive and has no
+queued systemd jobs (`systemctl list-jobs`). Install both matcher units and the
+updated worker service and timer from this release, run `systemctl daemon-reload`,
+then start the worker timer. Do not independently enable the matcher timer; the
+worker timer pulls it in. Install the updated Alloy configuration using the
+[observability guide](observability/README.md) so matcher logs retain the
+`service=worker` label. Reload the backlog rules and dashboard, then confirm both
+timers, matcher journal output and independent poll and matcher alerts.
+
+For rollback, stop the worker timer and wait until both worker and matcher
+services are inactive with no queued jobs. Restore the previous worker service
+and timer, remove the matcher unit files, and run `systemctl daemon-reload`.
+Restore compatible application code and database following the deployment
+recovery guide before starting the worker timer. The previous worker unit runs
+polling and matching together. Do not restore an older deployment script while
+the matcher timer is installed and active.
 
 ## Checks
 
 ```bash
 curl http://127.0.0.1:8000/api/health
 systemctl status spotify-tracker-api.service
-systemctl list-timers spotify-tracker-worker.timer
+systemctl list-timers spotify-tracker-worker.timer spotify-tracker-matcher.timer
+journalctl -u spotify-tracker-matcher.service -n 100
 journalctl -u spotify-tracker-api.service -n 100
 ```

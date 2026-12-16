@@ -61,6 +61,9 @@ os.execl('/bin/sh', 'sh', '-c', script)
             self.assertEqual(rule["condition"], threshold["refId"])
             self.assertEqual(threshold["model"]["expression"], query["refId"])
             self.assertEqual(rule["execErrState"], "Error")
+        poll = rules["albumary-poll-missing"]["data"][0]["model"]["expr"]
+        self.assertIn('event="poll_batch_completed"', poll)
+        self.assertNotIn("snapshot", poll)
         missing = rules["albumary-backlog-missing"]["data"]
         self.assertIn("or vector(0)", missing[0]["model"]["expr"])
         self.assertEqual(missing[1]["model"]["conditions"][0]["evaluator"], {"type": "lt", "params": [1]})
