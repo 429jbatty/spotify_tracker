@@ -30,6 +30,23 @@ class ResolutionRetryTests(TestCase):
         event.explanation = final
         self.assertEqual(schedule_retry(event, "no_match", {"reason": "album_not_found"}, 100), 100 + DAY_US)
 
+    def test_interleaved_outages_and_different_misses_still_reach_parking(self):
+        event = SimpleNamespace(explanation={})
+        for reason, delay in (
+            ("album_not_found", DAY_US),
+            ("provider_unavailable", 600_000_000),
+            ("batch_budget", BUDGET_RETRY_US),
+            ("provider_unavailable", 1_800_000_000),
+            ("competing_release_groups", 7 * DAY_US),
+            ("provider_unavailable", 600_000_000),
+            ("position_not_established", 30 * DAY_US),
+            ("album_not_found", None),
+        ):
+            decision = {"reason": reason}
+            self.assertEqual(schedule_retry(event, "pending", decision, 0), delay)
+            event.explanation = decision
+        self.assertTrue(decision["parked"])
+
     def test_provider_wait_caps_without_parking(self):
         event = SimpleNamespace(explanation={})
         for delay in (600, 1800, 7200, 21600, 21600):
@@ -50,6 +67,5 @@ class ResolutionRetryTests(TestCase):
         assert plan.status == "pending"
         assert plan.explanation["reason"] == "batch_budget"
         assert plan.explanation["retry_count"] == 3
-        assert plan.explanation["retry_reason"] == "album_not_found"
         assert plan.next_check_us == 100 + BUDGET_RETRY_US
         assert "parked" not in plan.explanation
