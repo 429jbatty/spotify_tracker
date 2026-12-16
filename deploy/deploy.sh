@@ -6,6 +6,8 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 API_SERVICE="spotify-tracker-api.service"
 WORKER_SERVICE="spotify-tracker-worker.service"
 WORKER_TIMER="spotify-tracker-worker.timer"
+MATCHER_SERVICE="spotify-tracker-matcher.service"
+MATCHER_TIMER="spotify-tracker-matcher.timer"
 WORKER_DRAIN_SECONDS=300
 stage="stopping services"
 starting_services=false
@@ -76,19 +78,54 @@ run_with_api_environment() {
         --property="EnvironmentFile=$REPO_DIR/.env" -- "$REPO_DIR/.venv/bin/python" "$@"
 }
 
+check_matcher_timer_stopped() {
+    local load state jobs
+    load="$(systemctl show --property=LoadState --value "$MATCHER_TIMER")" || {
+        [[ "$load" == not-found ]] || return 1
+    }
+    jobs="$(systemctl list-jobs --no-pager --no-legend "$MATCHER_TIMER")" || return 1
+    [[ -z "$jobs" ]] || return 1
+    [[ "$load" == not-found ]] && return 0
+    [[ "$load" == loaded ]] || return 1
+    state="$(systemctl show --property=ActiveState --value "$MATCHER_TIMER")" || return 1
+    [[ "$state" == inactive || "$state" == failed ]]
+}
+
 wait_for_worker() {
     local deadline=$((SECONDS + WORKER_DRAIN_SECONDS))
-    local state jobs
+    local service state jobs load busy
     while true; do
-        if ! state="$(systemctl show --property=ActiveState --value "$WORKER_SERVICE")" ||
-            ! jobs="$(systemctl list-jobs --no-pager --no-legend "$WORKER_SERVICE")"; then
-            return 1
-        fi
-        if [[ -z "$jobs" && ( "$state" == inactive || "$state" == failed ) ]]; then
-            return 0
-        fi
+        busy=false
+        for service in "$WORKER_SERVICE" "$MATCHER_SERVICE"; do
+            load="$(systemctl show --property=LoadState --value "$service")" || {
+                [[ "$service" == "$MATCHER_SERVICE" && "$load" == not-found ]] || {
+                    recovery_allowed=false
+                    return 1
+                }
+            }
+            if ! jobs="$(systemctl list-jobs --no-pager --no-legend "$service")"; then
+                recovery_allowed=false
+                return 1
+            fi
+            # Existing installations need not have the matcher unit yet. A queued
+            # job is still drained even when the unit is not currently loaded.
+            if [[ "$load" == not-found && "$service" == "$MATCHER_SERVICE" ]]; then
+                [[ -z "$jobs" ]] || busy=true
+                continue
+            fi
+            if [[ "$load" != loaded ]] ||
+                ! state="$(systemctl show --property=ActiveState --value "$service")"; then
+                echo "Cannot inspect $service (load state: $load)." >&2
+                recovery_allowed=false
+                return 1
+            fi
+            if [[ -n "$jobs" || ( "$state" != inactive && "$state" != failed ) ]]; then
+                busy=true
+            fi
+        done
+        if ! $busy; then return 0; fi
         if (( SECONDS >= deadline )); then
-            echo "The worker did not finish within $WORKER_DRAIN_SECONDS seconds." >&2
+            echo "The workers did not finish within $WORKER_DRAIN_SECONDS seconds." >&2
             return 1
         fi
         sleep 1
@@ -107,6 +144,7 @@ deploy_failed() {
         echo "ALBUMARY_DEPLOY_RECOVERY_FAILED" >&2
     elif $starting_services; then
         as_root systemctl stop "$WORKER_TIMER" "$API_SERVICE" "$WORKER_SERVICE" || true
+        wait_for_worker || true
     fi
     systemctl --no-pager status "$API_SERVICE" "$WORKER_TIMER" "$WORKER_SERVICE" >&2 || true
     echo "See docs/deployment.md for recovery. Inspect service state before retrying." >&2
@@ -157,6 +195,12 @@ main() {
     fi
     stage="stopping the worker timer"
     as_root systemctl stop "$WORKER_TIMER"
+    stage="checking the matcher timer is stopped"
+    if ! check_matcher_timer_stopped; then
+        recovery_allowed=false
+        echo "Matcher timer did not stop; inspect its systemd configuration." >&2
+        return 1
+    fi
     if [[ "$mode" != deploy-commit ]]; then
         stage="stopping the API"
         as_root systemctl stop "$API_SERVICE"

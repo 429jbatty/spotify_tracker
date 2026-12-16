@@ -149,9 +149,10 @@ terminal log means “no terminal observed,” not a durable active/failed job s
 
 ## Listening backlog
 
-After each all-profile worker pass, the worker opens an independent read
-session for one aggregate query across active profiles. This happens after
-`poll_batch` finishes so snapshot costs stay separate from polling costs.
+The matcher emits one snapshot after each pass, including empty and failed
+passes. Its independent read session measures active profiles outside the
+matching operation. Only polling emits `poll_batch_completed`. Separate
+absence alerts detect either stopped job. Older combined workers emit both.
 Individual imports and profile-specific commands do not run this query.
 Setting `ALBUMARY_OPERATION_LOGGING_ENABLED=false` skips it.
 

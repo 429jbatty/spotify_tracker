@@ -16,7 +16,8 @@ making changes, since server paths and policies can change.
 | `DATA_DIR/deployment-backups` | Private SQLite backups created by automated deployment. These are local, not an off-host backup strategy. |
 | `data/listening-cutover` under the checkout | Retained private checkpoint required by routine deploys. Preserve it with the matching database and configuration. |
 | `spotify-tracker-api.service` | FastAPI, normally on `127.0.0.1:8000`, running as `jacob`. |
-| `spotify-tracker-worker.timer` / `spotify-tracker-worker.service` | Timer and one-shot tracking worker. The template runs every 15 minutes. |
+| `spotify-tracker-worker.timer` / `spotify-tracker-worker.service` | Poll connections every 15 minutes. |
+| `spotify-tracker-matcher.timer` / `spotify-tracker-matcher.service` | Match committed plays two minutes after the previous pass finishes. Follow the [paired rollout](../deploy/README.md#matcher-rollout-and-rollback) after the first code deploy. |
 | Caddy | Serves the frontend build and proxies API and media requests; see `deploy/Caddyfile`. |
 | `/mnt/proxmox-usb-backup/` on `pve-nuc` | Location used for private off-host recovery bundles. Confirm a suitable, current bundle before relying on it. |
 
@@ -94,7 +95,7 @@ before the normal update. The installed checkout controls the first deployment.
    enter the full SHA, and start the run. Watch its logs. Deploy during a quiet
    window: the site is unavailable while the API is stopped.
 4. Confirm the workflow succeeded, the public site and representative
-   database-backed pages work, the API responds, and the worker timer is active.
+   database-backed pages work, the API responds, and both installed timers are active.
    The API health endpoint alone is a basic liveness check.
 
 The workflow serializes automated deployments, validates the SHA and CI,
@@ -102,7 +103,7 @@ connects through Tailscale, and invokes the SSH entry point. On the server,
 `deploy/deploy.sh deploy-commit` checks a clean tracked checkout on `main`,
 fetches `main`, checks ancestry and forward-only movement, and takes a lock.
 It checks the cutover checkpoint, capacity, service state and running API
-before downtime. It stops the timer, drains the worker while the API remains
+before downtime. It stops the paired timers, drains both jobs while the API remains
 available, then stops the API and rechecks the checkpoint. It verifies a private
 SQLite snapshot before updating the checkout, dependencies, frontend, schema
 and artwork. After both API probes pass, it starts the timer and rotates verified
@@ -125,7 +126,7 @@ git status --short --branch
 git rev-parse HEAD
 curl --fail http://127.0.0.1:8000/api/health
 systemctl status spotify-tracker-api.service spotify-tracker-worker.timer spotify-tracker-worker.service
-systemctl list-timers spotify-tracker-worker.timer
+systemctl list-timers spotify-tracker-worker.timer spotify-tracker-matcher.timer
 journalctl -u spotify-tracker-api.service -n 100 --no-pager
 journalctl -u spotify-tracker-worker.service -n 100 --no-pager
 ```
@@ -244,7 +245,8 @@ systemctl show --property=ActiveState --value spotify-tracker-worker.service
 systemctl list-jobs --no-pager --no-legend spotify-tracker-worker.service
 ```
 
-Wait until the worker is `inactive` or `failed` and has no queued jobs. Then
+Repeat the state and queued-job checks for `spotify-tracker-matcher.service` if installed.
+Wait until both jobs are `inactive` or `failed` and have no queued jobs. Then
 pull the migration-enabled release and install its dependencies.
 
 ```bash

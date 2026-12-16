@@ -25,12 +25,13 @@ POLL_HANDLERS: dict[str, Callable[[OpenSession], PollHandler]] = {
 
 
 @observed("poll_batch", trigger="scheduled")
-def poll_connections(*, open_session: OpenSession, user_slug: str | None = None) -> list[PollOutcome]:
+def poll_connections(*, open_session: OpenSession, user_slug: str | None = None, poll_only: bool = False) -> list[PollOutcome]:
     """Poll each supported connection and isolate outcomes by source.
 
     Args:
         open_session: Factory for an independent session per unit of work.
-        user_slug: Optional operator-selected profile used only for enumeration.
+        user_slug: Optional operator-selected profile for polling and matching.
+        poll_only: Leave committed plays for the independent matcher.
 
     Returns:
         One outcome per selected connection in stable order.
@@ -58,17 +59,20 @@ def poll_connections(*, open_session: OpenSession, user_slug: str | None = None)
             results.append(PollOutcome(target.user_id, target.source_id, target.provider, failure="poll_failed"))
         else:
             results.append(PollOutcome(target.user_id, target.source_id, target.provider, counts=acquired.counts))
-            preferred_ids.update(acquired.event_ids)
+            if not poll_only:
+                preferred_ids.update(acquired.event_ids)
     count("selected_source_count", len(targets))
     count("failed_source_count", sum(result.failure is not None for result in results))
-    with open_session() as session:
-        run_due_resolution(session, user_id=user_id, preferred_ids=preferred_ids)
+    if not poll_only:
+        with open_session() as session:
+            run_due_resolution(session, user_id=user_id, preferred_ids=preferred_ids)
     return results
 
 
-def run_tracking_for_all_users() -> list[PollOutcome]:
-    """Reuse one job engine while giving each poll independent transaction units."""
+def run_tracking_for_all_users(*, poll_only=False) -> list[PollOutcome]:
+    """Keep combined runs available for existing installations and local commands."""
     with job_session_factory() as sessions:
-        results = poll_connections(open_session=sessions)
-        report_backlog(sessions)
+        results = poll_connections(open_session=sessions, poll_only=poll_only)
+        if not poll_only:
+            report_backlog(sessions)
         return results

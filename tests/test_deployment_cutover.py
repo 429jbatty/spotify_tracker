@@ -133,10 +133,16 @@ if [[ -f "$QUEUED_IMPORT" && "$*" == *recent-listens* ]]; then exit "${FAIL_READ
 exit "${FAIL_HEALTH:-0}"''',
                 'sleep': 'exit 0',
                 'systemctl': '''echo "systemctl $*" >> "$COMMAND_LOG"
+if [[ "$1" == show && "$*" == *LoadState* ]]; then
+    if [[ "$*" == *matcher.service || "$*" == *matcher.timer ]]; then echo "${MATCHER_LOAD:-loaded}"; else echo loaded; fi
+fi
+if [[ "$1" == list-jobs && "$*" == *matcher.service && "${MATCHER_JOB:-0}" == 1 ]]; then echo queued; fi
 if [[ "$1" == show && "$*" == *ActiveState* ]]; then
     case "$*" in
+        *matcher.timer) echo "${MATCHER_TIMER_STATE:-inactive}" ;;
         *worker.timer) echo "${TIMER_STATE:-active}" ;;
         *api.service) echo "${API_STATE:-active}" ;;
+        *matcher.service) echo "${MATCHER_STATE:-inactive}" ;;
         *worker.service)
             if [[ "${SIGNAL_DRAIN:-0}" == 1 ]]; then kill -TERM "$DEPLOY_PID"; fi
             echo "${WORKER_STATE:-inactive}" ;;
@@ -276,6 +282,32 @@ exit 0''',
                 self.assertNotIn('systemctl stop spotify-tracker-api', commands)
                 self.assertIn('systemctl start spotify-tracker-worker.timer', commands)
                 self.assertNotIn('git merge --ff-only', commands)
+
+    def test_matcher_drains_before_api_stop_and_backup(self):
+        result, commands = self.deploy_commit()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(commands.index('list-jobs --no-pager --no-legend spotify-tracker-matcher.service'),
+                        commands.index('systemctl stop spotify-tracker-api'))
+        for option in ('MATCHER_STATE', 'MATCHER_JOB'):
+            with self.subTest(option=option):
+                result, commands = self.deploy_commit(**{option: 'active' if option == 'MATCHER_STATE' else '1'})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('systemctl stop spotify-tracker-api', commands)
+                self.assertNotIn('deploy.deployment_backup\n', commands)
+
+    def test_running_matcher_timer_fails_closed(self):
+        result, commands = self.deploy_commit(MATCHER_TIMER_STATE='active')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('systemctl start', commands)
+        self.assertNotIn('deploy.deployment_backup\n', commands)
+
+    def test_matcher_absent_is_compatible_but_unknown_load_fails_closed(self):
+        result, commands = self.deploy_commit(MATCHER_LOAD='not-found')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result, commands = self.deploy_commit(MATCHER_LOAD='error')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('systemctl start', commands)
+        self.assertNotIn('deploy.deployment_backup\n', commands)
 
     def test_uncertain_backup_and_partial_update_do_not_restart(self):
         for option in ('FAIL_BACKUP', 'SIGNAL_BACKUP', 'FAIL_UPDATE'):
