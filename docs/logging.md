@@ -162,8 +162,10 @@ guards with no song reports are omitted. Source events contain internal
 `user_id`, `source_id` and `workload` fields. Workload describes origin, regardless
 of import completion or connection status. Migrated receipts and internal
 legacy plays are `migrated`, other imports are `import` and connections are
-`live`. The global record splits outstanding work into `migrated_count`,
-`import_count` and `live_count` and includes `snapshot_duration_ms` for the read.
+`live`. The global record splits active work into `import_count` and `live_count`, reports
+nonparked deferred migration work as `migrated_count` and all parked work as
+`parked_count`, and includes `snapshot_duration_ms` for the read. Migrated
+sources are deferred from automatic matching; parked events are also excluded.
 
 Both events report gauges at `snapshot_unix_seconds` (UTC). Use the latest
 sample instead of adding successive samples. No sample means unknown.
@@ -172,12 +174,14 @@ and leaves the scheduled worker outcome unchanged.
 
 | Field | Meaning |
 |---|---|
-| `outstanding_count` | All nonexcluded pending and no-match plays on active profiles, including future retries. |
+| `outstanding_count` | Actionable pending and no-match plays on active profiles, including future retries; excludes migrated and parked work. |
 | `untouched_count` | Outstanding plays with no next-check timestamp. |
 | `retry_due_count` | Outstanding plays with a next check at or before the sample. |
 | `due_count` | Untouched plus due retries, before applying the worker batch limit. |
 | `scheduled_count` | Future retries. Due plus scheduled equals outstanding. |
-| `oldest_due_age_seconds` | Age since receipt of the earliest received due play, zero if none. Migrated plays use migration capture time. This includes previous retry waits. |
+| `oldest_due_age_seconds` | Age since receipt of the earliest received due play, zero if none. This includes previous retry waits. |
+| `oldest_live_retry_age_seconds` | Time since the earliest due live retry’s next-check timestamp, zero if none. |
+| `migrated_count`, `parked_count` | Deferred nonparked migrated plays and parked plays, respectively. |
 | `budget_count`, `provider_count` | Subsets of outstanding plays whose latest reasons are `batch_budget` or `provider_unavailable`, including future retries. |
 
 ## Bind context to a unit of work

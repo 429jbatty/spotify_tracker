@@ -17,6 +17,7 @@ from backend.app.services.metadata.recording_lookup import RecordingResult, find
 from backend.app.services.metadata.records import listening_album_description, listening_cover_url
 from backend.app.services.metadata.reference import Reference
 
+from .scheduling import budget_order, schedule_retry
 from .plays import stable_key, utc_us
 from .resolution_inputs import CatalogFacts, EventInput, reported_context
 
@@ -26,10 +27,6 @@ from backend.app.observability.measurements import measured
 
 logger = structlog.get_logger(__name__)
 DUE_BATCH_SIZE = 100
-# Busy passes yield briefly. Transport errors receive ten minutes before rechecking;
-# complete misses use the adopted one-to-32-day schedule.
-BUDGET_RETRY_US = 60_000_000
-TRANSIENT_RETRY_US = 600_000_000
 CANDIDATE_TTL_US = 7 * DAY_US
 
 
@@ -132,27 +129,6 @@ def _explanation(selection, song, recording_basis, reason):
     return explanation
 
 
-def _retry_time(event, status, reason, now_us):
-    """Choose durable backoff independently of the recording-mapping schedule.
-
-    Args:
-        event: Detached play evidence, profile identity and current mapping state.
-        status: Prepared resolution status.
-        reason: Stable explanation code for the prepared result.
-        now_us: Fixed operation time in UTC epoch microseconds.
-    """
-    if status in {"conflict", "resolved"}:
-        return None, None
-    if reason in {"batch_budget", "reference_candidates_truncated"}:
-        return now_us + BUDGET_RETRY_US, None
-    if reason == "provider_unavailable":
-        return now_us + TRANSIENT_RETRY_US, None
-    prior = event.explanation or {}
-    count = prior.get("retry_count", 0) if prior.get("reason") == reason else 0
-    count = min(count + 1, 6)
-    return now_us + 2 ** (count - 1) * DAY_US, count
-
-
 def _plan_event(event, report, lookup, recording_results, upstream, now_us):
     """Resolve an event without carrying its profile-specific inputs into shared caches.
 
@@ -184,13 +160,16 @@ def _plan_event(event, report, lookup, recording_results, upstream, now_us):
             # Album-derived evidence belongs to this plan and its catalog fences.
             # Sharing it would let another plan commit it after these fences fail.
             album_inferred = True
-        elif not position and reason != "bonus_track" and event.submitted_id not in recording_results:
+        elif (not position and reason not in {"bonus_track", "provider_unavailable"}
+              and event.submitted_id not in recording_results):
             try:
                 automatic = find_recording(lookup.budget, event.query, event.duration_ms)
-            except (LookupDeferred, mb.MetadataUnavailable):
-                # A provider outage leaves the recording search due. Album evidence
-                # prepared independently above can still be committed.
+            except (LookupDeferred, mb.MetadataUnavailable) as exc:
+                # An incomplete recording search cannot establish a negative result.
                 automatic = None
+                deferred = str(exc) if isinstance(exc, LookupDeferred) else "provider_unavailable"
+                if status == "no_match" or (status == "pending" and deferred != "recording_search_truncated"):
+                    status, reason = "pending", deferred
         if automatic and automatic.mbid and automatic.mbid != recording:
             recording, basis = event.mapping.selected(supplied, automatic=automatic.mbid)
             song = replace(raw_song, recording_mbid=recording)
@@ -198,15 +177,14 @@ def _plan_event(event, report, lookup, recording_results, upstream, now_us):
                 writes.clear()
                 selection, status, reason = _search_album(lookup, context, song, writes, event)
     if _needs_recording(event, supplied, now_us):
-        if not album_inferred:
+        if not album_inferred and automatic is not None:
             recording_results[event.submitted_id] = automatic
     else:
         automatic = None
 
-    next_check, retry_count = _retry_time(event, status, reason, now_us)
     explanation = _explanation(selection, song, basis, reason)
-    if retry_count is not None:
-        explanation["retry_count"] = retry_count
+    next_check = schedule_retry(event, status, explanation, now_us,
+                                cached_miss=reason == "album_not_found" and not writes and automatic is None)
     if status == "pending" and lookup.reference_scan:
         explanation["reference_scan"] = lookup.reference_scan
     public_writes = tuple(write for write in writes if write.status != "verified"
@@ -216,7 +194,7 @@ def _plan_event(event, report, lookup, recording_results, upstream, now_us):
 
 
 @measured("prepare_matches", detail=True)
-def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, preferred_ids=()):
+def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, requested_ids=None, preferred_ids=()):
     """Read due evidence, then prepare provider-backed decisions outside SQLite transactions.
 
     Args:
@@ -224,6 +202,7 @@ def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, p
         now_us: Fixed due-work selection time.
         user_id: Optional authorized profile scope.
         source_id: Optional import origin for fallback work from that receipt.
+        requested_ids: Explicit operator-selected plays for a single profile.
         preferred_ids: Current acquisition IDs considered before retained backlog.
 
     Returns:
@@ -238,8 +217,11 @@ def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, p
     with stage("select_due", detail=True):
         with session.begin():
             begin_read(session)
-            pending = events.due(now_us=now_us, user_id=user_id, source_id=source_id,
-                                 preferred_ids=preferred_ids, limit=DUE_BATCH_SIZE)
+            if requested_ids is not None:
+                pending = events.requested(user_id, requested_ids, now_us=now_us)
+            else:
+                pending = events.due(now_us=now_us, user_id=user_id, source_id=source_id,
+                                     preferred_ids=preferred_ids, limit=DUE_BATCH_SIZE)
             inputs = [EventInput.capture(events, event) for event in pending]
             count("resolution_due_events", len(pending))
     if not inputs:
@@ -268,14 +250,20 @@ def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, p
     upstream = upstream_recordings(event.query for event in inputs if event and event.event_id in reports
                                   and _needs_recording(event, reports[event.event_id][2], now_us))
     recording_results, results = {}, []
-    for event in inputs:
-        if not event:
-            continue
+    for event in budget_order(inputs, lookup.budget):
         if event.event_id in conflicts:
             results.append(EventResolution(event, (), None, "conflict",
                                            {"version": 1, "reason": conflicts[event.event_id]}, None, None, ()))
         elif event.event_id in reports:
-            results.append(_plan_event(event, reports[event.event_id], lookup, recording_results, upstream, now_us))
+            had_capacity = lookup.budget.remaining and not lookup.budget.cooling_down
+            plan = _plan_event(event, reports[event.event_id], lookup, recording_results, upstream, now_us)
+            # A retry with no chance to run keeps its place and overdue timestamp.
+            if (event.next_check_us is not None and not had_capacity
+                    and plan.explanation["reason"] in {"batch_budget", "provider_cooldown"}
+                    and not plan.cache_writes and not plan.recording
+                    and plan.explanation.get("reference_scan") == (event.explanation or {}).get("reference_scan")):
+                continue
+            results.append(plan)
     count("resolution_prepared_plans", len(results))
     return results
 
@@ -377,7 +365,7 @@ def apply_resolution_batch(session, plans, *, now_us):
     for plan in ready:
         stage_effects(session, **{f"resolution_{plan.status}_events": 1})
         reason = plan.explanation.get("reason")
-        safe_reasons = {"provider_unavailable", "batch_budget", "reference_budget", "position_not_established",
+        safe_reasons = {"provider_unavailable", "provider_cooldown", "batch_budget", "reference_budget", "position_not_established",
                         "album_type_unavailable", "album_context_missing", "supplied_release_unavailable",
                         "provider_relationships_truncated", "provider_release_unavailable", "local_album_candidates_truncated",
                         "competing_release_groups", "album_candidate_changed", "album_track_not_corroborated",
@@ -392,20 +380,21 @@ def apply_resolution_batch(session, plans, *, now_us):
 
 
 @observed("metadata_resolution", reuse=True, context=lambda session, **scope: {"user_id": scope.get("user_id"), "scope": "profile" if scope.get("user_id") is not None else "multi_profile"})
-def resolve_due_events(session, *, user_id=None, source_id=None, preferred_ids=(), now_us=None):
+def resolve_due_events(session, *, user_id=None, source_id=None, requested_ids=None, preferred_ids=(), now_us=None):
     """Run one bounded due-work pass independently of connection and receipt status.
 
     Args:
         session: Caller-owned SQLAlchemy session for the stated read or write unit.
         user_id: Optional profile scope for due-work selection.
         source_id: Optional import origin used to prioritize receipt backlog.
+        requested_ids: Explicit operator-selected plays for a single profile.
         preferred_ids: Current acquisition event IDs considered before older due work.
         now_us: Fixed operation time in UTC epoch microseconds.
     """
     if now_us is None:
         now_us = utc_us()
     plans = prepare_resolution_batch(session, user_id=user_id, source_id=source_id,
-                                     preferred_ids=preferred_ids, now_us=now_us)
+                                     preferred_ids=preferred_ids, requested_ids=requested_ids, now_us=now_us)
     if not plans:
         current_operation().outcome = "no_work"
         return ResolutionBatch(0, 0, frozenset())

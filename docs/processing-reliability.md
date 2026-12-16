@@ -6,7 +6,7 @@
 |---|---|---|
 | 1 | 3 | Measure the persistent backlog, throughput and provider use. Alert on stalls and missing data. |
 | **1.5** | Deployment reliability | [Preflight, safe recovery, retention, restore tests and independent monitoring](deployment-reliability.md) |
-| 2 | 5, 8 | Audit migrated evidence and recovered listens. Decide backfill controls and retry policies. |
+| 2 | 5, 8 | Defer migrated history, share lookup capacity and bound retries. |
 | 3 | 1, 2, 4 | Decouple matching from polling. Share MusicBrainz pacing across processes and schedule profiles fairly. |
 | 4 | 6, 7 | Separate acquisition and matching progress. Only preview measured statistics. |
 | 5 | 9, 10, 11 | Benchmark lookup reuse, SQL and throughput. Add operational controls. |
@@ -48,3 +48,47 @@ The operational question is whether individual workloads are making progress.
 No schema changes, extra provider calls, new workers or processing-policy
 changes belong in this phase. Telemetry failures must leave committed work
 intact. The 15-minute sampling cadence cannot reveal every short-lived state.
+
+## Phase 2 implementation
+
+The December 16 audit found 204,597 unresolved migrated Spotify plays.
+The first 29 recovered listens were repeats across five existing albums,
+all from one import. That sample supports preserving the evidence and
+pausing bulk recovery. It cannot predict the yield of the other imports.
+
+- Scheduled matching skips migration receipts and legacy sources. A new ZIP
+  or Last.fm import remains active regardless of how old the plays are.
+  This is a selection rule. No event, checkpoint or existing listen is removed.
+- Within each 100-play pass, reserve 25 places and six of the existing 24
+  MusicBrainz calls for due retries. Either side can borrow unused capacity.
+  Interleave profiles and live/import work, oldest due first within each
+  retry queue. Immediate import processing stays scoped to its receipt.
+- Budget yields and advancing release scans preserve retry progress. An
+  untouched overdue retry keeps its place if no call was available. Network
+  errors, rate limits and server outages stop new MusicBrainz calls for that
+  pass. Failed plays wait 10 minutes, 30 minutes, two hours, then six hours.
+  These are eligibility times. The scheduled worker runs every 15 minutes.
+- Repeated misses and inconclusive results wait one, seven and 30 days.
+  A fourth unsuccessful check parks the play. A newer positive recording
+  mapping or that profile's own correction makes it eligible again. Published,
+  excluded and conflicting plays remain protected.
+- Monitor active, migrated and parked totals separately using the
+  [backlog runbook](../deploy/observability/README.md#listening-backlog).
+  A drop in active work at rollout represents reclassification. Ignore the
+  six-hour drain estimate until its baseline is entirely post-rollout.
+
+### Targeted recovery
+
+For a promising album window, select the owning profile and specific song
+event IDs. Run one bounded pass with the application's database configuration
+during a quiet period. For example, for profile 7 and three event IDs run
+
+```sh
+python -m backend.app.jobs.recheck_plays --user-id 7 101 102 103
+```
+
+The command accepts 1–100 IDs. It can revisit parked or migrated plays, uses
+normal matching and publication guards, and skips future checks. It commits
+decisions and can publish listens. It never enables general backfill.
+Repeat only for the chosen IDs when due if a scan needs another pass. Compare
+new albums and repeat listens per provider call before expanding recovery.

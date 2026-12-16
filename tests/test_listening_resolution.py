@@ -481,6 +481,39 @@ class ListeningResolutionTests(ListeningResolutionFixture):
             self.assertLess(attempt.window_end_us, self.now)
             self.assertIsNotNone(attempt.published_at_us)
 
+    def test_outage_preserves_overdue_time_for_retries_that_never_ran(self):
+        with patch.object(imports, "run_due_resolution"):
+            self.import_scrobbles([album_scrobble(), album_scrobble("Other", album="Another")])
+        first, second = self.events()
+        with self.sessions() as session, listening_write(session):
+            for item in (first, second):
+                SongEventRepository(session).resolve(
+                    item.user_id, item.id, album_id=None, status="pending",
+                    next_check_us=self.now - resolution.DAY_US, explanation={"reason": "batch_budget"})
+        self.provider["find_album_groups"].side_effect = mb.ProviderOutage("offline")
+        self.scheduled()
+        attempted, waiting = self.events()
+        self.assertEqual(attempted.resolution_json["reason"], "provider_unavailable")
+        self.assertGreater(attempted.next_check_us, self.now)
+        self.assertEqual(waiting.next_check_us, self.now - resolution.DAY_US)
+        self.assertEqual(self.provider["find_album_groups"].call_count, 1)
+
+    def test_explicit_recheck_uses_normal_resolution_without_reopening_history(self):
+        with patch.object(imports, "run_due_resolution"):
+            self.import_scrobbles([album_scrobble(), album_scrobble("Second")])
+        first, second = self.events()
+        with self.sessions() as session, listening_write(session):
+            for item in (first, second):
+                SongEventRepository(session).resolve(
+                    item.user_id, item.id, album_id=None, status="no_match",
+                    explanation={"parked": True, "parked_at_us": self.now})
+        with self.sessions() as session:
+            result = resolution.resolve_due_events(session, user_id=first.user_id, requested_ids=[first.id])
+        self.assertEqual(result.applied, 1)
+        self.scheduled()
+        self.assertEqual(self.events()[0].resolution_status, "resolved")
+        self.assertTrue(self.events()[1].resolution_json["parked"])
+
     def test_worker_counts_failed_fetches_against_a_global_budget(self):
         from backend.app.services.metadata.listening_lookup import BatchBudget
 
@@ -707,6 +740,7 @@ class ListeningResolutionTests(ListeningResolutionFixture):
         with self.sessions() as session:
             plans = resolution.prepare_resolution_batch(session, now_us=self.now)
             self.assertEqual(len(plans), 2)
+            plans.sort(key=lambda plan: plan.event.user_id)
             self.assertEqual(plans[0].recording.mbid, SONG)
             # B's independently verified edition uses a different recording for this title.
             self.assertNotEqual(plans[1].explanation["recording_mbid"], SONG)

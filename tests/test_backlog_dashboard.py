@@ -59,7 +59,18 @@ class BacklogDashboardTest(unittest.TestCase):
                 gauges.update(re.findall(r"unwrap (\w+)", expr))
         self.assertTrue({"outstanding_count", "due_count", "untouched_count", "oldest_due_age_seconds",
                          "retry_due_count", "scheduled_count", "budget_count", "provider_count",
-                         "migrated_count", "import_count", "live_count", "snapshot_unix_seconds"} <= gauges.keys())
+                         "migrated_count", "parked_count", "oldest_live_retry_age_seconds",
+                         "import_count", "live_count", "snapshot_unix_seconds"} <= gauges.keys())
+
+    def test_live_retry_alert_uses_overdue_age_and_existing_routing(self):
+        path = DASHBOARDS.parent / "alerting/albumary-backlog.json"
+        rules = json.loads(path.read_text())["groups"][0]["rules"]
+        rule, = [r for r in rules if r["uid"] == "albumary-live-retry-overdue"]
+        self.assertIn('environment="production"', rule["data"][0]["model"]["expr"])
+        self.assertIn("unwrap oldest_live_retry_age_seconds", rule["data"][0]["model"]["expr"])
+        self.assertEqual(rule["data"][1]["model"]["conditions"][0]["evaluator"]["params"], [86400])
+        self.assertEqual(rule["for"], "1h")
+        self.assertEqual(rule["labels"]["severity"], "warning")
 
     def test_eta_requires_net_decline_and_activity_uses_observed_calls(self):
         eta, = [expr for expr in self.expressions if "offset" in expr]

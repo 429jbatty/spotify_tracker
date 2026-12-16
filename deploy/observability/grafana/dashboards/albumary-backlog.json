@@ -38,7 +38,7 @@
         "spec": {
           "id": 1,
           "title": "Outstanding plays",
-          "description": "All active profiles. Includes first checks and retries, even those scheduled for later. Excludes protected history and terminal decisions.",
+          "description": "Active imports and live tracking, including scheduled retries. Deferred migration history and parked plays are counted separately.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -257,7 +257,7 @@
         "spec": {
           "id": 4,
           "title": "Oldest ready play",
-          "description": "Time since Albumary received the oldest eligible play. Migrated plays use migration time. Includes overdue retries.",
+          "description": "Time since receipt of the oldest active ready play, including overdue retries.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -463,8 +463,8 @@
         "kind": "Panel",
         "spec": {
           "id": 7,
-          "title": "Outstanding by origin",
-          "description": "Origin of the first report for each pending play. An import may have finished collecting songs while album matching continues.",
+          "title": "Active and deferred by origin",
+          "description": "Active import and live work alongside deferred migrated history. Parked work is shown separately.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -485,7 +485,7 @@
                         "expr": "last_over_time({app=\"albumary\",environment=\"$environment\",service=\"worker\"} |= \"listening_backlog_snapshot\" | json | __error__=\"\" | event=\"listening_backlog_snapshot\" | keep migrated_count | unwrap migrated_count | __error__=\"\" [30m])",
                         "instant": false,
                         "queryType": "range",
-                        "legendFormat": "Migrated history"
+                        "legendFormat": "Deferred migrated history"
                       }
                     },
                     "refId": "A",
@@ -1142,6 +1142,144 @@
             }
           }
         }
+      },
+      "panel-14": {
+        "kind": "Panel",
+        "spec": {
+          "id": 14,
+          "title": "Oldest live retry overdue",
+          "description": "Time since the earliest due live retry was scheduled for recheck.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "albumary-loki"
+                      },
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "last_over_time({app=\"albumary\",environment=\"$environment\",service=\"worker\"} |= \"listening_backlog_snapshot\" | json | __error__=\"\" | event=\"listening_backlog_snapshot\" | keep oldest_live_retry_age_seconds | unwrap oldest_live_retry_age_seconds | __error__=\"\" [30m])",
+                        "instant": true,
+                        "queryType": "instant"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "",
+            "spec": {
+              "options": {
+                "colorMode": "value",
+                "graphMode": "none",
+                "textMode": "value",
+                "reduceOptions": {
+                  "values": false,
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": ""
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "s",
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "orange"
+                  },
+                  "decimals": 0
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-15": {
+        "kind": "Panel",
+        "spec": {
+          "id": 15,
+          "title": "Parked plays",
+          "description": "Pending or no-match plays parked across active profiles, including migrated sources.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "albumary-loki"
+                      },
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "last_over_time({app=\"albumary\",environment=\"$environment\",service=\"worker\"} |= \"listening_backlog_snapshot\" | json | __error__=\"\" | event=\"listening_backlog_snapshot\" | keep parked_count | unwrap parked_count | __error__=\"\" [30m])",
+                        "instant": true,
+                        "queryType": "instant"
+                      }
+                    },
+                    "refId": "A",
+                    "hidden": false
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "",
+            "spec": {
+              "options": {
+                "colorMode": "value",
+                "graphMode": "none",
+                "textMode": "value",
+                "reduceOptions": {
+                  "values": false,
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": ""
+                }
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "orange"
+                  },
+                  "decimals": 0
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
       }
     },
     "layout": {
@@ -1314,6 +1452,32 @@
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-13"
+              }
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 0,
+              "y": 37,
+              "width": 12,
+              "height": 5,
+              "element": {
+                "kind": "ElementReference",
+                "name": "panel-14"
+              }
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 12,
+              "y": 37,
+              "width": 12,
+              "height": 5,
+              "element": {
+                "kind": "ElementReference",
+                "name": "panel-15"
               }
             }
           }

@@ -49,6 +49,7 @@ class BatchBudget:
     def __init__(self, limit=REMOTE_CALL_LIMIT):
         self.remaining = limit
         self.results = {}
+        self.cooling_down = False
 
     def fetch(self, operation, *args, **kwargs):
         """Count one distinct outbound attempt and replay its result within the pass.
@@ -60,6 +61,8 @@ class BatchBudget:
         """
         key = operation, args, tuple(sorted(kwargs.items()))
         if key not in self.results:
+            if self.cooling_down:
+                raise LookupDeferred("provider_cooldown")
             if not self.remaining:
                 count("metadata_budget_deferred_count")
                 raise LookupDeferred("batch_budget")
@@ -69,6 +72,7 @@ class BatchBudget:
             try:
                 value = operation(*args, **kwargs)
             except mb.MetadataUnavailable as exc:
+                self.cooling_down = isinstance(exc, mb.ProviderOutage)
                 value = exc
             self.results[key] = value
         else:

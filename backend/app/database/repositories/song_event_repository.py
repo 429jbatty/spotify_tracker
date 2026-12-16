@@ -8,10 +8,10 @@ from sqlalchemy.dialects.sqlite import insert
 
 from backend.app.database.listening_validation import integer, object_json, submission_key
 from backend.app.database.models import User
-from backend.app.database.models.listening import SongEvent, SubmittedMetadata
+from backend.app.database.models.listening import IngestionSource, SongEvent, SubmittedMetadata
 from .ingestion_source_repository import IngestionSourceRepository, SourceConflict
 from .listening.acquisition_batch import WRITE_CHUNK_ROWS, stage_chunk, verify_replay
-from .listening.backlog import outstanding, ready
+from .listening.backlog import actionable, outstanding, ready
 from .listening.transaction import require_write
 
 
@@ -183,6 +183,15 @@ class SongEventRepository:
         self.session.flush()
         return row
 
+    def requested(self, user_id, event_ids, *, now_us):
+        """One explicit recovery batch. Keep profile, terminal and backoff guards."""
+        integer(user_id)
+        if not 1 <= len(event_ids) <= 100:
+            raise ValueError("Request between 1 and 100 specific plays")
+        return list(self.session.scalars(outstanding(SongEvent).where(
+            SongEvent.user_id == user_id, SongEvent.id.in_(event_ids), ready(now_us),
+        ).order_by(SongEvent.listened_at_us, SongEvent.id)))
+
     def due(self, *, now_us, limit=100, user_id=None, source_id=None, preferred_ids=()):
         """Select bounded unresolved work independently of source lifecycle.
 
@@ -197,7 +206,7 @@ class SongEventRepository:
             preferred_ids: In-memory current-acquisition IDs to consider before backlog.
 
         Returns:
-            Events ordered by next-check time and then stable event ID.
+            Fresh work and due retries, interleaved by profile and live/import origin.
 
         Raises:
             ValueError: The timestamp or batch limit is invalid.
@@ -207,23 +216,40 @@ class SongEventRepository:
         # limit on how much pending work can eventually be recovered.
         if not 1 <= limit <= 1000:
             raise ValueError("Due batch must be bounded")
-        query = outstanding(SongEvent).where(ready(now_us))
+        query = outstanding(SongEvent.id).where(actionable(), ready(now_us))
         if user_id is not None:
             query = query.where(SongEvent.user_id == user_id)
-        ordered = query.order_by(SongEvent.next_check_us, SongEvent.id)
-        backlog = ordered.where(SongEvent.ingestion_source_id == source_id) if source_id is not None else ordered
-        # A SQLite parameter-bounded priority selection avoids forcing new plays
-        # through an oldest-first drain of migrated rows.
-        preferred_ids = sorted(set(preferred_ids))[-limit:]
-        if not preferred_ids:
-            return list(self.session.scalars(backlog.limit(limit)))
-        preferred = list(self.session.scalars(ordered.where(SongEvent.id.in_(preferred_ids)).limit(limit)))
-        remaining = limit - len(preferred)
-        if remaining:
-            preferred.extend(self.session.scalars(
-                backlog.where(SongEvent.id.not_in(preferred_ids)).limit(remaining)
-            ))
-        return preferred
+        if source_id is not None:
+            query = query.where(SongEvent.ingestion_source_id == source_id)
+
+        # Rank only IDs. Give each profile's live and import work a turn before
+        # taking a second row from any one queue. Shuffle ties so a costly first
+        # lookup cannot keep the same profile first every pass.
+        live = SongEvent.ingestion_source_id.in_(
+            select(IngestionSource.id).where(IngestionSource.kind == "connection")
+        )
+        preferred = sorted(set(preferred_ids))[-limit:]
+        fresh_order = [SongEvent.id.in_(preferred).desc()] if preferred else []
+
+        def candidates(is_retry):
+            order = [SongEvent.next_check_us] if is_retry else fresh_order
+            rank = func.row_number().over(
+                partition_by=(SongEvent.user_id, live), order_by=(*order, SongEvent.id),
+            )
+            condition = SongEvent.next_check_us.is_not(None) if is_retry else SongEvent.next_check_us.is_(None)
+            return list(self.session.scalars(query.where(condition).order_by(
+                rank, *([] if is_retry else [live.desc()]), func.random(),
+            ).limit(limit)))
+
+        fresh, retries = candidates(False), candidates(True)
+        reserve = min(len(retries), limit // 4)
+        ids = fresh[:limit - reserve]
+        ids.extend(retries[:limit - len(ids)])
+        if not ids:
+            return []
+        rows = self.session.scalars(select(SongEvent).where(SongEvent.id.in_(ids)))
+        by_id = {row.id: row for row in rows}
+        return [by_id[key] for key in ids]
 
     def review_conflicts(self, user_id, source_id, *, limit=500):
         """Read actionable retained conflicts for a single owned source receipt."""
