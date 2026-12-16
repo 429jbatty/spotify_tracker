@@ -140,12 +140,16 @@ def defer_emission():
                 emit(event, **fields)
 
 
+def logging_enabled():
+    """Whether to collect operational telemetry for this process."""
+    return os.environ.get("ALBUMARY_OPERATION_LOGGING_ENABLED", "true").lower() not in {"0", "false", "off", "no"}
+
+
 @contextmanager
 def operation(operation_type, *, trigger=None, **fields):
     """One independent attempt; child measurements never inflate parent costs."""
     parent = current_operation()
-    op = Operation(uuid.uuid4().hex, operation_type, enabled=os.environ.get(
-        "ALBUMARY_OPERATION_LOGGING_ENABLED", "true").lower() not in {"0", "false", "off", "no"})
+    op = Operation(uuid.uuid4().hex, operation_type, enabled=logging_enabled())
     identity = {key: None for key in _IDENTITY}
     identity.update(operation_id=op.operation_id, operation_type=operation_type,
                     trigger=trigger or (parent.fields.get("trigger") if parent else None) or "manual",

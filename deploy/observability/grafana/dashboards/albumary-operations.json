@@ -4449,6 +4449,17 @@
     },
     "links": [
       {
+        "title": "Listening backlog",
+        "type": "link",
+        "url": "/d/albumary-backlog/albumary-listening-backlog?${__url_time_range}&var-environment=${environment:percentencode}",
+        "targetBlank": false,
+        "includeVars": false,
+        "keepTime": false,
+        "asDropdown": false,
+        "icon": "dashboard",
+        "tags": []
+      },
+      {
         "title": "Application warnings",
         "type": "link",
         "url": "/explore?schemaVersion=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22albumary-loki%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22expr%22%3A%22%7Bapp%3D%5C%22albumary%5C%22%2Cenvironment%3D%5C%22${environment:percentencode}%5C%22%7D%20%7C%20json%20%7C%20__error__%3D%5C%22%5C%22%20%7C%20%28level%3D~%5C%22warn%7Cwarning%7Cerror%7Ccritical%5C%22%20or%20event%3D~%5C%22sign_in_failed%7Cprofile_access_denied%7Cspotify_connection_failed%7Cartwork_cache_failed%7Cartwork_lookup_failed%7Chttp_request_failed%5C%22%20or%20%28event%3D%5C%22http_request_completed%5C%22%20and%20status_code%3D~%5C%22%5B45%5D%5B0-9%5D%5B0-9%5D%5C%22%29%29%22%2C%22queryType%22%3A%22range%22%2C%22editorMode%22%3A%22code%22%2C%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22albumary-loki%22%7D%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22%7D%7D%7D",
