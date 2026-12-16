@@ -326,6 +326,86 @@
             "summary": "Untouched plays are waiting on profile {{ $labels.user_id }}, source {{ $labels.source_id }}. Check whether other sources are monopolizing matching.",
             "description": "Open Albumary Backlog in Grafana. Check snapshot freshness, then inspect matching runs in Albumary Operations."
           }
+        },
+        {
+          "uid": "albumary-live-retry-overdue",
+          "title": "Albumary · Live retry overdue",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 3600,
+                "to": 0
+              },
+              "datasourceUid": "albumary-loki",
+              "model": {
+                "refId": "A",
+                "expr": "last_over_time({app=\"albumary\",environment=\"production\",service=\"worker\"} |= \"listening_backlog_snapshot\" | json | __error__=\"\" | event=\"listening_backlog_snapshot\" | keep app, oldest_live_retry_age_seconds | unwrap oldest_live_retry_age_seconds | __error__=\"\" [45m]) by (app)",
+                "queryType": "instant",
+                "editorMode": "code",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "loki",
+                  "uid": "albumary-loki"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "threshold",
+                "expression": "A",
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "conditions": [
+                  {
+                    "type": "query",
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        86400
+                      ]
+                    },
+                    "operator": {
+                      "type": "and"
+                    },
+                    "query": {
+                      "params": [
+                        "B"
+                      ]
+                    },
+                    "reducer": {
+                      "type": "last",
+                      "params": []
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "1h",
+          "labels": {
+            "app": "albumary",
+            "environment": "production",
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Live tracking has a retry more than 24 hours overdue. Check matching retries and provider health.",
+            "description": "Open Albumary Backlog in Grafana. Check snapshot freshness, then inspect matching runs in Albumary Operations."
+          }
         }
       ]
     }

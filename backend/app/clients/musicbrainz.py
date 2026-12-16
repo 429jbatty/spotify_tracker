@@ -130,6 +130,11 @@ def get_cover_art_url(release_mbid: str | None, release_group_mbid: str | None =
 class MetadataUnavailable(RuntimeError):
     """An unavailable or malformed provider response cannot establish a miss."""
 
+
+class ProviderOutage(MetadataUnavailable):
+    """A transport failure, rate limit or server outage affects the whole pass."""
+
+
 class InconsistentPage(MetadataUnavailable):
     """A paginated response no longer agrees with its offset and count."""
 
@@ -181,6 +186,8 @@ def _perform_listening_request(entity, *, mbid=None, remote_operation="entity_lo
         record_provider_attempt("musicbrainz", remote_operation, status_code=response.status_code, failed=response.status_code not in (200, 404))
         if response.status_code == 404:
             return None
+        if response.status_code == 429 or response.status_code >= 500:
+            raise ProviderOutage("MusicBrainz temporarily unavailable")
         if response.status_code != 200:
             raise MetadataUnavailable("MusicBrainz request failed")
         if params.get("fmt") == "json":
@@ -189,6 +196,7 @@ def _perform_listening_request(entity, *, mbid=None, remote_operation="entity_lo
     except (requests.RequestException, musicbrainzngs.MusicBrainzError, ValueError) as exc:
         if isinstance(exc, requests.RequestException) and not response_received:
             record_provider_attempt("musicbrainz", remote_operation, timeout=isinstance(exc, requests.Timeout), failed=True)
+            raise ProviderOutage("MusicBrainz response unavailable") from None
         raise MetadataUnavailable("MusicBrainz response unavailable") from None
 
 

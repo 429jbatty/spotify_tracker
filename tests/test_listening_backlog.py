@@ -39,8 +39,11 @@ class ListeningBacklogTests(ListeningPersistenceFixture):
             session.get(SongEvent, ids[104]).excluded_from_completion = 1
             for user, source_id in ((1, live.id), (2, self.other_source_id), (3, disabled.id)):
                 item, = self.plays(session, 1, user_id=user, source_id=source_id)
-                songs.resolve(user, item, album_id=None, status="pending", next_check_us=now - 1,
+                songs.resolve(user, item, album_id=None, status="pending", next_check_us=now - 5_000_000,
                               explanation={"reason": "batch_budget"})
+            parked_id, = self.plays(session, 1, user_id=1, source_id=live.id, start=NOW - 200_000_000)
+            songs.resolve(1, parked_id, album_id=None, status="no_match",
+                          explanation={"parked": True})
             session.get(User, 3).is_active = False
             live.connection_state = "disconnected"
             live.generation += 1
@@ -56,12 +59,14 @@ class ListeningBacklogTests(ListeningPersistenceFixture):
         total, = [row for row in logs if row["event"] == "listening_backlog_snapshot"]
         self.assertEqual(total["snapshot_unix_seconds"], now // 1_000_000)
         self.assertEqual(total["oldest_due_age_seconds"], 90)
-        self.assertEqual(total["outstanding_count"], 105)
-        self.assertEqual(total["untouched_count"], 101)
-        self.assertEqual(total["scheduled_count"], 1)
-        self.assertEqual(total["retry_due_count"], 3)
+        self.assertEqual(total["oldest_live_retry_age_seconds"], 5)
+        self.assertEqual(total["parked_count"], 1)
+        self.assertEqual(total["outstanding_count"], 2)
+        self.assertEqual(total["untouched_count"], 0)
+        self.assertEqual(total["scheduled_count"], 0)
+        self.assertEqual(total["retry_due_count"], 2)
         self.assertEqual(total["budget_count"], 2)
-        self.assertEqual(total["provider_count"], 1)
+        self.assertEqual(total["provider_count"], 0)
         self.assertEqual(total["migrated_count"], 103)
         self.assertEqual(total["live_count"], 1)
         self.assertEqual(total["import_count"], 1)

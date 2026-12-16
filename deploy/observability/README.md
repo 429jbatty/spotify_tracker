@@ -176,7 +176,8 @@ range to compare the inventory with matching activity. See the
    timer, the operation logging switch and Alloy delivery. No sample means
    unknown. Only a recorded zero confirms the queue was empty.
 2. Check that **Outstanding plays** equals **Ready now** plus future retries.
-   The migration, import and live counts also sum to outstanding. The source
+   The active import and live counts also sum to outstanding. Deferred migrated
+   and parked counts are displayed separately. The source
    table uses internal profile and source IDs. A closed or deleted source may
    remain visible until its last sample expires. Loki limits metric series per
    query. Allow seven series per source when sizing the table.
@@ -185,6 +186,8 @@ range to compare the inventory with matching activity. See the
    retry count with a declining untouched count can indicate budget pressure.
    The oldest age includes time in backoff. Logical MusicBrainz calls can
    include internal SDK retries. Resolved plays do not imply published albums.
+   **Oldest live retry overdue** measures time since the retry became due; a
+   production warning fires if it exceeds 24 hours for one hour.
 4. The drain estimate divides current outstanding plays by the observed net
    decrease per second between samples about six hours apart. It is suppressed
    during growth, flat periods and missing history. It cannot predict when
@@ -216,12 +219,13 @@ worker snapshot, then verify the origin and activity trends after another run.
 | No backlog snapshot | No successful worker sample in 45 minutes. |
 | Large ready backlog | Over 10,000 due plays for an hour. This is roughly a full day of selections at 100 per 15 minutes. |
 | No matching progress | Ready work with no recorded resolutions in the trailing hour, sustained for 15 minutes. Inspect provider failures and retry reasons. |
+| Live retry overdue | The oldest live retry is more than 24 hours overdue for a sustained hour. |
 | Import awaiting first processing | A non-migrated import has positive, unchanged untouched counts across the trailing 35 minutes, sustained for an hour. Other sources can still be making progress. |
 
-The thresholds are initial operating choices. The existing migrated backlog
-should trigger the volume rule. A Loki query failure produces a Grafana error
+The thresholds are initial operating choices. Deferred migration history is
+excluded from the volume rule. A Loki query failure produces a Grafana error
 state. For rollback, restore earlier files and reload. On first installation,
-remove the four provisioned rules using Grafana's `deleteRules` provisioning
+remove the five provisioned rules using Grafana's `deleteRules` provisioning
 with their UIDs and orgId 1, then reload before removing the worker telemetry.
 Removing the provisioning file alone does not delete the rules.
 
