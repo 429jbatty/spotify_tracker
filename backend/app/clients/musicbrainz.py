@@ -14,17 +14,14 @@ from backend.app.clients import musicbrainz_rate
 from backend.app.observability import provider_call, wait, record_provider_attempt, record
 from backend.app.observability.measurements import remote
 
-musicbrainzngs.set_useragent(
-    "AlbumTracker",
-    "1.0",
-    "your_email@example.com",
-)
+CONTACT_URL = "https://github.com/429jbatty/spotify_tracker"
+musicbrainzngs.set_useragent("AlbumTracker", "1.0", CONTACT_URL)
 
 
 MAX_RETRIES = 5
 RETRY_DELAY = 3
 REQUEST_TIMEOUT_SECONDS = 20
-USER_AGENT = "AlbumTracker/1.0 (https://github.com/429jbatty/spotify_tracker)"
+USER_AGENT = f"AlbumTracker/1.0 ({CONTACT_URL})"
 
 # This SDK uses the default socket timeout and can retry inside one wrapper attempt.
 socket.setdefaulttimeout(REQUEST_TIMEOUT_SECONDS)

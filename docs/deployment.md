@@ -17,7 +17,7 @@ making changes, since server paths and policies can change.
 | `data/listening-cutover` under the checkout | Retained private checkpoint required by routine deploys. Preserve it with the matching database and configuration. |
 | `spotify-tracker-api.service` | FastAPI, normally on `127.0.0.1:8000`, running as `jacob`. |
 | `spotify-tracker-worker.timer` / `spotify-tracker-worker.service` | Poll connections every 15 minutes. |
-| `spotify-tracker-matcher.timer` / `spotify-tracker-matcher.service` | Match committed plays two minutes after the previous pass finishes. Follow the [paired rollout](../deploy/README.md#matcher-rollout-and-rollback) after the first code deploy. |
+| `spotify-tracker-matcher.timer` / `spotify-tracker-matcher.service` | Match committed plays one minute after the previous pass finishes. Follow the [paired rollout](../deploy/README.md#matcher-rollout-and-rollback) after the first code deploy. |
 | Caddy | Serves the frontend build and proxies API and media requests; see `deploy/Caddyfile`. |
 | `/mnt/proxmox-usb-backup/` on `pve-nuc` | Location used for private off-host recovery bundles. Confirm a suitable, current bundle before relying on it. |
 

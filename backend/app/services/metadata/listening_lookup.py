@@ -52,6 +52,11 @@ class BatchBudget:
         self.results = {}
         self.cooling_down = False
 
+    def completed(self, operation, *args):
+        """Check for provider evidence already returned without an error in this pass."""
+        key = operation, args, ()
+        return key in self.results and not isinstance(self.results[key], mb.MetadataUnavailable)
+
     def fetch(self, operation, *args, **kwargs):
         """Count one distinct outbound attempt and replay its result within the pass.
 
@@ -129,6 +134,15 @@ class AlbumSelection:
     def reference(self):
         """Return the fixed standard list used for this play."""
         return self.working.reference if self.working else self.default
+
+
+@dataclass(frozen=True)
+class SourceRelease:
+    """Verified source release membership and its track evidence, when usable."""
+
+    mbid: str
+    group_mbid: str | None
+    reference: Reference | None
 
 
 def _group_title(group, title):
@@ -241,6 +255,26 @@ class ListeningAlbumLookup:
     def _release(self, mbid):
         return self.budget.fetch(mb.album_release, mbid)
 
+    def _saved_release(self, mbid, group_mbid=None):
+        # Prefer detail already fetched in this pass over another snapshot.
+        if self.budget.completed(mb.album_release, mbid):
+            return None
+        matches = self.catalog("release", mbid)
+        if len(matches) == 1:
+            album = matches[0]
+            if album.reference and (not group_mbid or album.group["id"] == group_mbid):
+                return album
+        return None
+
+    def _source_release(self, mbid, group_mbid=None, *, reuse_release=True):
+        album = self._saved_release(mbid, group_mbid) if reuse_release else None
+        if album:
+            return SourceRelease(mbid, album.group["id"], album.reference)
+        release = self._release(mbid)
+        if release:
+            return SourceRelease(release["id"], _release_group_id(release), reference_from_release(release))
+        return None
+
     def lookup(self, context, song, cache_writes, *, working_scope=None):
         """Identify one group and evaluate the play on its standard reference.
 
@@ -258,28 +292,33 @@ class ListeningAlbumLookup:
             LookupDeferred: Evidence is ambiguous or a bounded lookup cannot finish.
             MetadataUnavailable: MusicBrainz did not return usable identity evidence.
         """
-        provider = self.provider_claim(context, cache_writes)
-        supplied = {mbid: self._release(mbid) for mbid in context.release_mbids}
+        provider = self.provider_claim(context, cache_writes, reuse_release=True)
+        claimed_groups = {context.group_mbid, provider[0] if provider else None} - {None}
+        releases = set(context.release_mbids)
+        if provider and provider[1]:
+            releases.add(provider[1])
+        expected_group = next(iter(claimed_groups)) if len(claimed_groups) == 1 else None
+        reuse_release = len(releases) == 1 and len(claimed_groups) <= 1
+        supplied = {mbid: self._source_release(mbid, expected_group, reuse_release=reuse_release)
+                    for mbid in context.release_mbids}
         if any(release is None for release in supplied.values()):
             raise LookupDeferred("supplied_release_unavailable")
-        groups = {_release_group_id(release) for release in supplied.values()}
+        groups = {release.group_mbid for release in supplied.values()}
         if None in groups:
             raise mb.MetadataUnavailable("Missing MusicBrainz release-group membership")
-        groups.update(mbid for mbid in (context.group_mbid, provider[0] if provider else None) if mbid)
+        groups.update(claimed_groups)
         if len(groups) > 1:
             raise IdentityConflict("conflicting_album_claims")
         if groups:
             group = self._known_group(next(iter(groups)))
-            releases = set(supplied)
-            if provider and provider[1]:
-                releases.add(provider[1])
-            source_mbid = next(iter(releases)) if len(releases) == 1 else None
-            source = (supplied.get(source_mbid) or self._release(source_mbid)) if source_mbid else None
+            source = None
+            if len(releases) == 1:
+                source_mbid = next(iter(releases))
+                source = supplied.get(source_mbid) or self._source_release(source_mbid, group["id"])
             if source:
-                membership = _release_group_id(source)
-                if not membership:
+                if not source.group_mbid:
                     raise mb.MetadataUnavailable("Missing MusicBrainz release-group membership")
-                if membership != group["id"]:
+                if source.group_mbid != group["id"]:
                     raise IdentityConflict("release_group_membership_conflict")
             basis = ("supplied_release" if supplied else "supplied_group"
                      if context.group_mbid else "verified_provider")
@@ -290,12 +329,13 @@ class ListeningAlbumLookup:
         row = self.catalog("group", group_mbid)
         return row.group if row and row.group.get("primary-type") else self._group(group_mbid)
 
-    def provider_claim(self, context, writes):
+    def provider_claim(self, context, writes, *, reuse_release=False):
         """Verify Spotify album relationships before preparing a reusable public association.
 
         Args:
             context: Reported album context and validated identifier claims.
             writes: Output list of prepared public cache writes; no database writes occur here.
+            reuse_release: Allow play resolution to use a corroborated saved release relationship.
         """
         if not context.spotify_album:
             return None
@@ -325,14 +365,13 @@ class ListeningAlbumLookup:
             writes.append(CacheWrite("provider_album", key, "no_match"))
             return None
 
+        reuse_release = reuse_release and len(links.items) == 1
         groups, releases = set(), set()
         for link in links.items:
-            group, release = self._linked_album(link)
-            if not _provider_plausible(group, release, context):
-                raise IdentityConflict("provider_album_metadata_conflict")
+            group, release_mbid = self._linked_album(link, context, reuse_release=reuse_release)
             groups.add(group["id"])
-            if release:
-                releases.add(release["id"])
+            if release_mbid:
+                releases.add(release_mbid)
         if len(groups) != 1:
             raise IdentityConflict("provider_album_groups_conflict")
         group_mbid = next(iter(groups))
@@ -341,24 +380,39 @@ class ListeningAlbumLookup:
         writes.append(CacheWrite("provider_album", key, "verified", release_mbid=release_mbid))
         return group_mbid, release_mbid
 
-    def _linked_album(self, link):
+    def _linked_album(self, link, context, *, reuse_release):
         """Fetch and verify the entity identified by one MusicBrainz URL relationship.
 
         Args:
             link: One public MusicBrainz URL relationship to a release or release group.
+            context: Reported album context and validated identifier claims.
+            reuse_release: Whether a saved tracklist can verify release membership for this play.
         """
         target = link.get("target-type")
         if target == "release":
             mbid = public_mbid((link.get("release") or {}).get("id"))
+            if mbid and reuse_release and all(value == mbid for value in context.release_mbids):
+                album = self._saved_release(mbid, context.group_mbid)
+                if album:
+                    group = self._known_group(album.group["id"])
+                    # Edition-specific titles or credits still need release detail.
+                    if (not context.title or _group_title(group, context.title)) and _provider_plausible(
+                        group, None, context
+                    ):
+                        return group, mbid
             release = self._release(mbid) if mbid else None
-            group = _release_group_id(release)
-            if not group:
+            group_mbid = _release_group_id(release)
+            if not group_mbid:
                 raise LookupDeferred("provider_release_unavailable")
-            return self._known_group(group), release
-        mbid = public_mbid((link.get("release-group") or link.get("release_group") or {}).get("id"))
-        if not mbid:
-            raise mb.MetadataUnavailable("Missing linked release-group identity")
-        return self._known_group(mbid), None
+        else:
+            group_mbid = public_mbid((link.get("release-group") or link.get("release_group") or {}).get("id"))
+            if not group_mbid:
+                raise mb.MetadataUnavailable("Missing linked release-group identity")
+            release = None
+        group = self._known_group(group_mbid)
+        if not _provider_plausible(group, release, context):
+            raise IdentityConflict("provider_album_metadata_conflict")
+        return group, release["id"] if release else None
 
     def _text_lookup(self, context, song, writes, working_scope):
         """Choose one corroborated release group without falling through ambiguous identities.
@@ -534,17 +588,17 @@ class ListeningAlbumLookup:
             group: Verified release group whose pinned references are considered.
             scope: Profile and play time used to select applicable windows.
             song: Submitted song and currently selected recording evidence.
-            source: Full verified source release, when one is established.
+            source: Verified source release, when one is established.
         """
         if scope is None:
             return None
         candidates = self.catalog("working", *scope, group["id"])
-        source_ref = reference_from_release(source) if source else None
+        source_ref = source.reference if source else None
         earliest_bonus = None
         for candidate in candidates:
             position, bonus = standard_position(
                 song, candidate.reference, source_ref, album_artist=credit_name(group),
-                verified_same_group=bool(source and _release_group_id(source) == group["id"]),
+                verified_same_group=bool(source and source.group_mbid == group["id"]),
             )
             if position:
                 return candidate
@@ -558,7 +612,7 @@ class ListeningAlbumLookup:
         Args:
             group: Verified MusicBrainz release group.
             song: This play's submitted title, credit, catalog duration and recording.
-            source: Full release whose identity was independently verified, if unique.
+            source: Release whose identity was independently verified, if unique.
             basis: Provenance of the verified album group.
             working_scope: Optional profile ID and event time for the pinned reference.
         """
@@ -579,12 +633,12 @@ class ListeningAlbumLookup:
                 return AlbumSelection(group, basis, unavailable_reason=reason)
         reference = working.reference if working else default
         position, bonus = standard_position(
-            song, reference, reference_from_release(source), album_artist=credit_name(group),
-            verified_same_group=bool(source and _release_group_id(source) == group["id"]),
+            song, reference, source.reference if source else None, album_artist=credit_name(group),
+            verified_same_group=bool(source and source.group_mbid == group["id"]),
         )
         return AlbumSelection(
             group, basis, default=default, default_release=default_release, working=working,
-            source_release_mbid=source["id"] if source else None, position=position, known_bonus=bonus,
+            source_release_mbid=source.mbid if source else None, position=position, known_bonus=bonus,
         )
 
     def representative(self, group):

@@ -278,6 +278,12 @@ class ListeningCatalogRepository:
         """
         return self.session.scalar(select(ListeningAlbum).where(ListeningAlbum.release_group_mbid == group_mbid))
 
+    def shared_release(self, release_mbid):
+        """Read exact public release matches with enough rows to detect ambiguity."""
+        return tuple(self.session.scalars(select(ListeningAlbum).where(
+            ListeningAlbum.release_mbid == release_mbid, ListeningAlbum.owner_user_id.is_(None),
+        ).order_by(ListeningAlbum.id).limit(2)))
+
     def shared_title(self, title, *, limit):
         """Find shared title candidates only, keeping private rows out of identification.
 
