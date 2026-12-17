@@ -218,7 +218,7 @@ worker snapshot, then verify the origin and activity trends after another run.
 |---|---|
 | No backlog snapshot | No successful matcher snapshot in 45 minutes. |
 | No scheduled poll | No polling batch completed in 45 minutes. |
-| Large ready backlog | Over 10,000 due plays for an hour. The matcher selects up to 100 per pass, with two minutes between completed passes. |
+| Large ready backlog | Over 10,000 due plays for an hour. The matcher selects up to 100 per pass, with one minute between completed passes. |
 | No matching progress | Ready work with no recorded resolutions in the trailing hour, sustained for 15 minutes. Inspect provider failures and retry reasons. |
 | Live retry overdue | The oldest live retry is more than 24 hours overdue for a sustained hour. |
 | Import awaiting first processing | A non-migrated import has positive, unchanged untouched counts across the trailing 35 minutes, sustained for an hour. Other sources can still be making progress. |

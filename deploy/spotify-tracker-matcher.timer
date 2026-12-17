@@ -1,7 +1,8 @@
 [Unit]
-Description=Run Spotify Tracker matching every 2 minutes after completion
+Description=Run Spotify Tracker matching one minute after completion
 PartOf=spotify-tracker-worker.timer
 
 [Timer]
 OnBootSec=2min
-OnUnitInactiveSec=2min
+OnUnitInactiveSec=60s
+AccuracySec=5s

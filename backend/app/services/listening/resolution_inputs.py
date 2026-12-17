@@ -203,7 +203,7 @@ class CatalogFacts:
         """Read a memoized fact after ending any previous storage unit of work.
 
         Args:
-            operation: Named catalog fact to read (group, title, cache, working, or album).
+            operation: Named catalog fact to read (group, release, title, cache, working, or album).
             args: Fact keys forming the rest of the request memo key.
         """
         key = operation, *args
@@ -240,6 +240,8 @@ class CatalogFacts:
         catalog = ListeningCatalogRepository(session)
         if operation == "group":
             return CatalogAlbum.capture(catalog.shared_group(*args))
+        if operation == "release":
+            return tuple(CatalogAlbum.capture(row) for row in catalog.shared_release(*args))
         if operation == "title":
             return tuple(CatalogAlbum.capture(row) for row in catalog.shared_title(*args, limit=LOCAL_TITLE_LIMIT))
         if operation == "cache":

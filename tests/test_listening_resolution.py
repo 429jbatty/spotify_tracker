@@ -941,7 +941,7 @@ class ListeningResolutionTests(ListeningResolutionFixture):
             self.assertIsNone(attempts[1].published_at_us)
 
     def test_positive_working_position_takes_priority_over_an_earlier_bonus(self):
-        from backend.app.services.metadata.listening_lookup import BatchBudget, ListeningAlbumLookup
+        from backend.app.services.metadata.listening_lookup import BatchBudget, ListeningAlbumLookup, SourceRelease
         from backend.app.services.metadata.reference import SongEvidence, WorkingReference, reference_from_release
 
         earlier = reference_from_release(release(media=[medium(1, track(1, "Song", SONG))]))
@@ -950,7 +950,9 @@ class ListeningResolutionTests(ListeningResolutionFixture):
         ]))
         candidates = [WorkingReference(1, 0, 48, earlier), WorkingReference(2, 94, 142, later)]
         lookup = ListeningAlbumLookup(lambda *_: candidates, BatchBudget(), self.now)
-        source = release(REISSUE, media=[medium(1, track(1, "Song", SONG), track(2, "Second", SECOND))])
+        source = SourceRelease(REISSUE, GROUP, reference_from_release(release(REISSUE, media=[
+            medium(1, track(1, "Song", SONG), track(2, "Second", SECOND)),
+        ])))
         selected = lookup._working(release_group(), (1, 47),
                                    SongEvidence("Second", "Artist", 60_000, (1, 2), SECOND), source)
         self.assertEqual(selected.attempt_id, 2)

@@ -97,7 +97,7 @@ new albums and repeat listens per provider call before expanding recovery.
 
 The [paired systemd timers](../deploy/README.md#matcher-rollout-and-rollback)
 separate scheduled polling from matching. Polling commits plays and checkpoints
-every 15 minutes. The matcher runs one bounded pass, then waits two minutes
+every 15 minutes. The matcher runs one bounded pass, then waits one minute
 after completion. It reads SQLite even when no connections are active. The
 Phase 2 selector gives profiles and live/import workloads turns within each
 batch. No separate queue or handoff is needed.

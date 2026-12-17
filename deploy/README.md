@@ -84,11 +84,23 @@ and starts the timer. See the deployment guide for
 and [failure recovery](../docs/deployment.md#recover-a-failed-deployment).
 
 The worker timer invokes `backend.app.jobs.track_all_users --poll-only` every
-15 minutes. The matcher timer invokes `backend.app.jobs.match_plays` two minutes
+15 minutes. The matcher timer invokes `backend.app.jobs.match_plays` one minute
 after each completion, and reports backlog snapshots. The matcher timer follows
 the worker timer: starting or stopping the worker timer also starts or stops
 the matcher timer. From the configured checkout, `make track-all` runs the
 combined batch manually.
+
+The one-minute timer controls the gap between passes. MusicBrainz requests
+still share a lock and wait 1.1 seconds after each response, or longer
+when required by provider backoff. [MusicBrainz limits](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting)
+apply to the public IP, including other clients using that IP.
+
+For an interval-only update after deploying the code, install the new
+`deploy/spotify-tracker-matcher.timer` in `/etc/systemd/system/`, then run
+`sudo systemctl daemon-reload` and `sudo systemctl restart spotify-tracker-matcher.timer`.
+This leaves a running match job alone. Verify the next run and compare
+provider failures with successful matches. Restore the previous timer and
+repeat the reload and restart to roll back the interval.
 
 ### Matcher rollout and rollback
 
