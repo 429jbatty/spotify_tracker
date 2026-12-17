@@ -60,10 +60,11 @@ export function useImportHistory(slug, open, pendingCommit, onDataChanged) {
             old.summary?.matching?.resolved !== item.summary?.matching?.resolved
           ) changed = true;
         }
-        latest.current = new Map(receipts.map((item) => [item.id, item]));
         setHistory(receipts);
         if (changed) await notify.current?.();
         if (cancelled) return;
+        // Keep the old comparison point until the album refresh succeeds.
+        latest.current = new Map(receipts.map((item) => [item.id, item]));
         if (reloadReviews) {
           const rows = await reviewsFor(slug, receipts);
           if (cancelled) return;

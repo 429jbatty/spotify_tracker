@@ -21,6 +21,12 @@ describe("import progress", () => {
     expect(importStatusText(completed({ new_event_rows: 3, matching: null }))).toBe("Complete");
   });
 
+  it("retains the review count for migrated imports", () => {
+    const legacy = { matching: null, review_candidates: 2 };
+    expect(importStatusText(completed(legacy))).toBe("Needs review");
+    expect(visibleImportStats(legacy)).toEqual([{ label: "Needs review", value: 2 }]);
+  });
+
   it("shows measured matching counts and listens counted so far", () => {
     expect(importSummaryText({ progress_current: 7, progress_total: 7 }, "running")).toBe("7 source records processed so far.");
     expect(visibleImportStats({ matching: null })).toEqual([]);

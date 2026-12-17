@@ -138,18 +138,18 @@ export function ImportSourcePanel({
       </div>
 
       {summary ? (
-        <PreviewSummary activeSource={activeSource} summary={summary} />
+        <PreviewSummary canCommit={canCommit} activeSource={activeSource} summary={summary} />
       ) : null}
     </section>
   );
 }
 
-function PreviewSummary({ activeSource, summary }) {
+function PreviewSummary({ canCommit, activeSource, summary }) {
   return (
     <section className="mt-5 rounded-lg border border-border/70 bg-background p-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-sm font-medium text-foreground">{summary.reported_total === 0 ? "No scrobbles found" : "Ready to import"}</p>
+          <p className="text-sm font-medium text-foreground">{canCommit ? "Ready to import" : "No scrobbles found"}</p>
           <p className="mt-1 text-xs text-muted-foreground">{previewSummaryNote(summary, activeSource)}</p>
         </div>
       </div>

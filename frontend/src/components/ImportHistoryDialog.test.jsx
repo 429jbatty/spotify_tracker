@@ -99,6 +99,17 @@ describe("ImportHistoryDialog", () => {
     expect(screen.queryByRole("button", { name: "Start import" })).not.toBeInTheDocument();
   });
 
+  it("does not offer an empty sample for import when Last.fm omits the total", async () => {
+    api.fetchImportHistory.mockResolvedValue([]);
+    api.previewImport.mockResolvedValue({ summary: { preview_rows: 0, reported_total: null } });
+    const user = userEvent.setup();
+    render(<DialogHarness />);
+    await user.type(screen.getByLabelText("Last.fm username"), "demo");
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByText("No scrobbles found")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start import" })).toBeDisabled();
+  });
+
   it("explains automatic retry when a saved import has delayed lookups", async () => {
     api.fetchImportHistory.mockResolvedValue([{ id: 20, source: "lastfm", status: "completed",
       summary: { new_event_rows: 7874, derived_album_listens: 0,
@@ -255,6 +266,22 @@ describe("ImportHistoryDialog", () => {
     expect(api.fetchImportHistory).toHaveBeenCalledTimes(3);
   });
 
+  it("retries a failed library refresh even if the final receipt no longer changes", async () => {
+    const pending = activeSpotifyImport();
+    const done = { ...pending, status: "completed", summary: { ...pending.summary, derived_album_listens: 1 } };
+    api.fetchImportHistory.mockResolvedValueOnce([pending]).mockResolvedValue([done]);
+    api.fetchImportReview.mockResolvedValue([]);
+    const onDataChanged = vi.fn().mockRejectedValueOnce(new Error("Library unavailable")).mockResolvedValue(null);
+    vi.useFakeTimers();
+    await act(async () => { render(<ImportHistoryDialog hideTrigger open onDataChanged={onDataChanged}
+      selectedUser={{ slug: "jacob", display_name: "Jacob" }} />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText("Library unavailable")).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(onDataChanged).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Library unavailable")).not.toBeInTheDocument();
+  });
+
   it("ignores a late matching poll after changing profiles", async () => {
     const pending = { ...activeSpotifyImport(), status: "completed", summary: {
       ...activeSpotifyImport().summary, matching: { resolved: 0, ready: 2, waiting: 0, parked: 0, review: 0 },
@@ -280,7 +307,7 @@ describe("ImportHistoryDialog", () => {
     expect(screen.queryByText("Spotify history")).not.toBeInTheDocument();
   });
 
-  it("updates reviews when matching finishes while the review request is in flight", async () => {
+  it("loads newly reported conflicts when matching finishes", async () => {
     const pending = { ...activeSpotifyImport(), status: "completed", summary: {
       ...activeSpotifyImport().summary, matching: { resolved: 0, ready: 1, waiting: 0, parked: 0, review: 0 },
     } };

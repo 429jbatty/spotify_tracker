@@ -38,7 +38,8 @@ export function previewSummaryNote(summary, source = "lastfm") {
   if (source !== "lastfm") return "Album listens will be counted after matching.";
   const sampled = summary.preview_rows;
   const total = summary.reported_total;
-  if (total === 0) return "Last.fm reported no scrobbles for this username.";
+  if (total === 0) return "Last.fm reported no scrobbles in the requested period.";
+  if (total == null && sampled === 0) return "The preview returned no records in the requested period.";
   const scope = sampled == null ? "This preview is a sample."
     : `Preview checked ${Number(sampled).toLocaleString()} Last.fm ${sampled === 1 ? "record" : "records"}.${total == null ? " Your full history may be larger." : ""}`;
   return `${scope} Album listens are counted after matching.`;
@@ -55,7 +56,7 @@ export function importStatusText(item) {
   const matching = item.summary?.matching;
   if (matching?.ready > 0) return "Saved · matching";
   if (matching?.waiting > 0) return "Waiting for retry";
-  if (matching?.review > 0) return "Needs review";
+  if ((matching?.review ?? item.summary?.review_candidates) > 0) return "Needs review";
   if (matching?.parked > 0) return "Unmatched";
   if (item.summary?.new_event_rows === 0) {
     return item.summary?.duplicate_rows > 0 ? "Already imported" : "No plays found";
@@ -82,8 +83,7 @@ export function importSummaryText(summary, status) {
 }
 
 export function visibleImportStats(summary) {
-  if (!summary?.matching) return [];
-  const matching = summary.matching;
+  const matching = summary?.matching ?? { review: summary?.review_candidates };
   return [
     { label: "Checked", value: matching.resolved },
     { label: "Ready to match", value: matching.ready },
