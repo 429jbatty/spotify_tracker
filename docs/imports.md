@@ -10,11 +10,18 @@ receipt. [Listening data model](listening-data-model-design.md#process)
 
 - `POST /api/users/{user_slug}/imports/preview` previews up to five Last.fm pages
   or 1,000 source items using the accepted-play rules. It performs no writes.
+  `preview_rows` includes every sampled record, even a now-playing entry.
+  `reported_total` is present only when Last.fm supplies a count. The older
+  `total_rows` field can contain an estimate.
 - `POST /api/users/{user_slug}/imports/commit` queues a finite Last.fm receipt;
   the worker fetches the full requested history.
 - `POST /api/users/{user_slug}/imports/spotify/upload` stores and hashes a
   temporary ZIP, queues a receipt and returns before archive parsing.
 - `GET /api/users/{user_slug}/imports` shows owned receipt progress.
+  For modern receipts, `summary.matching` groups eligible plays into resolved,
+  ready, waiting for retry, parked and awaiting review. A resolved play does
+  not necessarily complete an album. `provider_delayed` reflects the last
+  recorded reason for pending work, independent of current provider health.
   `GET /api/users/{user_slug}/imports/{id}/logs` reads the receipt lifecycle log.
 - `POST /api/users/{user_slug}/spotify/sync`, `make track` and `make track-all`
   use the Spotify connection workflow.

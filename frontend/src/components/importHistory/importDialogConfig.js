@@ -4,7 +4,7 @@ export const IMPORT_GUIDES = {
     intro: "All you need is a public Last.fm username—no download or account connection required.",
     steps: [
       "Find the username in your Last.fm profile URL (last.fm/user/your-username).",
-      "Enter it below, preview the matches, then start the import.",
+      "Enter it below, preview a sample of scrobbles, then start the import.",
     ],
   },
   spotify_import: {
@@ -26,103 +26,71 @@ export const IMPORT_GUIDES = {
 
 export function summaryCards(source, summary) {
   if (!summary) return [];
-  if (source === "spotify_import") {
-    return [
-      { label: "Plays found", value: summary.total_rows },
-      { label: "Album sessions", value: summary.distinct_album_candidates },
-    ];
+  if (source === "lastfm") {
+    if (summary.reported_total != null) return [{ label: "Scrobbles reported", value: summary.reported_total }];
+    return summary.preview_rows == null ? [] : [{ label: "Records sampled", value: summary.preview_rows }];
   }
-  return [
-    { label: "Scrobbles found", value: summary.total_rows },
-    { label: "Album sessions", value: summary.distinct_album_candidates },
-  ];
+  return summary.total_rows == null ? [] : [{ label: "Plays found", value: summary.total_rows }];
 }
 
-export function previewSummaryNote(summary) {
+export function previewSummaryNote(summary, source = "lastfm") {
   if (!summary) return null;
+  if (source !== "lastfm") return "Album listens will be counted after matching.";
+  const sampled = summary.preview_rows;
+  const total = summary.reported_total;
+  if (total === 0) return "Last.fm reported no scrobbles for this username.";
+  const scope = sampled == null ? "This preview is a sample."
+    : `Preview checked ${Number(sampled).toLocaleString()} Last.fm ${sampled === 1 ? "record" : "records"}.${total == null ? " Your full history may be larger." : ""}`;
+  return `${scope} Album listens are counted after matching.`;
+}
 
-  const details = [];
-  if (summary.missing_album_rows > 0) {
-    details.push(`${summary.missing_album_rows.toLocaleString()} scrobbles are missing album names`);
-  }
-  if (summary.review_candidates > 0) {
-    details.push(`${summary.review_candidates.toLocaleString()} album sessions may need review`);
-  }
-  if ((summary.pending_metadata_candidates || 0) > 0) {
-    details.push(`${summary.pending_metadata_candidates.toLocaleString()} album sessions need metadata before matching`);
-  }
+export function matchingActive(item) {
+  const matching = item?.summary?.matching;
+  return item?.status === "completed" && Boolean(matching && (matching.ready > 0 || matching.waiting > 0));
+}
 
-  if (!details.length) {
-    return "Ready to import. Album listens will be finalized in the background.";
+export function importStatusText(item) {
+  if (item.status === "failed") return "Failed";
+  if (item.status !== "completed") return item.summary?.progress_label || item.current_step_label || "Fetching plays";
+  const matching = item.summary?.matching;
+  if (matching?.ready > 0) return "Saved · matching";
+  if (matching?.waiting > 0) return "Waiting for retry";
+  if (matching?.review > 0) return "Needs review";
+  if (matching?.parked > 0) return "Unmatched";
+  if (item.summary?.new_event_rows === 0) {
+    return item.summary?.duplicate_rows > 0 ? "Already imported" : "No plays found";
   }
-
-  return `Ready to import. ${details.join(". ")}.`;
+  return "Complete";
 }
 
 export function importSummaryText(summary, status) {
+  if (status === "failed") return "Import failed.";
   if (!summary) return "";
-
-  const events = Number(summary.new_event_rows || 0).toLocaleString();
-  const listens = Number(summary.derived_album_listens || 0).toLocaleString();
-  const review = Number(summary.review_candidates || 0).toLocaleString();
-  const pending = Number(summary.pending_metadata_candidates || 0).toLocaleString();
-
-  if (["completed", "failed"].includes(status)) {
-    const reviewText = summary.review_candidates
-      ? ` ${review} need review.`
-      : "";
-    return `${events} rows stored. ${listens} album listens created.${reviewText}`;
+  if (status !== "completed") {
+    const current = summary.progress_current;
+    return current > 0 ? `${Number(current).toLocaleString()} source ${current === 1 ? "record" : "records"} processed so far.` : "";
   }
-
-  const pendingText = summary.pending_metadata_candidates
-    ? ` ${pending} album sessions still need tracklists.`
-    : "";
-  return `${events} rows stored. ${listens} album listens created.${pendingText}`;
-}
-
-export function formatDuration(seconds) {
-  const total = Number(seconds || 0);
-  if (!total || total < 1) return "0s";
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const secs = Math.floor(total % 60);
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  if (minutes > 0) return `${minutes}m ${secs}s`;
-  return `${secs}s`;
-}
-
-export function currentStepPercent(item) {
-  const step = item?.steps?.find((entry) => entry.key === item.current_step_key);
-  const total = Number(step?.total || item?.summary?.progress_total || 0);
-  const current = Number(step?.current || item?.summary?.progress_current || 0);
-  if (!total || total <= 0) return null;
-  return Math.max(0, Math.min(100, Math.round((current / total) * 100)));
-}
-
-export function advancedImportStats(item) {
-  const summary = item?.summary;
-  if (!summary || item?.status !== "completed") return [];
-
-  return [
-    { label: "Total listens", value: Number(summary.derived_album_listens || 0).toLocaleString() },
-    { label: "Total albums", value: Number(summary.final_album_count || 0).toLocaleString() },
-    {
-      label: "Average metadata lookup per album",
-      value: summary.musicbrainz_lookup_seconds_avg
-        ? `${Number(summary.musicbrainz_lookup_seconds_avg).toFixed(1)}s`
-        : "N/A",
-    },
-    { label: "Found cached results", value: Number(summary.metadata_cache_hits || 0).toLocaleString() },
-  ];
+  const count = (n, noun) => `${Number(n).toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
+  const parts = [];
+  if (summary.new_event_rows != null) parts.push(`${count(summary.new_event_rows, "play")} saved`);
+  if (summary.duplicate_rows > 0) parts.push(count(summary.duplicate_rows, "duplicate"));
+  if (summary.derived_album_listens != null) {
+    const ongoing = matchingActive({ status, summary });
+    parts.push(`${count(summary.derived_album_listens, "album listen")} counted${ongoing ? " so far" : ""}`);
+  }
+  return parts.length ? `${parts.join(" · ")}.` : "";
 }
 
 export function visibleImportStats(summary) {
-  if (!summary) return [];
+  if (!summary?.matching) return [];
+  const matching = summary.matching;
   return [
-    { label: "Rows stored", value: summary.new_event_rows },
-    { label: "Album listens", value: summary.derived_album_listens },
-    { label: "Needs review", value: summary.review_candidates },
-  ].filter((entry) => Number(entry.value || 0) > 0 || entry.label !== "Needs review");
+    { label: "Checked", value: matching.resolved },
+    { label: "Ready to match", value: matching.ready },
+    { label: "Waiting for retry", value: matching.waiting },
+    { label: "Unmatched", value: matching.parked },
+    { label: "Needs review", value: matching.review },
+  ].filter((entry) => Number(entry.value) > 0);
 }
 
 export function formatImportDate(value) {

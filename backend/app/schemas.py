@@ -447,8 +447,20 @@ class ImportPreviewRow(BaseModel):
     confidence: int | None = None
 
 
+class ImportMatchingProgress(BaseModel):
+    resolved: int = 0
+    ready: int = 0
+    waiting: int = 0
+    parked: int = 0
+    review: int = 0
+    provider_delayed: bool = False
+
+
 class ImportPreviewSummary(BaseModel):
     total_rows: int
+    preview_rows: int | None = None
+    reported_total: int | None = None
+    matching: ImportMatchingProgress | None = None
     new_event_rows: int
     valid_rows: int
     duplicate_rows: int

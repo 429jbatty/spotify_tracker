@@ -113,3 +113,13 @@ a request or deployment drain for the entire cooldown.
 Check both the poll completion and matcher snapshot alerts. On the first
 rollout, keep the old combined worker unit until the new deploy script can
 drain both jobs. The split needs no data conversion.
+
+## Phase 4 import progress
+
+The [import dialog](imports.md) separates the Last.fm sample from the reported
+total. During acquisition it shows recorded progress without estimating an
+end time. After saving, it shows matching counts and album listens so far.
+While open, it checks acquisition every two seconds, ready work every 30
+seconds and waiting work every minute. Polling stops on close or when only
+finished, parked or review work remains. Closing the dialog leaves processing
+running on the server.
