@@ -19,7 +19,7 @@ class MetadataClientTests(unittest.TestCase):
             content = f'<metadata xmlns="http://musicbrainz.org/ns/mmd-2.0#"><release-group-list count="{count}"/></metadata>'
             return Mock(status_code=200, content=content.encode())
         with patch.object(mb, "_rate_limited_request"), patch.object(mb.requests, "get") as get:
-            get.side_effect = [response(8), response(0), Mock(status_code=503)]
+            get.side_effect = [response(8), response(0), Mock(status_code=503, headers={})]
             self.assertEqual(mb.find_album_groups("Artist", "Record"), mb.Page((), False, 8))
             self.assertEqual(mb.find_album_groups("Artist", "Record"), mb.Page((), True, 0))
             with self.assertRaises(mb.MetadataUnavailable):

@@ -481,6 +481,15 @@ class ListeningResolutionTests(ListeningResolutionFixture):
             self.assertLess(attempt.window_end_us, self.now)
             self.assertIsNotNone(attempt.published_at_us)
 
+    def test_matcher_stops_after_two_distinct_headerless_throttles(self):
+        with patch.object(imports, "run_due_resolution"):
+            self.import_scrobbles([album_scrobble(f"Track {i}", album=f"Record {i}") for i in range(3)])
+        self.provider["find_album_groups"].side_effect = mb.TemporaryThrottle("busy")
+        self.scheduled()
+        self.assertEqual(self.provider["find_album_groups"].call_count, 2)
+        self.assertCountEqual([event.resolution_json["reason"] for event in self.events()],
+                              ["provider_unavailable", "provider_unavailable", "provider_cooldown"])
+
     def test_outage_preserves_overdue_time_for_retries_that_never_ran(self):
         with patch.object(imports, "run_due_resolution"):
             self.import_scrobbles([album_scrobble(), album_scrobble("Other", album="Another")])
@@ -519,7 +528,7 @@ class ListeningResolutionTests(ListeningResolutionFixture):
 
         self.provider["find_album_groups"].side_effect = mb.MetadataUnavailable("provider fixture")
         self.provider["find_recordings"].side_effect = mb.MetadataUnavailable("provider fixture")
-        with patch.object(resolution, "BatchBudget", side_effect=lambda: BatchBudget(limit=4)):
+        with patch.object(resolution, "BatchBudget", side_effect=lambda **kw: BatchBudget(limit=4, **kw)):
             self.import_scrobbles([album_scrobble(f"Track {i}", album=f"Record {i}") for i in range(8)])
         self.assertEqual(self.provider["find_album_groups"].call_count + self.provider["find_recordings"].call_count, 4)
         self.assertEqual(len(self.events()), 8)
@@ -619,7 +628,7 @@ class ListeningResolutionTests(ListeningResolutionFixture):
         self.provider["album_releases"].side_effect = lambda group, **kw: (
             mb.Page(tuple(bad[3:] + [self.releases[STANDARD]]), True) if kw.get("offset") == 3
             else mb.Page(tuple(bad[:3]), False))
-        with patch.object(resolution, "BatchBudget", side_effect=lambda: BatchBudget(limit=2)):
+        with patch.object(resolution, "BatchBudget", side_effect=lambda **kw: BatchBudget(limit=2, **kw)):
             self.import_scrobbles([album_scrobble(release_id=STANDARD)])
         # Make the next pass finish the browse and exhaust the six full checks.
         self.now = self.events()[0].next_check_us

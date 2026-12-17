@@ -42,20 +42,33 @@ class MusicBrainzPacingTests(unittest.TestCase):
                     with rate.request_slot("musicbrainz", "second"):
                         self.fail("A second request entered while the first was still in flight")
 
-    def test_429_defers_other_clients(self):
+    def test_headerless_503_reserves_a_longer_shared_slot_within_wait_limit(self):
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(rate, "get_settings", return_value=SimpleNamespace(data_dir=directory)), \
-                patch.object(mb.requests, "get") as get:
-            get.return_value.status_code = 429
-            get.return_value.headers = {"Retry-After": "30"}
-            before = time.time()
-            with self.assertRaises(mb.ProviderOutage):
+                patch.object(rate.time, "time", return_value=1000), patch.object(mb.requests, "get") as get:
+            get.return_value.status_code = 503
+            get.return_value.headers = {}
+            with self.assertRaises(mb.TemporaryThrottle):
                 mb._perform_listening_request("recording")
-            deadline = float((Path(directory) / ".musicbrainz-rate").read_text())
-            self.assertGreaterEqual(deadline, before + 30)
-            with self.assertRaises(mb.ProviderOutage):
-                mb._perform_listening_request("release")
-            self.assertEqual(get.call_count, 1)
+            self.assertEqual(float((Path(directory) / ".musicbrainz-rate").read_text()), 1003)
+            get.assert_called_once()
+
+    def test_retry_after_defers_other_clients(self):
+        for status in (429, 503):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(rate, "get_settings", return_value=SimpleNamespace(data_dir=directory)), \
+                    patch.object(mb.requests, "get") as get:
+                get.return_value.status_code = status
+                get.return_value.headers = {"Retry-After": "30"}
+                before = time.time()
+                with self.assertRaises(mb.ProviderOutage) as raised:
+                    mb._perform_listening_request("recording")
+                self.assertIs(type(raised.exception), mb.ProviderOutage)
+                deadline = float((Path(directory) / ".musicbrainz-rate").read_text())
+                self.assertGreaterEqual(deadline, before + 30)
+                with self.assertRaises(mb.ProviderOutage):
+                    mb._perform_listening_request("release")
+                self.assertEqual(get.call_count, 1)
 
     def test_invalid_state_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory, \
