@@ -250,12 +250,14 @@ def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, r
     upstream = upstream_recordings(event.query for event in inputs if event and event.event_id in reports
                                   and _needs_recording(event, reports[event.event_id][2], now_us))
     recording_results, results = {}, []
+    reused_sources = {}
     for event in budget_order(inputs, lookup.budget):
         if event.event_id in conflicts:
             results.append(EventResolution(event, (), None, "conflict",
                                            {"version": 1, "reason": conflicts[event.event_id]}, None, None, ()))
         elif event.event_id in reports:
             had_capacity = lookup.budget.remaining and not lookup.budget.cooling_down
+            lookup.saved_source_mbid = None
             plan = _plan_event(event, reports[event.event_id], lookup, recording_results, upstream, now_us)
             # A retry with no chance to run keeps its place and overdue timestamp.
             if (event.next_check_us is not None and not had_capacity
@@ -263,7 +265,17 @@ def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, r
                     and not plan.cache_writes and not plan.recording
                     and plan.explanation.get("reference_scan") == (event.explanation or {}).get("reference_scan")):
                 continue
+            if lookup.saved_source_mbid:
+                reused_sources[len(results)] = lookup.saved_source_mbid
             results.append(plan)
+
+    # A later edition check may have fetched fresher evidence, including a 404.
+    # Reconcile earlier local decisions from this pass's memo without new calls.
+    lookup.budget.remaining = 0
+    for index, mbid in reused_sources.items():
+        if lookup.budget.completed(mb.album_release, mbid):
+            event = results[index].event
+            results[index] = _plan_event(event, reports[event.event_id], lookup, recording_results, upstream, now_us)
     count("resolution_prepared_plans", len(results))
     return results
 

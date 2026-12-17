@@ -248,6 +248,7 @@ class ListeningAlbumLookup:
         self.budget = budget
         self.now_us = now_us
         self.reference_scan = {}
+        self.saved_source_mbid = None
 
     def _group(self, mbid):
         return _canonical_group(self.budget.fetch(mb.album_group, mbid))
@@ -269,6 +270,7 @@ class ListeningAlbumLookup:
     def _source_release(self, mbid, group_mbid=None, *, reuse_release=True):
         album = self._saved_release(mbid, group_mbid) if reuse_release else None
         if album:
+            self.saved_source_mbid = mbid
             return SourceRelease(mbid, album.group["id"], album.reference)
         release = self._release(mbid)
         if release:
@@ -315,7 +317,8 @@ class ListeningAlbumLookup:
             if len(releases) == 1:
                 source_mbid = next(iter(releases))
                 source = supplied.get(source_mbid) or self._source_release(source_mbid, group["id"])
-            if source:
+                if source is None:
+                    raise LookupDeferred("provider_release_unavailable")
                 if not source.group_mbid:
                     raise mb.MetadataUnavailable("Missing MusicBrainz release-group membership")
                 if source.group_mbid != group["id"]:
@@ -399,6 +402,7 @@ class ListeningAlbumLookup:
                     if (not context.title or _group_title(group, context.title)) and _provider_plausible(
                         group, None, context
                     ):
+                        self.saved_source_mbid = mbid
                         return group, mbid
             release = self._release(mbid) if mbid else None
             group_mbid = _release_group_id(release)
