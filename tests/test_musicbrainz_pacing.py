@@ -42,16 +42,20 @@ class MusicBrainzPacingTests(unittest.TestCase):
                     with rate.request_slot("musicbrainz", "second"):
                         self.fail("A second request entered while the first was still in flight")
 
-    def test_headerless_503_reserves_a_longer_shared_slot_within_wait_limit(self):
-        with tempfile.TemporaryDirectory() as directory, \
-                patch.object(rate, "get_settings", return_value=SimpleNamespace(data_dir=directory)), \
-                patch.object(rate.time, "time", return_value=1000), patch.object(mb.requests, "get") as get:
-            get.return_value.status_code = 503
-            get.return_value.headers = {}
-            with self.assertRaises(mb.TemporaryThrottle):
-                mb._perform_listening_request("recording")
-            self.assertEqual(float((Path(directory) / ".musicbrainz-rate").read_text()), 1003)
-            get.assert_called_once()
+    def test_503_recovery_respects_deadlines_and_the_shared_wait_limit(self):
+        cases = [(None, 3), ("0", 3), ("1", 3), ("4", 4), ("5", 5), ("6", 6),
+                 ("Thu, 01 Jan 1970 00:16:44 GMT", 4), ("invalid", 60)]
+        for header, delay in cases:
+            with self.subTest(header=header), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(rate, "get_settings", return_value=SimpleNamespace(data_dir=directory)), \
+                    patch.object(rate.time, "time", return_value=1000), patch.object(mb.requests, "get") as get:
+                get.return_value.status_code = 503
+                get.return_value.headers = {} if header is None else {"Retry-After": header}
+                with self.assertRaises(mb.ProviderOutage) as raised:
+                    mb._perform_listening_request("recording")
+                self.assertIs(type(raised.exception), mb.TemporaryThrottle if delay <= 5 else mb.ProviderOutage)
+                self.assertEqual(float((Path(directory) / ".musicbrainz-rate").read_text()), 1000 + delay)
+                get.assert_called_once()
 
     def test_retry_after_defers_other_clients(self):
         for status in (429, 503):

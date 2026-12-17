@@ -481,7 +481,7 @@ class ListeningResolutionTests(ListeningResolutionFixture):
             self.assertLess(attempt.window_end_us, self.now)
             self.assertIsNotNone(attempt.published_at_us)
 
-    def test_matcher_stops_after_two_distinct_headerless_throttles(self):
+    def test_matcher_stops_after_two_distinct_temporary_throttles(self):
         with patch.object(imports, "run_due_resolution"):
             self.import_scrobbles([album_scrobble(f"Track {i}", album=f"Record {i}") for i in range(3)])
         self.provider["find_album_groups"].side_effect = mb.TemporaryThrottle("busy")

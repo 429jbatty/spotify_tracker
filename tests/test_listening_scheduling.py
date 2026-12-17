@@ -85,16 +85,18 @@ class SchedulingTests(ListeningPersistenceFixture):
 
     def test_resolution_recovers_once_per_pass_without_retrying_a_throttled_key(self):
         budget = BatchBudget(limit=4, allow_503_recovery=True)
-        remote = Mock(side_effect=[mb.TemporaryThrottle("busy"), "ok", mb.TemporaryThrottle("busy")])
-        for _ in range(2):
+        with patch.object(mb, "_rate_limited_request"), patch.object(mb.requests, "get") as get:
+            get.side_effect = [Mock(status_code=503, headers={"Retry-After": "1"}),
+                               Mock(status_code=404, headers={}), Mock(status_code=503, headers={})]
+            for _ in range(2):
+                with self.assertRaises(mb.TemporaryThrottle):
+                    budget.fetch(mb._perform_listening_request, "release", mbid="first")
+            self.assertIsNone(budget.fetch(mb._perform_listening_request, "release", mbid="second"))
             with self.assertRaises(mb.TemporaryThrottle):
-                budget.fetch(remote, "first")
-        self.assertEqual(budget.fetch(remote, "second"), "ok")
-        with self.assertRaises(mb.TemporaryThrottle):
-            budget.fetch(remote, "third")
-        with self.assertRaisesRegex(LookupDeferred, "provider_cooldown"):
-            budget.fetch(remote, "fourth")
-        self.assertEqual(remote.call_count, 3)
+                budget.fetch(mb._perform_listening_request, "release", mbid="third")
+            with self.assertRaisesRegex(LookupDeferred, "provider_cooldown"):
+                budget.fetch(mb._perform_listening_request, "release", mbid="fourth")
+            self.assertEqual(get.call_count, 3)
         self.assertEqual(budget.remaining, 1)
 
     def test_rate_limit_stops_new_requests_until_next_batch(self):
