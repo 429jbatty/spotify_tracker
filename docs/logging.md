@@ -134,6 +134,15 @@ retries remain unmeasured HTTP attempts; explicit HTTP attempts and waits are
 separate. Durable cache summaries describe stored envelope freshness/status, policy
 summaries describe usable results, and memo summaries describe in-pass reuse.
 
+MusicBrainz listening requests group failed HTTP and transport attempts in
+`operation_provider_failure_summary` by operation, stage, endpoint and
+`failure_kind`. HTTP failures carry an integer `status_code`. Transport kinds
+are `timeout`, `tls`, `proxy`, `connection` and `transport` (other).
+`failure_count` breaks down the existing failed attempt total. Do not add
+the two counts together. Local pacing waits, 404 misses, response parsing
+and plays deferred during cooldown do not count as failed HTTP attempts.
+No queries, headers, response text or exception messages are included.
+
 Manual and scheduled Spotify and ListenBrainz polling, import acquisition, retained
 resolution, and owner/operator refresh use this contract. ListenBrainz token
 verification emits a `connection_verification` operation. History acquisition

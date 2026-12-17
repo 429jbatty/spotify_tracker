@@ -160,6 +160,19 @@ def _listening_request(entity, *, mbid=None, **params):
         return _perform_listening_request(entity, mbid=mbid, remote_operation=remote_operation, **params)
 
 
+def _transport_failure_kind(exc):
+    # Timeout, proxy and TLS errors can also be connection errors.
+    if isinstance(exc, requests.Timeout):
+        return "timeout"
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "tls"
+    if isinstance(exc, requests.exceptions.ProxyError):
+        return "proxy"
+    if isinstance(exc, requests.ConnectionError):
+        return "connection"
+    return "transport"
+
+
 def _perform_listening_request(entity, *, mbid=None, remote_operation="entity_lookup", **params):
     """Read one paced MusicBrainz response using the existing XML parser.
 
@@ -183,9 +196,11 @@ def _perform_listening_request(entity, *, mbid=None, remote_operation="entity_lo
         record_provider_attempt("musicbrainz", remote_operation, status_code=response.status_code, failed=response.status_code not in (200, 404))
         if response.status_code == 404:
             return None
-        if response.status_code == 429 or response.status_code >= 500:
-            raise ProviderOutage("MusicBrainz temporarily unavailable")
         if response.status_code != 200:
+            record("provider_failure", {"remote_provider": "musicbrainz", "remote_operation": remote_operation,
+                                        "failure_kind": "http", "status_code": response.status_code}, failure_count=1)
+            if response.status_code == 429 or response.status_code >= 500:
+                raise ProviderOutage("MusicBrainz temporarily unavailable")
             raise MetadataUnavailable("MusicBrainz request failed")
         if params.get("fmt") == "json":
             return response.json()
@@ -193,6 +208,8 @@ def _perform_listening_request(entity, *, mbid=None, remote_operation="entity_lo
     except (requests.RequestException, musicbrainzngs.MusicBrainzError, ValueError) as exc:
         if isinstance(exc, requests.RequestException) and not response_received:
             record_provider_attempt("musicbrainz", remote_operation, timeout=isinstance(exc, requests.Timeout), failed=True)
+            record("provider_failure", {"remote_provider": "musicbrainz", "remote_operation": remote_operation,
+                                        "failure_kind": _transport_failure_kind(exc)}, failure_count=1)
             raise ProviderOutage("MusicBrainz response unavailable") from None
         raise MetadataUnavailable("MusicBrainz response unavailable") from None
 

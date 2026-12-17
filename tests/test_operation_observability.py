@@ -229,6 +229,49 @@ class DatabaseMeasurementTests(unittest.TestCase):
 
 
 class ProviderMeasurementTests(unittest.TestCase):
+    def test_musicbrainz_http_failures_group_by_status_without_changing_attempts(self):
+        from backend.app.clients import musicbrainz as mb
+        responses = [Mock(status_code=status, headers={}, content=b'secret body')
+                     for status in (200, 404, 503, 503, 429, 400)]
+        responses[0].json.return_value = {}
+        with events() as logs, operation('generic'), patch.object(mb, '_rate_limited_request'), \
+             patch('requests.get', side_effect=responses):
+            self.assertEqual(mb._listening_request('recording', fmt='json'), {})
+            self.assertIsNone(mb._listening_request('recording'))
+            for expected in (mb.ProviderOutage, mb.ProviderOutage, mb.ProviderOutage, mb.MetadataUnavailable):
+                with self.assertRaises(expected) as raised:
+                    mb._listening_request('recording', query='secret query')
+                self.assertIs(type(raised.exception), expected)
+        failures = [row for row in logs if row['event'] == 'operation_provider_failure_summary']
+        self.assertCountEqual([(row['status_code'], row['failure_count']) for row in failures],
+                              [(503, 2), (429, 1), (400, 1)])
+        for row in failures:
+            self.assertEqual((row['remote_provider'], row['remote_operation'], row['failure_kind']),
+                             ('musicbrainz', 'find_recordings', 'http'))
+        summary, = [row for row in logs if row['event'] == 'operation_provider_summary']
+        self.assertEqual((summary['observed_attempt_count'], summary['failed_attempt_count'],
+                          summary['rate_limited_count'], summary['timeout_count']), (6, 4, 1, 0))
+        self.assertNotIn('secret', repr(logs))
+
+    def test_musicbrainz_transport_failures_omit_exception_details(self):
+        from backend.app.clients import musicbrainz as mb
+        cases = [(requests.exceptions.ConnectTimeout, 'timeout'), (requests.exceptions.SSLError, 'tls'),
+                 (requests.exceptions.ProxyError, 'proxy'), (requests.ConnectionError, 'connection'),
+                 (requests.RequestException, 'transport')]
+        for error, kind in cases:
+            with self.subTest(kind=kind), events() as logs, operation('generic'), \
+                 patch.object(mb, '_rate_limited_request'), patch('requests.get', side_effect=error('secret')), \
+                 self.assertRaises(mb.ProviderOutage):
+                mb._listening_request('release', mbid='secret')
+            failure, = [row for row in logs if row['event'] == 'operation_provider_failure_summary']
+            self.assertEqual((failure['remote_operation'], failure['failure_kind'], failure['failure_count']),
+                             ('album_release', kind, 1))
+            self.assertIsNone(failure.get('status_code'))
+            summary, = [row for row in logs if row['event'] == 'operation_provider_summary']
+            self.assertEqual((summary['observed_attempt_count'], summary['failed_attempt_count'],
+                              summary['timeout_count']), (1, 1, int(kind == 'timeout')))
+            self.assertNotIn('secret', repr(logs))
+
     def test_malformed_json_and_timeout_count_one_actual_attempt(self):
         from backend.app.clients import musicbrainz as mb, listenbrainz as lb
         for provider in ('musicbrainz', 'listenbrainz'):
