@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useState } from "react";
 import { useToast } from "@/hooks/use-toast";
-import { connectionProviders, connectionView } from "@/components/listeningConnections/providers";
+import { connectionProviders, connectionView, listenBrainzIssue } from "@/components/listeningConnections/providers";
 
 const FRESH_FOR_MS = 60_000;
 const initialEntry = () => ({ data: null, error: null, pending: null, read: null, sequence: 0, mutation: 0, checkedAt: 0 });
@@ -72,11 +72,12 @@ export default function useListeningConnections({ userSlug, ownerKey, isOwner, o
     } catch (error) {
       if (!current()) return { ok: false, cancelled: true };
       const ambiguous = !error.status || error.status === 409 || error.status >= 500;
-      entry.error = ambiguous
-        ? "The result could not be confirmed. Check the current account before trying again; verification may still finish."
-        : error.message;
+      const listenBrainzSync = id === "listenbrainz" && action === "sync";
+      entry.error = error.message;
+      if (listenBrainzSync && !error.status) entry.error = "Could not confirm the ListenBrainz sync. Check the latest play before trying again.";
+      if (!listenBrainzSync && ambiguous) entry.error = "The result could not be confirmed. Check the current account before trying again; verification may still finish.";
       const message = entry.error;
-      if (ambiguous) await refresh(id, { force: true, afterMutation: true });
+      if (ambiguous || listenBrainzSync) await refresh(id, { force: true, afterMutation: true });
       if (!current()) return { ok: false, cancelled: true };
       entry.error = message;
       return { ok: false, error: message };
@@ -115,21 +116,39 @@ export default function useListeningConnections({ userSlug, ownerKey, isOwner, o
     return result;
   }, [scope, perform, publish, toast]);
 
-  const sync = useCallback(async () => {
-    const result = await perform("spotify", "sync", async () => {
-      const acquired = await connectionProviders.spotify.sync(scope.slug);
+  const sync = useCallback(async (id = "spotify") => {
+    const provider = connectionProviders[id];
+    if (id === "listenbrainz") {
+      const entry = scope.entries[id];
+      if (!connectionView(id, entry).canSync || Date.parse(entry.data?.retry_at) > Date.now()) return;
+    }
+    const result = await perform(id, "sync", async () => {
+      const acquired = await provider.sync(scope.slug);
       if (!scope.active) return null;
       const refreshed = await Promise.allSettled([
-        refresh("spotify", { force: true, afterMutation: true }), onDataChanged?.(),
+        refresh(id, { force: true, afterMutation: true }), Promise.resolve().then(() => onDataChanged?.()),
       ]);
       return { acquired, refreshFailed: refreshed.some((item) => item.status === "rejected") || !refreshed[0].value };
     });
     if (!scope.active || result.cancelled) return;
     if (!result.ok) { toast({ title: "Sync failed", description: result.error, variant: "destructive" }); return; }
     const { acquired, refreshFailed } = result.value;
-    toast({ title: refreshFailed ? "Sync finished; could not refresh" : "Spotify sync finished",
-      description: refreshFailed ? "Listening was acquired. Reopen the profile to refresh its status and library."
-        : `${acquired.accepted_plays ?? 0} new plays acquired. Album matching continues automatically.` });
+    const count = acquired.accepted_plays ?? 0;
+    let title = `${provider.label} sync finished`;
+    let description = `${count} new plays acquired. Album matching continues automatically.`;
+    if (id === "listenbrainz") {
+      description = count === 0 ? "No new Spotify plays were received." : `Received ${count} new Spotify ${count === 1 ? "play" : "plays"}.`;
+      const issue = listenBrainzIssue(acquired);
+      if (issue) description += ` ${issue}`;
+      if (acquired.resolution_failed) description += " Album matching will retry automatically.";
+      if (acquired.last_error || acquired.resolution_failed) title = "ListenBrainz sync partially completed";
+    }
+    if (refreshFailed) {
+      toast({ title: "Sync finished; could not refresh",
+        description: `${description} Reopen the profile to refresh its status and library.` });
+      return;
+    }
+    toast({ title, description });
   }, [scope, perform, refresh, onDataChanged, toast]);
 
   const entries = snapshot?.scope === scope ? snapshot.entries : scope.entries;

@@ -188,6 +188,10 @@ export async function disconnectListenBrainz(userSlug, options = {}) {
   return requestJson(`${profileApiPath(userSlug)}/listenbrainz`, { ...options, method: "DELETE" });
 }
 
+export async function syncListenBrainzNow(userSlug) {
+  return requestJson(`${profileApiPath(userSlug)}/listenbrainz/sync`, { method: "POST" });
+}
+
 export async function fetchRecurringContributors(
   userSlug,
   { limit = 25, ...options } = {}
