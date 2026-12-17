@@ -238,7 +238,7 @@ class ProviderMeasurementTests(unittest.TestCase):
              patch('requests.get', side_effect=responses):
             self.assertEqual(mb._listening_request('recording', fmt='json'), {})
             self.assertIsNone(mb._listening_request('recording'))
-            for expected in (mb.ProviderOutage, mb.ProviderOutage, mb.ProviderOutage, mb.MetadataUnavailable):
+            for expected in (mb.TemporaryThrottle, mb.TemporaryThrottle, mb.ProviderOutage, mb.MetadataUnavailable):
                 with self.assertRaises(expected) as raised:
                     mb._listening_request('recording', query='secret query')
                 self.assertIs(type(raised.exception), expected)

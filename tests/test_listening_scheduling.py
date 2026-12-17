@@ -83,12 +83,30 @@ class SchedulingTests(ListeningPersistenceFixture):
             self.assertEqual(remote.call_count, 24)
             self.assertEqual(sum(call.args[1] is None for call in remote.call_args_list), expected)
 
+    def test_resolution_recovers_once_per_pass_without_retrying_a_throttled_key(self):
+        budget = BatchBudget(limit=4, allow_503_recovery=True)
+        remote = Mock(side_effect=[mb.TemporaryThrottle("busy"), "ok", mb.TemporaryThrottle("busy")])
+        for _ in range(2):
+            with self.assertRaises(mb.TemporaryThrottle):
+                budget.fetch(remote, "first")
+        self.assertEqual(budget.fetch(remote, "second"), "ok")
+        with self.assertRaises(mb.TemporaryThrottle):
+            budget.fetch(remote, "third")
+        with self.assertRaisesRegex(LookupDeferred, "provider_cooldown"):
+            budget.fetch(remote, "fourth")
+        self.assertEqual(remote.call_count, 3)
+        self.assertEqual(budget.remaining, 1)
+
     def test_rate_limit_stops_new_requests_until_next_batch(self):
-        budget = BatchBudget()
-        with patch.object(mb, "_rate_limited_request"), patch.object(mb.requests, "get") as get:
-            get.return_value.status_code = 429
-            with self.assertRaises(mb.ProviderOutage):
-                budget.fetch(mb._perform_listening_request, "release")
-            with self.assertRaisesRegex(LookupDeferred, "provider_cooldown"):
-                budget.fetch(mb._perform_listening_request, "recording")
-            self.assertEqual(get.call_count, 1)
+        for status, headers, recovery in ((429, {}, True), (503, {"Retry-After": "30"}, True),
+                                         (503, {}, False), (502, {}, True)):
+            with self.subTest(status=status, recovery=recovery), patch.object(mb, "_rate_limited_request"), \
+                    patch.object(mb.requests, "get") as get:
+                budget = BatchBudget(allow_503_recovery=recovery)
+                get.return_value.status_code = status
+                get.return_value.headers = headers
+                with self.assertRaises(mb.ProviderOutage):
+                    budget.fetch(mb._perform_listening_request, "release")
+                with self.assertRaisesRegex(LookupDeferred, "provider_cooldown"):
+                    budget.fetch(mb._perform_listening_request, "recording")
+                self.assertEqual(get.call_count, 1)

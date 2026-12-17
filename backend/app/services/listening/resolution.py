@@ -246,7 +246,7 @@ def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, r
             conflicts[event.event_id] = str(exc)
 
     catalog = CatalogFacts(session, now_us=now_us)
-    lookup = ListeningAlbumLookup(catalog, BatchBudget(), now_us)
+    lookup = ListeningAlbumLookup(catalog, BatchBudget(allow_503_recovery=True), now_us)
     upstream = upstream_recordings(event.query for event in inputs if event and event.event_id in reports
                                   and _needs_recording(event, reports[event.event_id][2], now_us))
     recording_results, results = {}, []

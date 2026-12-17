@@ -46,7 +46,8 @@ class IdentityConflict(ValueError):
 class BatchBudget:
     """Coalesce provider calls, including failures, within one resolution pass."""
 
-    def __init__(self, limit=REMOTE_CALL_LIMIT):
+    def __init__(self, limit=REMOTE_CALL_LIMIT, *, allow_503_recovery=False):
+        self.allow_503_recovery = allow_503_recovery
         self.remaining = limit
         self.results = {}
         self.cooling_down = False
@@ -72,7 +73,11 @@ class BatchBudget:
             try:
                 value = operation(*args, **kwargs)
             except mb.MetadataUnavailable as exc:
-                self.cooling_down = isinstance(exc, mb.ProviderOutage)
+                if self.allow_503_recovery and isinstance(exc, mb.TemporaryThrottle):
+                    # Keep the failure memoized. Only a distinct lookup can use the next slot.
+                    self.allow_503_recovery = False
+                else:
+                    self.cooling_down = isinstance(exc, mb.ProviderOutage)
                 value = exc
             self.results[key] = value
         else:

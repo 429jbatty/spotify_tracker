@@ -123,3 +123,17 @@ While open, it checks acquisition every two seconds, ready work every 30
 seconds and waiting work every minute. Polling stops on close or when only
 finished, parked or review work remains. Closing the dialog leaves processing
 running on the server.
+
+## Phase 5 MusicBrainz failures
+
+[MusicBrainz can throttle with HTTP 503](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting).
+A 503 with Retry-After sets the shared deadline and stops new calls for the
+pass, as does a 429. A 503 without that header reserves a three-second gap
+across processes. Play matching may continue with distinct lookups after
+the first such response. A second one ends remote work for that pass.
+Manual lookup and refresh still stop on the first outage.
+
+The failed lookup remains memoized for the pass and counts against the
+24-call limit. Its plays retain their existing retry schedule. Compare
+`operation_provider_failure_summary` with attempt totals and resolution
+outcomes. A cooldown count measures deferred plays, not HTTP failures.

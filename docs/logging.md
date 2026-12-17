@@ -136,7 +136,8 @@ summaries describe usable results, and memo summaries describe in-pass reuse.
 
 MusicBrainz listening requests group failed HTTP and transport attempts in
 `operation_provider_failure_summary` by operation, stage, endpoint and
-`failure_kind`. HTTP failures carry an integer `status_code`. Transport kinds
+`failure_kind`. HTTP failures carry an integer `status_code` and a boolean
+`retry_after_present`. Transport kinds
 are `timeout`, `tls`, `proxy`, `connection` and `transport` (other).
 `failure_count` breaks down the existing failed attempt total. Do not add
 the two counts together. Local pacing waits, 404 misses, response parsing

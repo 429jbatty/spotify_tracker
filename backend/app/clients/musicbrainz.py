@@ -130,6 +130,10 @@ class ProviderOutage(MetadataUnavailable):
     """A transport failure, rate limit or server outage affects the whole pass."""
 
 
+class TemporaryThrottle(ProviderOutage):
+    """A 503 without an explicit retry deadline, already paced across processes."""
+
+
 class InconsistentPage(MetadataUnavailable):
     """A paginated response no longer agrees with its offset and count."""
 
@@ -191,14 +195,22 @@ def _perform_listening_request(entity, *, mbid=None, remote_operation="entity_lo
                 allow_redirects=False,
             )
             response_received = True
-            if response.status_code == 429:
-                defer(response.headers.get("Retry-After"))
+            retry_after = response.headers.get("Retry-After")
+            temporary_throttle = response.status_code == 503 and retry_after is None
+            if temporary_throttle:
+                # Slow the next distinct request across all workers, even on a single 503.
+                defer("3")
+            elif response.status_code in (429, 503):
+                defer(retry_after)
         record_provider_attempt("musicbrainz", remote_operation, status_code=response.status_code, failed=response.status_code not in (200, 404))
         if response.status_code == 404:
             return None
         if response.status_code != 200:
             record("provider_failure", {"remote_provider": "musicbrainz", "remote_operation": remote_operation,
-                                        "failure_kind": "http", "status_code": response.status_code}, failure_count=1)
+                                        "failure_kind": "http", "status_code": response.status_code,
+                                        "retry_after_present": retry_after is not None}, failure_count=1)
+            if temporary_throttle:
+                raise TemporaryThrottle("MusicBrainz temporarily unavailable")
             if response.status_code == 429 or response.status_code >= 500:
                 raise ProviderOutage("MusicBrainz temporarily unavailable")
             raise MetadataUnavailable("MusicBrainz request failed")
