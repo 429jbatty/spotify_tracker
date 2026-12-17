@@ -212,7 +212,7 @@ function ProfileToolsMenu({
               connection={connection}
               onConnect={connection.id === "listenbrainz" ? onSetupListenBrainz : () => connections.connect("spotify")}
               onDisconnect={() => connections.disconnect(connection.id)}
-              onSync={connections.sync}
+              onSync={() => connections.sync(connection.id)}
               onRetry={() => connections.refresh(connection.id, { force: true })}
             />
           </div>)}

@@ -14,7 +14,11 @@ asks owners to enable Spotify's **Record listening history**, then verify a user
 token. The token stays in temporary dialog state and clears on close, success,
 or a profile/owner change. Connected accounts show their username and can be
 disconnected; missing accounts can be verified again through the same dialog.
-There is no ListenBrainz manual-sync action or new onboarding card.
+After verification, the menu shows whether a Spotify play has arrived and
+the playback time of the latest accepted play for this connection. The last
+successful check can be more recent than the last play. **Sync ListenBrainz now**
+checks for new history and refreshes connection status and the library.
+A successful sync can return zero new plays. Scheduled checks continue.
 
 Spotify and ListenBrainz share one profile-owned connection hook and menu
 interface, with provider-specific setup and capabilities. Spotify status preloads

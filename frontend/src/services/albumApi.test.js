@@ -6,6 +6,7 @@ import {
   connectListenBrainz,
   disconnectListenBrainz,
   fetchListenBrainzStatus,
+  syncListenBrainzNow,
   createUser,
   fetchAlbumState,
   fetchCurrentAccount,
@@ -77,6 +78,19 @@ describe("profile-scoped requests", () => {
     await expect(fetchAlbumState()).rejects.toThrow("Select a profile");
     await expect(createAlbum(undefined, {})).rejects.toThrow("Select a profile");
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("posts an authenticated ListenBrainz sync request without a proof token", async () => {
+    const result = { accepted_plays: 1 };
+    const fetch = respondWith(result);
+    storeGoogleSessionFromFragment("#session_token=owner-session");
+
+    await expect(syncListenBrainzNow("profile name")).resolves.toEqual(result);
+    expect(fetch).toHaveBeenCalledWith("/api/users/profile%20name/listenbrainz/sync", expect.objectContaining({
+      method: "POST",
+      headers: expect.objectContaining({ Authorization: "Bearer owner-session" }),
+    }));
+    expect(fetch.mock.calls[0][1].body).toBeUndefined();
   });
 
   it("uses the supplied profile for each read and write", async () => {
