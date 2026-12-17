@@ -1,6 +1,4 @@
 import {
-  ChevronDown,
-  ChevronUp,
   FileArchive,
   History,
   RefreshCcw,
@@ -9,11 +7,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  advancedImportStats,
-  currentStepPercent,
-  formatDuration,
   formatImportDate,
+  importStatusText,
   importSummaryText,
+  matchingActive,
   previewSummaryNote,
   sourceLabel,
   summaryCards,
@@ -26,34 +23,6 @@ function statusVariant(status) {
   if (status === "completed") return "secondary";
   return "outline";
 }
-
-function statusText(item) {
-  if (item.status === "completed") return "Complete";
-  if (item.status === "failed") return "Failed";
-  return item.current_step_label || "Running";
-}
-
-function ProgressBar({ item, label = true }) {
-  const percent = currentStepPercent(item);
-  if (percent === null) return null;
-
-  return (
-    <div className="flex flex-col gap-1.5">
-      <div className="h-2 overflow-hidden rounded-full bg-muted">
-        <div
-          className="h-full rounded-full bg-foreground transition-all"
-          style={{ width: `${percent}%` }}
-        />
-      </div>
-      {label ? (
-        <p className="text-xs text-muted-foreground">
-          {item.current_step_label || "Importing"} - {percent}%
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
 
 export function ImportSourcePanel({
   activeSource,
@@ -112,12 +81,17 @@ export function ImportSourcePanel({
               <span className="text-xs font-medium text-muted-foreground">Last.fm username</span>
               <Input
                 value={lastfmUsername}
-                onChange={(event) => setLastfmUsername(event.target.value)}
+                disabled={pendingCommit}
+                onChange={(event) => {
+                  onClearPreview();
+                  onClearError();
+                  setLastfmUsername(event.target.value);
+                }}
                 placeholder="your-lastfm-name"
               />
             </label>
             <div className="flex flex-wrap items-center gap-3">
-              <Button type="button" onClick={onPreview} disabled={pendingPreview}>
+              <Button type="button" onClick={onPreview} disabled={pendingPreview || pendingCommit}>
                 {pendingPreview ? "Previewing..." : "Preview"}
               </Button>
               {preview ? (
@@ -164,22 +138,22 @@ export function ImportSourcePanel({
       </div>
 
       {summary ? (
-        <PreviewSummary activeSource={activeSource} summary={summary} />
+        <PreviewSummary canCommit={canCommit} activeSource={activeSource} summary={summary} />
       ) : null}
     </section>
   );
 }
 
-function PreviewSummary({ activeSource, summary }) {
+function PreviewSummary({ canCommit, activeSource, summary }) {
   return (
     <section className="mt-5 rounded-lg border border-border/70 bg-background p-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-sm font-medium text-foreground">Ready to import</p>
-          <p className="mt-1 text-xs text-muted-foreground">{previewSummaryNote(summary)}</p>
+          <p className="text-sm font-medium text-foreground">{canCommit ? "Ready to import" : "No scrobbles found"}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{previewSummaryNote(summary, activeSource)}</p>
         </div>
       </div>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+      <div className="mt-4 grid gap-3">
         {summaryCards(activeSource, summary).map((card) => (
           <SummaryStat key={card.label} label={card.label} value={card.value} />
         ))}
@@ -191,35 +165,33 @@ function PreviewSummary({ activeSource, summary }) {
 export function ActiveImportStatus({ activeImport, pendingCommit }) {
   if (!pendingCommit && !activeImport) return null;
 
-  const stats = visibleImportStats(activeImport?.summary);
+  const matching = matchingActive(activeImport);
+  const stats = matching ? visibleImportStats(activeImport.summary) : [];
+  const title = activeImport
+    ? `${sourceLabel(activeImport.source)} · ${importStatusText(activeImport)}`
+    : "Starting import...";
+  const detail = matching
+    ? importSummaryText(activeImport.summary, activeImport.status)
+    : activeImport?.current_step_detail || importSummaryText(activeImport?.summary, activeImport?.status);
 
   return (
-    <section className="rounded-xl border border-border/70 bg-card p-5">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium text-foreground">
-            {activeImport ? activeImport.current_step_label || statusText(activeImport) : "Starting import..."}
+    <section role="status" className="rounded-xl border border-border/70 bg-card p-5">
+      <p className="text-sm font-medium text-foreground">{title}</p>
+      {detail && <p className="mt-1 text-sm text-muted-foreground">{detail}</p>}
+      {matching && (
+        <>
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {stats.map((stat) => (
+              <SummaryStat key={stat.label} label={stat.label} value={stat.value} />
+            ))}
+          </div>
+          <p className="mt-3 text-sm text-muted-foreground">
+            {activeImport.summary.matching.provider_delayed
+              ? "Some MusicBrainz lookups were delayed. We’ll retry automatically."
+              : "Album matching continues in the background."} You can close this window.
           </p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {activeImport?.current_step_detail || "Preparing the import."}
-          </p>
-        </div>
-        {activeImport?.estimated_seconds_remaining ? (
-          <Badge variant="outline">ETA {formatDuration(activeImport.estimated_seconds_remaining)}</Badge>
-        ) : null}
-      </div>
-      {activeImport ? (
-        <div className="mt-4 flex flex-col gap-4">
-          <ProgressBar item={activeImport} />
-          {stats.length ? (
-            <div className="grid gap-3 sm:grid-cols-3">
-              {stats.map((stat) => (
-                <SummaryStat key={stat.label} label={stat.label} value={stat.value} />
-              ))}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+        </>
+      )}
     </section>
   );
 }
@@ -227,9 +199,7 @@ export function ActiveImportStatus({ activeImport, pendingCommit }) {
 export function ImportHistoryList({
   history,
   loadingHistory,
-  expandedLogIds,
   onRefresh,
-  onToggleAdvanced,
 }) {
   return (
     <section className="rounded-xl border border-border/70 bg-card p-5">
@@ -251,8 +221,6 @@ export function ImportHistoryList({
             <ImportHistoryRow
               key={item.id}
               item={item}
-              expanded={Boolean(expandedLogIds[item.id])}
-              onToggleAdvanced={onToggleAdvanced}
             />
           ))}
         </div>
@@ -265,11 +233,7 @@ export function ImportHistoryList({
 
 function ImportHistoryRow({
   item,
-  expanded,
-  onToggleAdvanced,
 }) {
-  const isActive = !["completed", "failed"].includes(item.status);
-  const advancedStats = advancedImportStats(item);
   const stats = visibleImportStats(item.summary);
 
   return (
@@ -280,7 +244,7 @@ function ImportHistoryRow({
             <p className="truncate text-sm font-medium text-foreground">
               {item.session_name || sourceLabel(item.source)}
             </p>
-            <Badge variant={statusVariant(item.status)}>{statusText(item)}</Badge>
+            <Badge variant={statusVariant(item.status)}>{importStatusText(item)}</Badge>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
             {sourceLabel(item.source)}
@@ -295,9 +259,8 @@ function ImportHistoryRow({
 
       <div className="mt-3 flex flex-col gap-3">
         <p className="text-sm text-muted-foreground">
-          {item.current_step_detail || importSummaryText(item.summary, item.status)}
+          {item.status === "completed" ? importSummaryText(item.summary, item.status) : item.current_step_detail || importSummaryText(item.summary, item.status)}
         </p>
-        {isActive ? <ProgressBar item={item} label={false} /> : null}
         {stats.length ? (
           <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
             {stats.map((stat) => (
@@ -309,24 +272,10 @@ function ImportHistoryRow({
         ) : null}
       </div>
 
-      {advancedStats.length ? (
-        <div className="mt-3">
-          <Button type="button" variant="outline" size="sm" onClick={() => onToggleAdvanced(item.id)}>
-            {expanded ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
-            {expanded ? "Hide advanced details" : "Advanced details"}
-          </Button>
-        </div>
-      ) : null}
-
-      {expanded && advancedStats.length ? (
-        <div className="mt-3 grid gap-2 rounded-lg border border-border/70 bg-muted/20 p-3 sm:grid-cols-2">
-          {advancedStats.map((stat) => (
-            <div key={stat.label} className="rounded-md border border-border/60 bg-background px-2.5 py-2">
-              <p className="text-xs text-muted-foreground">{stat.label}</p>
-              <p className="mt-0.5 text-sm font-medium text-foreground">{stat.value}</p>
-            </div>
-          ))}
-        </div>
+      {item.summary?.matching?.parked > 0 ? (
+        <p className="mt-3 text-xs text-muted-foreground">
+          Unmatched plays are saved. Matching will resume if new identifying information becomes available.
+        </p>
       ) : null}
     </article>
   );

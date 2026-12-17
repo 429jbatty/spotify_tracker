@@ -25,6 +25,7 @@ class LastfmFetchResult:
 
     rows: list[Any]
     total_available: int | None
+    reported_total: int | None = None
 
 
 def fetch_lastfm_recent_tracks(
@@ -48,6 +49,7 @@ def fetch_lastfm_recent_tracks(
     page = 1
     total_pages = 1
     total_available: int | None = None
+    reported_total: int | None = None
     from_timestamp = _lastfm_from_timestamp(last_imported_at)
 
     with httpx.Client(timeout=20.0) as client:
@@ -74,12 +76,13 @@ def fetch_lastfm_recent_tracks(
                 raise ValueError("Last.fm returned invalid recent-track data.")
             if total_available is None:
                 total_available = _lastfm_total_available(attr, track_rows)
+                reported_total = _parse_count(attr.get("total"))
             if max_rows is not None:
                 track_rows = track_rows[:max_rows - len(rows)]
             rows.extend(track_rows)
             page += 1
 
-    return LastfmFetchResult(rows=rows, total_available=total_available)
+    return LastfmFetchResult(rows=rows, total_available=total_available, reported_total=reported_total)
 
 
 @remote("lastfm", "recent_tracks_page", attempts_observable=True)

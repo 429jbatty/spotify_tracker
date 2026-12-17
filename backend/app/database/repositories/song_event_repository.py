@@ -11,7 +11,7 @@ from backend.app.database.models import User
 from backend.app.database.models.listening import IngestionSource, SongEvent, SubmittedMetadata
 from .ingestion_source_repository import IngestionSourceRepository, SourceConflict
 from .listening.acquisition_batch import WRITE_CHUNK_ROWS, stage_chunk, verify_replay
-from .listening.backlog import actionable, outstanding, ready
+from .listening.backlog import actionable, outstanding, parked, ready
 from .listening.transaction import require_write
 
 
@@ -269,20 +269,47 @@ class SongEventRepository:
         event.excluded_from_completion = 1
         self.session.flush()
 
-    def receipt_outcomes(self, user_id, source_id):
+    def receipt_conflict_count(self, user_id, source_id):
+        """Count retained conflicts for a legacy receipt without aggregating all outcomes."""
+        return self.session.scalar(select(func.count()).select_from(SongEvent).where(
+            SongEvent.user_id == user_id, SongEvent.ingestion_source_id == source_id,
+            SongEvent.excluded_from_completion == 0, SongEvent.resolution_status == "conflict",
+        ))
+
+    def receipt_outcomes(self, user_id, source_id, *, now_us=None):
         """Count durable pending, conflicting and published evidence for a receipt."""
         from sqlalchemy import distinct, func
         from backend.app.database.models.listening import AttemptEvent, ListeningAlbumListen
 
         base = (SongEvent.user_id == user_id, SongEvent.ingestion_source_id == source_id,
                 SongEvent.excluded_from_completion == 0)
-        states = dict(self.session.execute(select(SongEvent.resolution_status, func.count()).where(*base)
-                                           .group_by(SongEvent.resolution_status)).all())
+        query = select(SongEvent.resolution_status, func.count())
+        if now_us is not None:
+            query = query.add_columns(
+                func.count().filter(~parked(), ready(now_us)),
+                func.count().filter(~parked(), SongEvent.next_check_us > now_us),
+                func.count().filter(parked()),
+                func.count().filter(func.json_extract(SongEvent.resolution_json, "$.reason").in_(
+                    ("provider_unavailable", "provider_cooldown"),
+                )),
+            )
+        rows = self.session.execute(query.where(*base).group_by(SongEvent.resolution_status)).all()
+        states = {row[0]: row[1] for row in rows}
         listens = self.session.scalar(select(func.count(distinct(ListeningAlbumListen.id))).select_from(SongEvent)
             .join(AttemptEvent, AttemptEvent.event_id == SongEvent.id)
             .join(ListeningAlbumListen, ListeningAlbumListen.attempt_id == AttemptEvent.attempt_id)
             .where(*base, ListeningAlbumListen.user_id == user_id))
-        return states, listens or 0
+        if now_us is None:
+            return states, listens or 0, None
+        matching = {"resolved": states.get("resolved", 0), "ready": 0, "waiting": 0,
+                    "parked": 0, "review": states.get("conflict", 0), "provider_delayed": False}
+        for status, _, due, waiting, parked_count, delayed in rows:
+            if status in {"pending", "no_match"}:
+                matching["ready"] += due
+                matching["waiting"] += waiting
+                matching["parked"] += parked_count
+                matching["provider_delayed"] |= bool(delayed)
+        return states, listens or 0, matching
 
     def resolved_for_album(self, user_id, album_id):
         """Read eligible resolved reports in deterministic event-time order."""

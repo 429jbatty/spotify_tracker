@@ -82,6 +82,8 @@ def preview_import(profile: AuthorizedProfile, sessions: SessionFactory,
     now_us = utc_us()
     summary = empty_summary()
     summary.total_rows = result.total_available if result.total_available is not None else len(result.rows)
+    summary.preview_rows = len(result.rows)
+    summary.reported_total = result.reported_total
     preview = []
     seen = set()
     with stage("prepare_source", detail=True):
@@ -222,7 +224,8 @@ class LastfmImport:
                 staged = self.writer(
                     session, snapshot, AcquisitionBatch(prepared), now_us=now_us,
                     checkpoint=LastfmRange(high).checkpoint(),
-                    progress={"phase": "acquired", "source_rows_reported": result.total_available}, import_status="running",
+                    progress={"phase": "acquired", "source_rows_reported": result.total_available,
+                              "provider_reported_total": result.reported_total}, import_status="running",
                 )
                 return staged
 

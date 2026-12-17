@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +23,7 @@ import ImportHistoryDialog from "./ImportHistoryDialog";
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.useRealTimers();
 });
 
 function activeSpotifyImport() {
@@ -82,6 +83,43 @@ function importFor(id, detail) {
 }
 
 describe("ImportHistoryDialog", () => {
+  it("separates the Last.fm sample from the full count and invalidates a changed username", async () => {
+    api.fetchImportHistory.mockResolvedValue([]);
+    api.previewImport.mockResolvedValue({ summary: { reported_total: 7874, preview_rows: 1000 } });
+    const user = userEvent.setup();
+    render(<DialogHarness />);
+    const input = screen.getByLabelText("Last.fm username");
+    await user.type(input, "demo");
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByText(/Preview checked 1,000 Last.fm records/)).toBeInTheDocument();
+    expect(screen.getByText("7,874")).toBeInTheDocument();
+    expect(screen.queryByText(/album sessions/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start import" })).toBeEnabled();
+    await user.type(input, "2");
+    expect(screen.queryByRole("button", { name: "Start import" })).not.toBeInTheDocument();
+  });
+
+  it("does not offer an empty sample for import when Last.fm omits the total", async () => {
+    api.fetchImportHistory.mockResolvedValue([]);
+    api.previewImport.mockResolvedValue({ summary: { preview_rows: 0, reported_total: null } });
+    const user = userEvent.setup();
+    render(<DialogHarness />);
+    await user.type(screen.getByLabelText("Last.fm username"), "demo");
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByText("No scrobbles found")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start import" })).toBeDisabled();
+  });
+
+  it("explains automatic retry when a saved import has delayed lookups", async () => {
+    api.fetchImportHistory.mockResolvedValue([{ id: 20, source: "lastfm", status: "completed",
+      summary: { new_event_rows: 7874, derived_album_listens: 0,
+        matching: { ready: 2304, waiting: 5469, resolved: 101, provider_delayed: true } } }]);
+    api.fetchImportReview.mockResolvedValue([]);
+    render(<DialogHarness />);
+    expect(await screen.findByRole("status")).toHaveTextContent("0 album listens counted so far");
+    expect(screen.getByRole("status")).toHaveTextContent(/MusicBrainz.*retry automatically/);
+  });
+
   it("loads conflicts per receipt and dismisses the selected event", async () => {
     const receipt = { ...activeSpotifyImport(), status: "completed" };
     api.fetchImportHistory.mockResolvedValue([receipt]);
@@ -206,4 +244,85 @@ describe("ImportHistoryDialog", () => {
     expect(screen.queryByText("Jacob import is active.")).not.toBeInTheDocument();
     expect(screen.getAllByText("Taylor import is active.").length).toBeGreaterThan(0);
   });
+  it("keeps polling completed matching work and refreshes results only when they change", async () => {
+    const receipt = (matching) => ({ ...activeSpotifyImport(), status: "completed", summary: {
+      ...activeSpotifyImport().summary, matching,
+    } });
+    const pending = receipt({ resolved: 0, ready: 4, waiting: 0, parked: 0, review: 0 });
+    const done = receipt({ resolved: 3, ready: 0, waiting: 0, parked: 0, review: 1 });
+    api.fetchImportHistory.mockResolvedValueOnce([pending]).mockResolvedValueOnce([pending]).mockResolvedValue([done]);
+    api.fetchImportReview.mockResolvedValue([]);
+    const onDataChanged = vi.fn();
+    vi.useFakeTimers();
+    await act(async () => { render(<ImportHistoryDialog hideTrigger open onOpenChange={vi.fn()} onDataChanged={onDataChanged}
+      selectedUser={{ slug: "jacob", display_name: "Jacob" }} />); });
+    expect(api.fetchImportReview).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(onDataChanged).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(onDataChanged).toHaveBeenCalledTimes(1);
+    expect(api.fetchImportReview).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120000); });
+    expect(api.fetchImportHistory).toHaveBeenCalledTimes(3);
+  });
+
+  it("retries a failed library refresh even if the final receipt no longer changes", async () => {
+    const pending = activeSpotifyImport();
+    const done = { ...pending, status: "completed", summary: { ...pending.summary, derived_album_listens: 1 } };
+    api.fetchImportHistory.mockResolvedValueOnce([pending]).mockResolvedValue([done]);
+    api.fetchImportReview.mockResolvedValue([]);
+    const onDataChanged = vi.fn().mockRejectedValueOnce(new Error("Library unavailable")).mockResolvedValue(null);
+    vi.useFakeTimers();
+    await act(async () => { render(<ImportHistoryDialog hideTrigger open onDataChanged={onDataChanged}
+      selectedUser={{ slug: "jacob", display_name: "Jacob" }} />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText("Library unavailable")).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(onDataChanged).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Library unavailable")).not.toBeInTheDocument();
+  });
+
+  it("ignores a late matching poll after changing profiles", async () => {
+    const pending = { ...activeSpotifyImport(), status: "completed", summary: {
+      ...activeSpotifyImport().summary, matching: { resolved: 0, ready: 2, waiting: 0, parked: 0, review: 0 },
+    } };
+    let resolvePoll;
+    api.fetchImportHistory.mockImplementation((slug) => slug === "taylor" ? Promise.resolve([]) :
+      api.fetchImportHistory.mock.calls.filter(([name]) => name === "jacob").length === 1
+        ? Promise.resolve([pending]) : new Promise((resolve) => { resolvePoll = resolve; }));
+    api.fetchImportReview.mockResolvedValue([]);
+    const onDataChanged = vi.fn();
+    vi.useFakeTimers();
+    let rerender;
+    await act(async () => { ({ rerender } = render(<ImportHistoryDialog hideTrigger open onOpenChange={vi.fn()} onDataChanged={onDataChanged}
+      selectedUser={{ slug: "jacob", display_name: "Jacob" }} />)); });
+    expect(api.fetchImportReview).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(resolvePoll).toBeTypeOf("function");
+    rerender(<ImportHistoryDialog hideTrigger open onOpenChange={vi.fn()} onDataChanged={onDataChanged}
+      selectedUser={{ slug: "taylor", display_name: "Taylor" }} />);
+    await act(async () => { resolvePoll([{ ...pending, summary: { ...pending.summary,
+      matching: { resolved: 2, ready: 0, waiting: 0, parked: 0, review: 0 } } }]); });
+    expect(onDataChanged).not.toHaveBeenCalled();
+    expect(screen.queryByText("Spotify history")).not.toBeInTheDocument();
+  });
+
+  it("loads newly reported conflicts when matching finishes", async () => {
+    const pending = { ...activeSpotifyImport(), status: "completed", summary: {
+      ...activeSpotifyImport().summary, matching: { resolved: 0, ready: 1, waiting: 0, parked: 0, review: 0 },
+    } };
+    const done = { ...pending, summary: { ...pending.summary,
+      matching: { resolved: 0, ready: 0, waiting: 0, parked: 0, review: 1 } } };
+    let resolveReviews;
+    api.fetchImportHistory.mockResolvedValueOnce([pending]).mockResolvedValue([done]);
+    api.fetchImportReview.mockResolvedValueOnce([]).mockImplementation(() => new Promise((resolve) => { resolveReviews = resolve; }));
+    vi.useFakeTimers();
+    await act(async () => { render(<DialogHarness />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(resolveReviews).toBeTypeOf("function");
+    await act(async () => { resolveReviews([{ event_id: 71, listened_at: "2025-10-09T08:53:20+00:00",
+      precision: "timestamp", artist: "Artist", album: "Album", title: "Track", reason: "legacy_overlap" }]); });
+    expect(screen.getByRole("button", { name: "Dismiss conflict" })).toBeInTheDocument();
+  });
+
 });
