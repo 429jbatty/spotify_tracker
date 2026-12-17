@@ -62,14 +62,17 @@ class SharedSourceReferenceTests(ListeningResolutionFixture):
         self.assertEqual(event.resolution_status, "pending")
         self.assertIsNone(event.resolution_json["matched_position"])
 
-    def test_conflicting_recording_id_is_not_matched_by_title(self):
+    def test_unknown_lastfm_recording_can_match_a_unique_cached_release_track(self):
         self.import_scrobbles([album_scrobble(recording=SONG, release_id=STANDARD)])
         self.provider["album_release"].reset_mock()
         self.import_scrobbles([album_scrobble("Second", recording=THIRD, release_id=STANDARD,
                                                timestamp="1767355201")], profile=self.owned(2))
         event = self.events()[-1]
-        self.assertIsNone(event.resolution_json["matched_position"])
-        self.assertNotEqual(event.resolution_status, "resolved")
+        self.assertEqual(event.resolution_status, "resolved")
+        self.assertEqual(event.resolution_json["matched_position"], [1, 2])
+        self.assertEqual(event.resolution_json["recording_mbid"], THIRD)
+        self.assertEqual(event.resolution_json["reference_recording_mbid"], SECOND)
+        self.assertEqual(event.resolution_json["position_basis"], "lastfm_release_track")
         self.provider["album_release"].assert_not_called()
 
     def test_later_spotify_play_reuses_cached_relationship_and_shared_reference(self):

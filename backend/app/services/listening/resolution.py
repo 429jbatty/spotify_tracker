@@ -122,6 +122,8 @@ def _explanation(selection, song, recording_basis, reason):
         "source_recording_mbid": position.source_recording_mbid if position else None,
         "cross_release_correspondence": bool(position and position.cross_release),
     })
+    if position and position.basis:
+        explanation["position_basis"] = position.basis
     if position and not song.recording_mbid:
         played = position.source_recording_mbid if position.cross_release else position.recording_mbid
         if played:

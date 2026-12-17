@@ -109,6 +109,11 @@ def reported_context(event):
     group = _claims(namespaces, "release_group_mbid")
     # Multiple releases can agree on the same group; verify their memberships.
     releases = tuple(sorted(_claim_values(namespaces, "release_mbid")))
+    lastfm_release = None
+    lastfm = _object(ids.get("lastfm"))
+    if (not event.mapping.own and metadata.get("format") == "recenttracks" and supplied
+            and supplied == public_mbid(lastfm.get("recording_mbid"))):
+        lastfm_release = public_mbid(lastfm.get("release_mbid"))
     spotify = _object(ids.get("spotify")).get("album_id")
     # This identifier is used only as a Spotify album URL path segment.
     spotify = spotify if isinstance(spotify, str) and re.fullmatch(r"[A-Za-z0-9]{1,64}", spotify) else None
@@ -117,7 +122,8 @@ def reported_context(event):
     disc = positive_number(metadata.get("disc_number"))
     track = positive_number(event.track_number)
     return (
-        AlbumContext(event.release_name, artist or event.artist, bool(artist), group, releases, spotify),
+        AlbumContext(event.release_name, artist or event.artist, bool(artist), group, releases, spotify,
+                     lastfm_release_mbid=lastfm_release),
         SongEvidence(event.title, event.artist, event.duration_ms, (disc, track) if disc and track else None, supplied),
         supplied,
     )
