@@ -248,6 +248,7 @@ class PositionMatch:
     recording_mbid: str | None
     source_recording_mbid: str | None = None
     cross_release: bool = False
+    basis: str | None = None
 
 
 def _compatible_track(song, track, album_artist):
@@ -337,21 +338,22 @@ def _cross_release_compatible(first, second, album_artist):
     lengths = first.get("duration_ms"), second.get("duration_ms")
     if not all(lengths) or not compatible_duration(*lengths):
         return False
-    # Old snapshots without recording fields cannot establish absence of variants.
-    if any("recording_disambiguation" not in track or not track.get("recording_title")
-           for track in (first, second)):
+    return all(unqualified_track(track) for track in (first, second))
+
+
+def unqualified_track(track):
+    """Reject variants and snapshots lacking enough recording detail to check them."""
+    if "recording_disambiguation" not in track or not track.get("recording_title"):
         return False
-    # Explicit alternate versions remain pending even if their broad labels agree.
+    if _VARIANT.search(track.get("recording_disambiguation") or ""):
+        return False
     # Bare words in a song title (such as "Clean") are not version qualifiers.
-    for track in (first, second):
-        if _VARIANT.search(track.get("recording_disambiguation") or ""):
+    for value in (track.get("title"), track.get("recording_title")):
+        qualifiers = re.findall(r"\(([^()]*)\)|\[([^\[\]]*)\]", value or "")
+        if any(_VARIANT.search(part) for group in qualifiers for part in group if part):
             return False
-        for value in (track.get("title"), track.get("recording_title")):
-            qualifiers = re.findall(r"\(([^()]*)\)|\[([^\[\]]*)\]", value or "")
-            if any(_VARIANT.search(part) for group in qualifiers for part in group if part):
-                return False
-            if _variant_base(value) != full_words(value):
-                return False
+        if _variant_base(value) != full_words(value):
+            return False
     return True
 
 

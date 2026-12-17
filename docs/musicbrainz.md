@@ -56,6 +56,19 @@ tracks remain pending. A verified bonus can resolve without earning credit.
 Source and reference recording IDs remain separate from the shared recording
 identity mapping. [Listening design](listening-data-model-design.md)
 
+### Last.fm recording IDs
+
+A Last.fm scrobble can name the correct album edition but supply a recording
+ID absent from its tracks. After normal matching fails, Albumary can credit
+a unique standard position when the verified source and reference tracklists
+place the same title and artist at the same position with known lengths
+within three seconds. Repeated source titles require compatible versions
+and the entire standard tracklist in order at the start of the edition,
+with at least one shared recording ID. A recording ID that points to a
+different song blocks this fallback. The original report stays intact and
+the match is local to the play. It creates no shared recording mapping and
+requires no additional provider lookups.
+
 <a id="shared-lookup-and-client-design"></a>
 
 ## Requests, caches and retries

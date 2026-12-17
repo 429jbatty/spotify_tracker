@@ -10,6 +10,7 @@ from backend.app.observability import count, cache_lookup
 from backend.app.database.repositories.listening_catalog_repository import CacheCandidate
 from backend.app.services.listening.plays import stable_key
 
+from .lastfm_position import lastfm_position
 from .reference import (
     PositionMatch, Reference, WorkingReference, base_album_title, credit_name, credit_names, expansion_label,
     full_words, match_position, public_mbid, reference_from_release, repeated_formats,
@@ -103,6 +104,7 @@ class AlbumContext:
     group_mbid: str | None = None
     release_mbids: tuple[str, ...] = ()
     spotify_album: str | None = None
+    lastfm_release_mbid: str | None = None
 
 
 @dataclass(frozen=True)
@@ -325,7 +327,13 @@ class ListeningAlbumLookup:
                     raise IdentityConflict("release_group_membership_conflict")
             basis = ("supplied_release" if supplied else "supplied_group"
                      if context.group_mbid else "verified_provider")
-            return self._select(group, song, source, basis, working_scope)
+            lastfm_fallback = bool(
+                source and source.reference and source.mbid == context.lastfm_release_mbid
+                and group.get("primary-type") == "Album"
+                and same_words(context.title, group["title"])
+                and same_credit(context.artist, credit_name(group), credit_names(group))
+            )
+            return self._select(group, song, source, basis, working_scope, lastfm_fallback=lastfm_fallback)
         return self._text_lookup(context, song, cache_writes, working_scope)
 
     def _known_group(self, group_mbid):
@@ -582,7 +590,7 @@ class ListeningAlbumLookup:
         current = self.budget.fetch(mb.album_group, mbid)
         return _canonical_group(current) if current else None
 
-    def _working(self, group, scope, song, source=None):
+    def _working(self, group, scope, song, source=None, *, lastfm_fallback=False):
         """Select the earliest compatible pinned reference for a late event.
 
         If no reference establishes a position, retain the earliest snapshot so
@@ -593,6 +601,7 @@ class ListeningAlbumLookup:
             scope: Profile and play time used to select applicable windows.
             song: Submitted song and currently selected recording evidence.
             source: Verified source release, when one is established.
+            lastfm_fallback: Native Last.fm claim with an exactly corroborated album identity.
         """
         if scope is None:
             return None
@@ -608,9 +617,15 @@ class ListeningAlbumLookup:
                 return candidate
             if bonus and earliest_bonus is None:
                 earliest_bonus = candidate
-        return earliest_bonus or next(iter(candidates), None)
+        if earliest_bonus:
+            return earliest_bonus
+        if lastfm_fallback:
+            for candidate in candidates:
+                if lastfm_position(song, candidate.reference, source_ref, album_artist=credit_name(group)):
+                    return candidate
+        return next(iter(candidates), None)
 
-    def _select(self, group, song, source, basis, working_scope):
+    def _select(self, group, song, source, basis, working_scope, *, lastfm_fallback=False):
         """Use a pinned or shared standard and use source data only as track evidence.
 
         Args:
@@ -619,11 +634,12 @@ class ListeningAlbumLookup:
             source: Release whose identity was independently verified, if unique.
             basis: Provenance of the verified album group.
             working_scope: Optional profile ID and event time for the pinned reference.
+            lastfm_fallback: Native Last.fm claim with an exactly corroborated album identity.
         """
         if group.get("primary-type") not in (None, "Album") and basis != "album_text":
             return AlbumSelection(group, basis)
         album = self.catalog("group", group["id"])
-        working = self._working(group, working_scope, song, source)
+        working = self._working(group, working_scope, song, source, lastfm_fallback=lastfm_fallback)
         default = album.reference if album else None
         default_release = None
         if not default and not working:
@@ -640,6 +656,8 @@ class ListeningAlbumLookup:
             song, reference, source.reference if source else None, album_artist=credit_name(group),
             verified_same_group=bool(source and source.group_mbid == group["id"]),
         )
+        if lastfm_fallback and not position and not bonus:
+            position = lastfm_position(song, reference, source.reference, album_artist=credit_name(group))
         return AlbumSelection(
             group, basis, default=default, default_release=default_release, working=working,
             source_release_mbid=source.mbid if source else None, position=position, known_bonus=bonus,
