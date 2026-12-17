@@ -2,6 +2,7 @@
 
 from unittest.mock import patch
 
+from backend.app.database.models.listening import AlbumLookupCache
 from backend.app.database.repositories.listening.transaction import listening_write
 from backend.app.database.repositories.listening_catalog_repository import ListeningCatalogRepository
 from backend.app.services.imports import entrypoints as imports
@@ -119,3 +120,25 @@ class SharedSourceReferenceTests(ListeningResolutionFixture):
         self.scheduled()
         self.provider["album_release"].assert_called_once_with(STANDARD)
         self.assertEqual(self.events()[-1].resolution_status, "resolved")
+
+    def test_later_missing_release_blocks_earlier_local_spotify_match_in_same_pass(self):
+        self.import_scrobbles([album_scrobble(recording=SONG, release_id=STANDARD)])
+        del self.releases[STANDARD]
+        self.provider["album_release"].reset_mock()
+        self.connect()
+        self.provider["spotify_album_links"].return_value = self.page([
+            {"target-type": "release", "release": {"id": STANDARD}},
+        ])
+        plays = []
+        for name, album, number in [("Second", "Record", 2), ("Song", "Record (Deluxe)", 1)]:
+            play = poll_play(name, spotify_id=f"track{number}", when=f"2026-01-02T12:01:0{number}Z")
+            play["track"].update({"disc_number": 1, "track_number": number,
+                                  "album": {"id": "fixturealbum", "name": album, "artists": [{"name": "Artist"}]}})
+            plays.append(play)
+        with patch.object(spotify, "create_user_spotify_client") as factory:
+            factory.return_value.account_id.return_value = "spotify-fixture"
+            factory.return_value.fetch_recent_plays.return_value = plays
+            self.scheduled()
+        self.provider["album_release"].assert_called_once_with(STANDARD)
+        self.assertEqual([event.resolution_status for event in self.events()[-2:]], ["pending", "pending"])
+        self.assertEqual(self.count(AlbumLookupCache), 0)
