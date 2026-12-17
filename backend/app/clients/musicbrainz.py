@@ -131,7 +131,7 @@ class ProviderOutage(MetadataUnavailable):
 
 
 class TemporaryThrottle(ProviderOutage):
-    """A 503 without an explicit retry deadline, already paced across processes."""
+    """A 503 whose shared backoff fits within the next request slot."""
 
 
 class InconsistentPage(MetadataUnavailable):
@@ -196,12 +196,17 @@ def _perform_listening_request(entity, *, mbid=None, remote_operation="entity_lo
             )
             response_received = True
             retry_after = response.headers.get("Retry-After")
-            temporary_throttle = response.status_code == 503 and retry_after is None
-            if temporary_throttle:
-                # Slow the next distinct request across all workers, even on a single 503.
-                defer("3")
-            elif response.status_code in (429, 503):
-                defer(retry_after)
+            temporary_throttle = False
+            if response.status_code in (429, 503):
+                now = time.time()
+                if response.status_code == 503:
+                    deadline = now + 3
+                    if retry_after is not None:
+                        deadline = max(deadline, musicbrainz_rate.retry_after(retry_after, now))
+                    temporary_throttle = deadline <= now + musicbrainz_rate.MAX_WAIT_SECONDS
+                else:
+                    deadline = musicbrainz_rate.retry_after(retry_after, now)
+                defer(deadline)
         record_provider_attempt("musicbrainz", remote_operation, status_code=response.status_code, failed=response.status_code not in (200, 404))
         if response.status_code == 404:
             return None

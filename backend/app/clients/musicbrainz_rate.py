@@ -14,9 +14,8 @@ MIN_REQUEST_INTERVAL = 1.1
 MAX_WAIT_SECONDS = 5
 
 
-def retry_after(value):
+def retry_after(value, now):
     """Parse delta seconds or an HTTP date, with a short fallback for a missing header."""
-    now = time.time()
     if isinstance(value, str):
         try:
             seconds = float(value)
@@ -62,9 +61,9 @@ def request_slot(provider, operation):
             handle.write(str(timestamp))
             handle.flush()
 
-        def defer(header):
+        def defer(until):
             nonlocal ready_at
-            ready_at = retry_after(header)
+            ready_at = until
 
         # Reserve before dispatch in case the process exits during I/O. Keep a
         # full gap after completion even if dispatch was delayed by the OS.

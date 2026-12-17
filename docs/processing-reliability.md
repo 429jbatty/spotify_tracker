@@ -127,10 +127,10 @@ running on the server.
 ## Phase 5 MusicBrainz failures
 
 [MusicBrainz can throttle with HTTP 503](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting).
-A 503 with Retry-After sets the shared deadline and stops new calls for the
-pass, as does a 429. A 503 without that header reserves a three-second gap
-across processes. Play matching may continue with distinct lookups after
-the first such response. A second one ends remote work for that pass.
+A 503 sets a shared delay of at least three seconds, extended by Retry-After.
+When the delay fits the five-second wait limit, play matching may continue
+with distinct lookups after the first such response. A second 503, a longer
+or invalid delay, or any 429 ends remote work for that pass.
 Manual lookup and refresh still stop on the first outage.
 
 The failed lookup remains memoized for the pass and counts against the
