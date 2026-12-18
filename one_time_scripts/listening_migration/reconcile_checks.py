@@ -37,7 +37,7 @@ def capture(path):
 def verify(path, before, expected=None):
     with sqlite3.connect(path) as c:
         c.row_factory = sqlite3.Row
-        assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0] in ("0005", "0006", "0007")
+        assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0] in ("0005", "0006", "0007", "0008")
         assert c.execute("PRAGMA integrity_check").fetchall()[0][0] == "ok"
         assert not c.execute("PRAGMA foreign_key_check").fetchall()
         for table, value in before["preserved"].items():

@@ -6,6 +6,7 @@ from backend.app.observability import cache_lookup
 import re
 
 from backend.app.clients.listenbrainz import RecordingQuery
+from backend.app.database.repositories.release_tracklist_cache import get_tracklist
 from backend.app.database.repositories.album_attempt_repository import AlbumAttemptRepository
 from backend.app.database.repositories.listening_catalog_repository import CacheCandidate, ListeningCatalogRepository
 from backend.app.database.repositories.recording_mapping_repository import RecordingMappingRepository, RecordingState
@@ -248,6 +249,13 @@ class CatalogFacts:
             return CatalogAlbum.capture(catalog.shared_group(*args))
         if operation == "release":
             return tuple(CatalogAlbum.capture(row) for row in catalog.shared_release(*args))
+        if operation == "source_tracklist":
+            row = get_tracklist(session, *args)
+            if not row:
+                return None
+            group, tracks, fetched = row
+            reference = Reference.saved(args[0], tracks)
+            return (group, reference, fetched) if public_mbid(group) and reference else None
         if operation == "title":
             return tuple(CatalogAlbum.capture(row) for row in catalog.shared_title(*args, limit=LOCAL_TITLE_LIMIT))
         if operation == "cache":

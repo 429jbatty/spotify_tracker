@@ -178,7 +178,7 @@ def resumed():
 def routine():
     """Block routine deploys until this cutover has completed."""
     state = load()
-    if state['stage'] != 'resumed' or str(database()) != state['database'] or revision(database()) not in ('0005', '0006', '0007'):
+    if state['stage'] != 'resumed' or str(database()) != state['database'] or revision(database()) not in ('0005', '0006', '0007', '0008'):
         raise ValueError('Use the listening cutover checkpoint before deploying')
 
 
