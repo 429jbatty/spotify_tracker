@@ -24,6 +24,7 @@ from .scoring import (
 
 # Limit the number of remote calls per dispatch, including failed attempts.
 REMOTE_CALL_LIMIT = 24
+SOURCE_TRACKLIST_TTL_US = 30 * 86_400_000_000
 # Bound progress through official reference candidates without fetching every release.
 REFERENCE_FETCH_LIMIT = 6
 # Stop when a local title query may have omitted competing identities.
@@ -52,6 +53,10 @@ class BatchBudget:
         self.remaining = limit
         self.results = {}
         self.cooling_down = False
+
+    def attempted(self, operation, *args):
+        """Whether this pass spent a request slot on the given positional lookup."""
+        return (operation, args, ()) in self.results
 
     def completed(self, operation, *args):
         """Check for provider evidence already returned without an error in this pass."""
@@ -251,6 +256,17 @@ class ListeningAlbumLookup:
         self.now_us = now_us
         self.reference_scan = {}
         self.saved_source_mbid = None
+        self.source_write = None
+        self.tracklist_hits = set()
+        self.tracklist_checks = set()
+
+    def report_tracklist_reuse(self):
+        """Count one lookup per edition, excluding deferred work and same-pass reuse."""
+        for mbid in self.tracklist_checks:
+            if self.budget.attempted(mb.album_release, mbid):
+                cache_lookup("release_tracklist", "miss")
+            elif mbid in self.tracklist_hits:
+                cache_lookup("release_tracklist", "hit")
 
     def _group(self, mbid):
         return _canonical_group(self.budget.fetch(mb.album_group, mbid))
@@ -258,26 +274,43 @@ class ListeningAlbumLookup:
     def _release(self, mbid):
         return self.budget.fetch(mb.album_release, mbid)
 
-    def _saved_release(self, mbid, group_mbid=None):
-        # Prefer detail already fetched in this pass over another snapshot.
+    def _saved_release(self, mbid, group_mbid=None, *, allow_tracklist=False):
+        # Fresh provider evidence wins, even when the result was a 404.
         if self.budget.completed(mb.album_release, mbid):
             return None
         matches = self.catalog("release", mbid)
-        if len(matches) == 1:
-            album = matches[0]
-            if album.reference and (not group_mbid or album.group["id"] == group_mbid):
-                return album
-        return None
+        if matches:
+            if len(matches) == 1:
+                album = matches[0]
+                if album.reference and (not group_mbid or album.group["id"] == group_mbid):
+                    return SourceRelease(mbid, album.group["id"], album.reference)
+            return None  # Ambiguous or conflicting catalog evidence needs verification.
+
+        if not allow_tracklist or self.budget.attempted(mb.album_release, mbid):
+            return None
+        self.tracklist_checks.add(mbid)
+        row = self.catalog("source_tracklist", mbid)
+        if not row:
+            return None
+        group, reference, fetched = row
+        if not 0 <= self.now_us - fetched < SOURCE_TRACKLIST_TTL_US or (group_mbid and group_mbid != group):
+            return None
+        self.tracklist_hits.add(mbid)
+        return SourceRelease(mbid, group, reference)
 
     def _source_release(self, mbid, group_mbid=None, *, reuse_release=True):
-        album = self._saved_release(mbid, group_mbid) if reuse_release else None
-        if album:
-            self.saved_source_mbid = mbid
-            return SourceRelease(mbid, album.group["id"], album.reference)
+        if reuse_release:
+            saved = self._saved_release(mbid, group_mbid, allow_tracklist=True)
+            if saved:
+                self.saved_source_mbid = mbid
+                return saved
         release = self._release(mbid)
-        if release:
-            return SourceRelease(release["id"], _release_group_id(release), reference_from_release(release))
-        return None
+        if not release:
+            return None
+        source = SourceRelease(release["id"], _release_group_id(release), reference_from_release(release))
+        if source.mbid == mbid and source.group_mbid and source.reference and reuse_release:
+            self.source_write = source
+        return source
 
     def lookup(self, context, song, cache_writes, *, working_scope=None):
         """Identify one group and evaluate the play on its standard reference.
@@ -403,9 +436,9 @@ class ListeningAlbumLookup:
         if target == "release":
             mbid = public_mbid((link.get("release") or {}).get("id"))
             if mbid and reuse_release and all(value == mbid for value in context.release_mbids):
-                album = self._saved_release(mbid, context.group_mbid)
-                if album:
-                    group = self._known_group(album.group["id"])
+                saved = self._saved_release(mbid, context.group_mbid)
+                if saved:
+                    group = self._known_group(saved.group_mbid)
                     # Edition-specific titles or credits still need release detail.
                     if (not context.title or _group_title(group, context.title)) and _provider_plausible(
                         group, None, context

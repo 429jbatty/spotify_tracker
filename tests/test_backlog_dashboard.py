@@ -72,16 +72,46 @@ class BacklogDashboardTest(unittest.TestCase):
         self.assertEqual(rule["for"], "1h")
         self.assertEqual(rule["labels"]["severity"], "warning")
 
-    def test_eta_requires_net_decline_and_activity_uses_observed_calls(self):
+    def test_eta_requires_net_decline(self):
         eta, = [expr for expr in self.expressions if "offset" in expr]
         self.assertEqual(eta.count("offset 6h"), 2)
         self.assertEqual(eta.count("unwrap snapshot_unix_seconds"), 2)
         self.assertEqual(eta.count("unwrap outstanding_count"), 3)
         self.assertIn("> 0", eta)
-        for field in ("resolution_resolved_events", "call_count", "failed_call_count"):
-            expr, = [e for e in self.expressions if "unwrap " + field + " " in e]
-            self.assertIn('operation_type="metadata_resolution"', expr)
+
+    def test_matching_activity_uses_one_scheduled_worker_cohort(self):
+        activity = [expr for expr in self.expressions if 'operation_type="metadata_resolution"' in expr]
+        for expr in activity:
+            for selector in re.findall(r"sum_over_time\((.*?)\[1h\]", expr):
+                self.assertIn('service="worker"', selector)
+                self.assertIn('trigger="scheduled"', selector)
+                self.assertIn('validation_run_id=""', selector)
+                self.assertIn('operation_type="metadata_resolution"', selector)
+            self.assertEqual(expr.count("sum_over_time("), expr.count("[1h]"))
+
+        def series(field):
+            return next(expr for expr in activity if f"unwrap {field} " in expr and "vector(0)" not in expr)
+
+        self.assertIn('event="operation_finished"', series("resolution_applied_plans"))
+        resolved = series("resolution_resolved_events")
+        self.assertIn('event="operation_finished"', resolved)
+        attempts = series("observed_attempt_count")
+        for expr in (attempts, series("failed_attempt_count")):
+            self.assertIn('event="operation_provider_summary"', expr)
+            self.assertIn('remote_provider="musicbrainz"', expr)
+            self.assertIn('attempts_observable="true"', expr)
+
+        ratio, = [expr for expr in activity if "100 *" in expr]
+        self.assertEqual(ratio, f"100 * ({resolved} or vector(0)) / ({attempts} > 0)")
+
+    def test_tracklist_cache_counts_hits_and_misses_as_fetch_outcomes(self):
+        cache = [query["spec"] for query in self.queries
+                 if 'event="operation_cache_summary"' in query["spec"]["expr"]]
+        hit, miss = sorted(cache, key=lambda query: query["legendFormat"])
+        for query, outcome in ((hit, "hit"), (miss, "miss")):
+            expr = query["expr"]
+            self.assertIn('cache_name="release_tracklist"', expr)
+            self.assertIn(f'cache_outcome="{outcome}"', expr)
             self.assertIn("sum_over_time(", expr)
-            self.assertIn("[1h]", expr)
-            if field.endswith("call_count"):
-                self.assertIn('remote_provider="musicbrainz"', expr)
+            self.assertIn("keep lookup_count | unwrap lookup_count", expr)
+        self.assertEqual(hit["legendFormat"], "Hits (requests avoided)")

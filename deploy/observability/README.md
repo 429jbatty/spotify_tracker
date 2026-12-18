@@ -184,11 +184,19 @@ range to compare the inventory with matching activity. See the
 3. Compare **Never checked** for an import with global throughput over several
    passes. Use the time picker end to inspect earlier snapshots. A growing
    retry count with a declining untouched count can indicate budget pressure.
-   The oldest age includes time in backoff. Logical MusicBrainz calls can
-   include internal SDK retries. Resolved plays do not imply published albums.
-   **Oldest live retry overdue** measures time since the retry became due; a
-   production warning fires if it exceeds 24 hours for one hour.
-4. The drain estimate divides current outstanding plays by the observed net
+   The oldest age includes time in backoff. **Oldest live retry overdue**
+   measures time since the retry became due. A production warning fires if it
+   exceeds 24 hours for one hour.
+4. Compare **Matching throughput**, **MusicBrainz demand** and **Release
+   tracklist cache** over the same rolling hour. All use scheduled worker
+   matching across active profiles. Demand counts observed HTTP attempts,
+   including failures. Cache hits count release tracklist requests avoided,
+   and misses count releases that required a fetch. **Resolved plays per 100
+   MusicBrainz attempts** divides committed resolved plays by observed attempts
+   across all MusicBrainz endpoints used by matching. The ratio is blank when
+   no attempts were observed. Read the absolute throughput alongside the ratio
+   to distinguish fewer requests from more resolved plays.
+5. The drain estimate divides current outstanding plays by the observed net
    decrease per second between samples about six hours apart. It is suppressed
    during growth, flat periods and missing history. It cannot predict when
    a specific import will finish.

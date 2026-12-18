@@ -93,6 +93,7 @@ class ListeningMigrationTests(unittest.TestCase):
                                            "AND name!='listening_membership_origin'").all())
         before = snapshot()
         before["product_events"] = []
+        before["release_tracklists"] = []
         for state in before["google_oauth_states"]:
             state["visitor_id"] = None
         initialize_database(self.engine)

@@ -99,6 +99,20 @@ the same ListenBrainz request pacing and upstream cooldown. MusicBrainz fallback
 associations. Migrated candidate payloads require current verification.
 Private selections stay profile-scoped.
 
+### Source edition reuse
+
+Matching first checks the album catalog for an exact release. For other
+editions, SQLite table `release_tracklists` (revision `0008`) stores the
+verified release group and public track evidence for 30 days. Matching can
+reuse this evidence across profiles, even if a later group lookup failed.
+A supplied ID alone never creates a cache entry. Missing and malformed
+releases and failed requests remain retryable.
+
+The cache cannot select a standard edition, replace a pinned reference or
+override conflicting group claims. Manual refresh still fetches current
+metadata. Resolution rechecks cached inputs before committing. Writes prune
+expired rows, and cache hits do not extend the original expiry.
+
 ### Local review artifact
 
 The [matching walkthrough](review/listening-phase4.html), when present locally,

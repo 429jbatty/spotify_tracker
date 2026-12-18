@@ -55,6 +55,28 @@ class DatabaseMigrationTests(unittest.TestCase):
             self.assertEqual(connection.scalar(text("PRAGMA foreign_keys")), 1)
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
 
+    def test_tracklist_cache_upgrade_and_downgrade_preserve_existing_product_events(self):
+        with patch.dict(os.environ, {"DATABASE_URL": self.url}):
+            command.upgrade(alembic_config(), "0007")
+        with self.engine.begin() as connection:
+            self.assertFalse(inspect(connection).has_table("release_tracklists"))
+            connection.exec_driver_sql(
+                "INSERT INTO product_events (id, event_name, occurred_at_us, properties_json) "
+                "VALUES (1, 'existing_event', 10, '{}')"
+            )
+
+        initialize_database(self.engine)
+        with self.engine.connect() as connection:
+            self.assertTrue(inspect(connection).has_table("release_tracklists"))
+            self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
+            self.assertEqual(connection.exec_driver_sql("SELECT id FROM product_events").all(), [(1,)])
+
+        with patch.dict(os.environ, {"DATABASE_URL": self.url}):
+            command.downgrade(alembic_config(), "0007")
+        with self.engine.connect() as connection:
+            self.assertFalse(inspect(connection).has_table("release_tracklists"))
+            self.assertEqual(connection.exec_driver_sql("SELECT id FROM product_events").all(), [(1,)])
+
     @staticmethod
     def _schema_signature(engine):
         inspector = inspect(engine)

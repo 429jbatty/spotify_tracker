@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 import structlog
 
 from backend.app.clients import musicbrainz as mb
+from backend.app.database.repositories.release_tracklist_cache import prune_tracklists, put_tracklist
 from backend.app.database.repositories.album_records import album_display_key
 from backend.app.database.repositories.listening.transaction import listening_write, require_write
 from backend.app.database.repositories.listening_catalog_repository import CacheResult, ListeningCatalogRepository
@@ -12,7 +13,10 @@ from backend.app.database.repositories.recording_mapping_repository import DAY_U
 from backend.app.database.repositories.song_event_repository import SongEventRepository
 from backend.app.database.transactions import begin_read
 from backend.app.persistence_logging import database_error_fields
-from backend.app.services.metadata.listening_lookup import AlbumSelection, BatchBudget, IdentityConflict, ListeningAlbumLookup, LookupDeferred
+from backend.app.services.metadata.listening_lookup import (
+    SOURCE_TRACKLIST_TTL_US, AlbumSelection, BatchBudget, IdentityConflict,
+    ListeningAlbumLookup, LookupDeferred, SourceRelease,
+)
 from backend.app.services.metadata.recording_lookup import RecordingResult, find_recording, upstream_recordings
 from backend.app.services.metadata.records import listening_album_description, listening_cover_url
 from backend.app.services.metadata.reference import Reference
@@ -42,6 +46,7 @@ class EventResolution:
     next_check_us: int | None
     recording: RecordingResult | None
     cache_writes: tuple
+    source_write: SourceRelease | None = None
 
 
 @dataclass(frozen=True)
@@ -142,6 +147,7 @@ def _plan_event(event, report, lookup, recording_results, upstream, now_us):
         upstream: Validated positive recording results from optional ListenBrainz lookup.
         now_us: Fixed operation time in UTC epoch microseconds.
     """
+    lookup.source_write = None
     context, raw_song, supplied = report
     prior_scan = (event.explanation or {}).get("reference_scan")
     lookup.reference_scan = prior_scan if isinstance(prior_scan, dict) else {}
@@ -191,8 +197,13 @@ def _plan_event(event, report, lookup, recording_results, upstream, now_us):
         explanation["reference_scan"] = lookup.reference_scan
     public_writes = tuple(write for write in writes if write.status != "verified"
                           or selection and status != "conflict")
+    source = lookup.source_write
+    if status == "conflict" or (selection and selection.default and source
+                                and selection.default.release_mbid == source.mbid):
+        # The standard tracklist is already stored by the shared album catalog.
+        source = None
     return EventResolution(event, lookup.catalog.dependencies(), selection, status, explanation, next_check,
-                           automatic, public_writes)
+                           automatic, public_writes, source)
 
 
 @measured("prepare_matches", detail=True)
@@ -278,6 +289,7 @@ def prepare_resolution_batch(session, *, now_us, user_id=None, source_id=None, r
         if lookup.budget.completed(mb.album_release, mbid):
             event = results[index].event
             results[index] = _plan_event(event, reports[event.event_id], lookup, recording_results, upstream, now_us)
+    lookup.report_tracklist_reuse()
     count("resolution_prepared_plans", len(results))
     return results
 
@@ -345,6 +357,11 @@ def apply_resolution_batch(session, plans, *, now_us):
     catalog = ListeningCatalogRepository(session)
     mappings = RecordingMappingRepository(session)
     albums, recorded, cached, affected = {}, set(), set(), set()
+    sources = {plan.source_write.mbid: plan.source_write for plan in ready if plan.source_write}
+    if sources:
+        prune_tracklists(session, now_us - SOURCE_TRACKLIST_TTL_US)
+        for source in sources.values():
+            put_tracklist(session, source.mbid, source.group_mbid, source.reference.tracklist, now_us)
     for plan in ready:
         event, selection = plan.event, plan.selection
         album_id = None

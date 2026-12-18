@@ -134,6 +134,13 @@ retries remain unmeasured HTTP attempts; explicit HTTP attempts and waits are
 separate. Durable cache summaries describe stored envelope freshness/status, policy
 summaries describe usable results, and memo summaries describe in-pass reuse.
 
+The `release_tracklist` cache uses `cache_outcome=hit` for a supplied release
+whose cached tracklist avoided a MusicBrainz fetch, and `cache_outcome=miss`
+when matching requests a fetch. The `operation_cache_summary` rows count these
+outcomes in `lookup_count` at most once per supplied release per pass. Reuse
+within the pass does not increment either outcome. Release IDs remain outside
+the cache summary.
+
 MusicBrainz listening requests group failed HTTP and transport attempts in
 `operation_provider_failure_summary` by operation, stage, endpoint and
 `failure_kind`. HTTP failures carry an integer `status_code` and a boolean
