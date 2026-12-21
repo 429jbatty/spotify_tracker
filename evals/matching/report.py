@@ -22,23 +22,35 @@ def _group(results, key):
     return {label: totals(items) for label, items in sorted(groups.items())}
 
 
+def _breakdown(cases):
+    return {
+        "cases": len(cases),
+        "plays": sum(len(case["events"]) for case in cases),
+        "scored": totals(cases),
+        "by_provider": _group(cases, "provider"),
+        "by_category": _group(cases, "category"),
+    }
+
+
 def summarize(results):
     gated = [case for case in results if not case["policy"]]
     calls = Counter()
     for case in results:
         calls.update(case["requests"])
     return {
-        "scored": totals(gated),
-        "by_provider": _group(gated, "provider"),
-        "by_category": _group(gated, "category"),
+        **_breakdown(gated),
+        "by_benchmark": {
+            "known_failures": _breakdown([c for c in gated if c["name"].startswith("real-")]),
+            "regression_controls": _breakdown([c for c in gated if not c["name"].startswith("real-")]),
+        },
         "policy": totals([case for case in results if case["policy"]]),
         "provider_calls": dict(calls),
         "elapsed_ms": round(sum(c["elapsed_ms"] for c in results), 2),
     }
 
 
-def display(results, summary, changes, verbose):
-    print("Offline matching evaluation  |  positions and album listens")
+def _display_benchmark(title, summary):
+    print(f"\n{title}  |  {summary['cases']} scored cases, {summary['plays']} plays")
     print(f"{'Scored cases':<22}   Right   Wrong  Missed    Held      TP      FP      FN")
     for label, counts in summary["by_provider"].items():
         print(_line(label, counts))
@@ -52,7 +64,15 @@ def display(results, summary, changes, verbose):
           " recall", _ratio(correct, expected))
     print("Album precision", _ratio(tp, tp + all_counts["false_positive"]),
           " recall", _ratio(tp, tp + all_counts["false_negative"]))
+
+
+def display(results, summary, changes, verbose):
+    print("Offline matching evaluation  |  positions and album listens")
+    benchmarks = summary["by_benchmark"]
+    _display_benchmark("Known failures", benchmarks["known_failures"])
+    _display_benchmark("Regression controls", benchmarks["regression_controls"])
     if any(r["policy"] for r in results):
+        print()
         print(_line("Policy (unscored)", summary["policy"]))
     print(f"\n{len(results)} cases, {sum(len(r['events']) for r in results)} plays, "
           f"{summary['elapsed_ms']:.0f} ms replay, {sum(summary['provider_calls'].values())} client calls")

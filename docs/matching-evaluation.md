@@ -14,25 +14,100 @@ times, changes, source and category summaries, per-operation call counts and
 replay time. Times for plays and listens are seconds from the scenario's fixed
 start. A mixed scenario contributes to the mixed row only.
 
-## Reading the initial baseline
+## Three separate benchmarks
 
-The [snapshot](../evals/matching/baseline.json) records production behavior at
-`2029dbdc0a6fed054c5cbf08b71fc8fa1b646ca6`. The labels describe intended outcomes
-independently. A passing gate can include known failures.
+Use `summary.by_benchmark` in the JSON report. The older combined summary keys
+cover labeled scenarios only and are retained for compatibility. A green CI
+comparison can still include known failures.
 
-| Scored scenarios | Correct credits | Wrong credits | Missed credits | Correctly withheld | Correct listens | Extra listens | Missed listens |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Spotify | 161 | 0 | 52 | 10 | 11 | 0 | 4 |
-| Last.fm | 29 | 1 | 4 | 1 | 1 | 1 | 1 |
-| Mixed | 43 | 0 | 0 | 0 | 2 | 0 | 0 |
-| Total | 233 | 1 | 56 | 11 | 14 | 1 | 5 |
+### Production coverage
 
-There are 40 scenarios with 313 inputs. The table excludes two policy probes
-with 12 inputs. One probes whether the ten-track edition of *Javelin* should
-qualify independently of the fifteen-track reference. The other probes a
-one-track listen mirrored four seconds later. Their outcome changes are reported
-without failing the gate. The suite deliberately emphasizes difficult cases.
-Its percentages cannot estimate production prevalence or generalization.
+The [aggregate snapshot](../evals/matching/production.json) records observations
+on CT 105 on December 21, 2026 at deployed revision `2029dbd`, also current main
+at capture. The acquisition cutoff is December 21 at 00:00 UTC. Every poll play
+received before that cutoff is included for the specified source types,
+including repeats, conflicts, unavailable providers and non-albums.
+
+| Source | Profiles | Album positions / plays | Any position | Published automatic listens |
+| --- | ---: | ---: | ---: | ---: |
+| Spotify connection | 3 | 635 / 1,026 (61.9%) | 643 (62.7%) | 13 |
+| Last.fm import | 1 | 4,475 / 7,882 (56.8%) | 4,487 (56.9%) | 135 |
+
+Spotify covers December 8–20 UTC. One further play arrived on December 21.
+This reconstructs the earlier count without an original event manifest. Stored
+decisions may have changed with retries. Spotify ZIP uploads are excluded.
+Last.fm includes the entire available import through the cutoff, spanning
+December 2016 to December 2026. Its upstream players are unknown. Neither
+cohort supports generalization to other users. Avoid pooling their rates.
+
+Album coverage counts the stored `matched_position` reason. Some non-album
+groups also carry a position. The second measure includes them. Published
+listens are distinct automatic listens linked to sampled plays by credited
+attempt events. These observations have no independent correctness labels.
+In particular, added positions and crossings need review before calling them
+recoveries. Production deltas are informational and never gate CI.
+
+#### Replaying the private sample
+
+The default command automatically uses `.cache/production.json.gz` in this
+worktree. In another checkout or CI without that file, it explicitly displays
+the aggregate snapshot only. To require a replay, supply the pinned file.
+
+```bash
+make eval-matching ARGS="--production .cache/production.json.gz"
+```
+
+The [exporter](../evals/matching/capture.py) takes a SQLite path, opens one
+read-only transaction and writes compressed JSON to stdout. For an authorized
+local database copy, capture to a fresh private file with restrictive permissions.
+
+```bash
+mkdir -p .cache
+(umask 077 && set -C && .venv/bin/python evals/matching/capture.py "$DB_COPY" > .cache/new-production.json.gz)
+```
+
+Profile numbers and relative play offsets replace user IDs and dates. Listening
+sequences remain sensitive. Keep the file outside version control and CI
+artifacts. The report only contains aggregates for this cohort. The runner
+checks the uncompressed SHA-256 fingerprint. Re-exporting from a changed
+database creates a different benchmark requiring separate review.
+
+The [position replay](../evals/matching/production.py) runs the production
+selector with frozen album, reference, recording evidence and cached source
+edition. Recording IDs inferred from a matched track are removed from inputs.
+Upstream search, retries and album selection stay fixed. The replay uses the
+stored decision as a comparison point. It does not fill gaps by silently
+discarding a required source edition.
+
+| Source | Replayed | Position failures covered | Missing source | Outside album replay |
+| --- | ---: | ---: | ---: | ---: |
+| Spotify | 627 | 158 / 163 | 195 | 204 |
+| Last.fm | 5,983 | 1,590 / 1,590 | 101 | 1,798 |
+
+All replayable positions agree at baseline. [Window estimates](../evals/matching/windows.py)
+keep stored credits for missing sources and use production timing, restart and
+coverage rules separately per source, profile, group and reference. Isolated
+reconstruction yields 13 Spotify and 137 Last.fm crossings. It omits legacy
+history, other providers, pinned attempt state and publication checks. The
+two extra Last.fm crossings occur on separate albums with repeated listens
+(7 versus 6 and 2 versus 1). The exact cause remains unverified.
+Compare changes against the isolated baseline.
+
+### Known failures and regression controls
+
+The [labeled snapshot](../evals/matching/baseline.json) records behavior at
+`2029dbdc0a6fed054c5cbf08b71fc8fa1b646ca6`. Fixture labels describe intended
+outcomes independently. The known failures use reconstructed catalog examples.
+Controls use synthetic boundary conditions.
+
+| Benchmark | Cases | Plays | Correct / expected credits | Wrong | Correct / expected listens | Extra |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Known failures | 12 | 91 | 31 / 87 (35.6%) | 0 | 1 / 6 (16.7%) | 0 |
+| Regression controls | 26 | 210 | 202 / 202 (100%) | 1 | 13 / 13 (100%) | 1 |
+
+Two further policy probes with 12 plays are reported outside scoring. One
+tests the ten-track edition of *Javelin* against the fifteen-track reference.
+The other tests a one-track listen mirrored four seconds later.
 
 The initial misses include *No Bad Memories*, *Live at Carnegie Hall*, *IGOR*,
 *Led Zeppelin IV* and *The Velvet Underground & Nico*. For *No Bad Memories*
@@ -41,7 +116,7 @@ tracks. Six positions match on main. The extra scored listen is a synthetic
 Last.fm repeat carrying a conflicting recording ID. It exposes a false credit
 that crosses the threshold. These failures are benchmark results, not fixes.
 
-## What runs
+## How labeled scenarios run
 
 Each scenario creates its own in-memory SQLite engine and application tables.
 The [runner](../evals/matching/replay.py) constructs Spotify recent-play and

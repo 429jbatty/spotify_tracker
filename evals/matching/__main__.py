@@ -7,6 +7,7 @@ import subprocess
 
 from .baseline import compare, snapshot
 from .fixtures import controls, real
+from .production import PRIVATE, PUBLIC, display_production, load_production
 from .replay import replay
 from .report import display, summarize
 from .scoring import score, validate
@@ -22,7 +23,11 @@ def main(argv=None):
     mode.add_argument("--snapshot", type=Path, help="capture full suite to a NEW file, without comparing")
     parser.add_argument("--json", type=Path, help="write detailed outcomes and changes")
     parser.add_argument("--verbose", action="store_true", help="include each case and every placement error")
+    parser.add_argument("--production", type=Path, help="require the pinned private production capture")
     args = parser.parse_args(argv)
+    protected = {p.resolve() for p in (PUBLIC, PRIVATE, args.production) if p}
+    if any(p and p.resolve() in protected for p in (args.json, args.snapshot)):
+        parser.error("Cannot overwrite production inputs")
     if args.json and args.json.resolve() in {p.resolve() for p in (BASELINE, args.baseline, args.snapshot) if p}:
         parser.error("Report path cannot be a baseline file")
     cases = [*controls.cases(), *real.cases()]
@@ -45,6 +50,9 @@ def main(argv=None):
         baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
         print(f"Baseline {baseline['revision']}")
         changes = compare(results, baseline)
+    production = load_production(args.production or PRIVATE, required=args.production is not None)
+    summary["by_benchmark"]["production"] = production
+    display_production(production)
     display(results, summary, changes, args.verbose)
     if args.json:
         report = {
