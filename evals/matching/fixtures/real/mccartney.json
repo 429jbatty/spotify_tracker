@@ -1,0 +1,48 @@
+{
+  "name": "real-mccartney",
+  "category": "remaster",
+  "rationale": "Junk matches the standard recording despite a trailing Remastered 2011 label.",
+  "provider": "spotify",
+  "album": "McCartney",
+  "title": "McCartney",
+  "artist": "Paul McCartney",
+  "artist_id": "ba550d0e-adac-4864-b88b-407cab5e76af",
+  "group": "d6a52dc7-f4fa-4d10-89d9-5a99d178dae9",
+  "reference": "c9715e00-4f1e-45f4-bb1e-3dad3ca7ba61",
+  "source": "5e1a6301-eed6-4eeb-9d5c-028587126e97",
+  "policy": false,
+  "crossing_play": null,
+  "plays": [
+    {"title":"Junk - Remastered 2011","artist":"Paul McCartney","position":[1,6],"duration_ms":115293,"expected":[1,6]}
+  ],
+  "standard_tracks": [
+    {"disc":1,"position":1,"title":"The Lovely Linda","recording":"46cb9ec3-83e9-4ebe-86ff-ccf365ce83ea","length":45360},
+    {"disc":1,"position":2,"title":"That Would Be Something","recording":"8c1f9a46-2c30-4072-b579-da5c09d5d7dd","length":162800},
+    {"disc":1,"position":3,"title":"Valentine Day","recording":"11ad7683-5ce4-4c08-aecd-ba8c714712d9","length":104200},
+    {"disc":1,"position":4,"title":"Every Night","recording":"8d1d2ea2-775c-4ff5-b3a6-02322aa2af93","length":160240},
+    {"disc":1,"position":5,"title":"Hot as Sun / Glasses","recording":"a6a6eabe-6d63-4791-8c4d-d7a620be1dbb","length":128200},
+    {"disc":1,"position":6,"title":"Junk","recording":"15a2cdd8-d35d-4d59-a307-cc0fdabd9dfc","length":117000},
+    {"disc":1,"position":7,"title":"Man We Was Lonely","recording":"e827bd52-095d-4379-abfd-442bd40235d9","length":180560},
+    {"disc":1,"position":8,"title":"Oo You","recording":"61e64185-fe2d-4087-a602-3df1fbe18bec","length":170906},
+    {"disc":1,"position":9,"title":"Momma Miss America","recording":"47c795f8-845e-42ae-a015-1ccec46f1ec3","length":247533},
+    {"disc":1,"position":10,"title":"Teddy Boy","recording":"05f5be44-f132-4b8f-985a-ff40d267dc03","length":145426},
+    {"disc":1,"position":11,"title":"Singalong Junk","recording":"22f31be1-997e-4f95-9a0a-26fb4cc154cf","length":157240},
+    {"disc":1,"position":12,"title":"Maybe I’m Amazed","recording":"3f285d0c-4530-48a3-8307-425043972e77","length":235133},
+    {"disc":1,"position":13,"title":"Kreen‐Akrore","recording":"6d22b73b-7ca3-482e-9458-d174270cdd70","length":253826}
+  ],
+  "source_tracks": [
+    {"disc":1,"position":1,"title":"The Lovely Linda","recording":"46cb9ec3-83e9-4ebe-86ff-ccf365ce83ea","length":44413},
+    {"disc":1,"position":2,"title":"That Would Be Something","recording":"8c1f9a46-2c30-4072-b579-da5c09d5d7dd","length":158613},
+    {"disc":1,"position":3,"title":"Valentine Day","recording":"11ad7683-5ce4-4c08-aecd-ba8c714712d9","length":101080},
+    {"disc":1,"position":4,"title":"Every Night","recording":"8d1d2ea2-775c-4ff5-b3a6-02322aa2af93","length":153413},
+    {"disc":1,"position":5,"title":"Hot as Sun / Glasses","recording":"a6a6eabe-6d63-4791-8c4d-d7a620be1dbb","length":127146},
+    {"disc":1,"position":6,"title":"Junk","recording":"15a2cdd8-d35d-4d59-a307-cc0fdabd9dfc","length":115293},
+    {"disc":1,"position":7,"title":"Man We Was Lonely","recording":"e827bd52-095d-4379-abfd-442bd40235d9","length":178160},
+    {"disc":1,"position":8,"title":"Oo You","recording":"61e64185-fe2d-4087-a602-3df1fbe18bec","length":169733},
+    {"disc":1,"position":9,"title":"Momma Miss America","recording":"47c795f8-845e-42ae-a015-1ccec46f1ec3","length":245693},
+    {"disc":1,"position":10,"title":"Teddy Boy","recording":"05f5be44-f132-4b8f-985a-ff40d267dc03","length":144293},
+    {"disc":1,"position":11,"title":"Singalong Junk","recording":"22f31be1-997e-4f95-9a0a-26fb4cc154cf","length":156280},
+    {"disc":1,"position":12,"title":"Maybe I’m Amazed","recording":"3f285d0c-4530-48a3-8307-425043972e77","length":229826},
+    {"disc":1,"position":13,"title":"Kreen‐Akrore","recording":"6d22b73b-7ca3-482e-9458-d174270cdd70","length":255866}
+  ]
+}

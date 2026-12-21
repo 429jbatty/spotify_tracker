@@ -17,6 +17,8 @@ npm run lint
 
 Lint should pass; existing shadcn/Radix fast-refresh warnings may appear.
 
+Run `make eval-matching` for the [offline metadata and completion evaluation](matching-evaluation.md).
+
 ## Coverage map
 
 | Area | Tests |
