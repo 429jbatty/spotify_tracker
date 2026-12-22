@@ -13,6 +13,8 @@ SELECT s.provider, e.user_id, e.listened_at_us, e.excluded_from_completion,
        e.resolution_json, m.title, m.artist, m.release_name, m.duration_ms,
        json_extract(e.original_report_json,'$.supplied_ids.lastfm.release_mbid') native_release,
        json_extract(e.original_report_json,'$.supplied_ids.lastfm.recording_mbid') native_recording,
+       e.received_at_us, CASE WHEN s.provider='spotify'
+           THEN json_extract(e.original_report_json,'$.source_payload.track') END spotify,
        a.id album, l.id published
 FROM ingestion_sources s JOIN song_events e ON e.ingestion_source_id=s.id
 JOIN submitted_metadata m ON m.id=e.submitted_id
@@ -29,7 +31,7 @@ ORDER BY e.listened_at_us, e.replay_key, e.id
 def capture(db):
     db.row_factory = sqlite3.Row
     profiles, starts, albums, sources, feeds = {}, {}, {}, set(), {}
-    published = {}
+    published, album_ids, track_ids, listen_ids = {}, {}, {}, {}
     for row in db.execute(QUERY):
         provider = row["provider"]
         key = provider, row["user_id"]
@@ -40,6 +42,20 @@ def capture(db):
         info = json.loads(row["resolution_json"] or "null") or {}
         event = dict(profile=profile, offset=offset, reason=info.get("reason") or "unknown",
                      position=info.get("matched_position"), excluded=bool(row["excluded_from_completion"]))
+        if provider == "spotify":
+            track = json.loads(row["spotify"])
+            edition = track["album"]
+            listen = row["published"]
+            if not track.get("id") or not edition.get("id"):
+                raise ValueError("Missing native identity in Spotify comparison sample")
+            event.update(batch=row["received_at_us"] - starts[key],
+                         album=album_ids.setdefault(edition["id"], len(album_ids)),
+                         track=track_ids.setdefault(track["id"], len(track_ids)),
+                         total=edition["total_tracks"], kind=edition["album_type"],
+                         published=listen_ids.setdefault(listen, len(listen_ids)) if listen is not None else None,
+                         title=row["title"], artist=row["artist"], duration=row["duration_ms"],
+                         release_name=row["release_name"], disc=track.get("disc_number"),
+                         number=track.get("track_number"))
         feeds.setdefault(provider, []).append(event)
         ref = info.get("reference_release_mbid")
         if not ref or not row["album"] or info.get("primary_type") != "Album":

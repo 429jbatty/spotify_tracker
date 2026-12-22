@@ -6,6 +6,7 @@ It needs no credentials, network, running application or existing database.
 ```bash
 make eval-matching
 make eval-matching ARGS="--verbose --json /tmp/albumary-matching.json"
+make eval-matching ARGS="--holdout"
 ```
 
 The backend CI job runs the same comparison. The JSON report includes observed
@@ -93,6 +94,16 @@ two extra Last.fm crossings occur on separate albums with repeated listens
 (7 versus 6 and 2 versus 1). The exact cause remains unverified.
 Compare changes against the isolated baseline.
 
+### November parity and validation
+
+See the [November review](november-parity.md) for the 27 historical Spotify
+candidates, all 14 discrepancies and the acceptance criteria. The comparator
+runs on the private capture. Only aggregate results are available in CI.
+The optional `--holdout` flag runs seven additional cases against their own
+[baseline](../evals/matching/holdout.json). These stay out of development scores.
+The validation baseline includes one missed guest credit and one incorrect
+live-to-studio credit, leading to a missed listen and an extra listen.
+
 ### Known failures and regression controls
 
 The [labeled snapshot](../evals/matching/baseline.json) records behavior at
@@ -102,13 +113,15 @@ Controls use synthetic boundary conditions.
 
 | Benchmark | Cases | Plays | Correct / expected credits | Wrong | Correct / expected listens | Extra |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Known failures | 12 | 91 | 31 / 87 (35.6%) | 0 | 1 / 6 (16.7%) | 0 |
+| Known failures | 14 | 114 | 41 / 110 (37.3%) | 0 | 1 / 8 (12.5%) | 0 |
 | Regression controls | 26 | 210 | 202 / 202 (100%) | 1 | 13 / 13 (100%) | 1 |
 
 Two further policy probes with 12 plays are reported outside scoring. One
 tests the ten-track edition of *Javelin* against the fifteen-track reference.
 The other tests a one-track listen mirrored four seconds later.
 
+Adding *Black Messiah* and *Lianne La Havas* changed the labeled denominators.
+The previous 12 cases still score 31/87 credits and 1/6 listens.
 The initial misses include *No Bad Memories*, *Live at Carnegie Hall*, *IGOR*,
 *Led Zeppelin IV* and *The Velvet Underground & Nico*. For *No Bad Memories*
 the fixture has 31 plays, 27 expected standard credits and four non-crediting

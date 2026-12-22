@@ -1,0 +1,143 @@
+{
+  "format": 1,
+  "revision": "2029dbdc0a6fed054c5cbf08b71fc8fa1b646ca6",
+  "cases": {
+    "holdout-guest": {
+      "fingerprint": "4570a85d08e333a7181cccbaae87d9f5a5d7258fb70ae6fa59b767669d44153d",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "missed"
+      ],
+      "listens": [],
+      "requests": 6
+    },
+    "holdout-remix": {
+      "fingerprint": "cd1a8b2dcbc708b2d21b0859882260f67c2db9dca2f05f49366e27e0a4f348b3",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "withheld"
+      ],
+      "listens": [],
+      "requests": 6
+    },
+    "holdout-guest-namesake": {
+      "fingerprint": "4ba818b90db47d6d6bd68d6150a38eeeb2f170bc5692067a8722a6c660cd7260",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "withheld"
+      ],
+      "listens": [],
+      "requests": 6
+    },
+    "holdout-near-title": {
+      "fingerprint": "a87978c925bac5dac923655a1e82d10e1788ad149f7e9ff8bf5e8908e8db0e56",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "withheld"
+      ],
+      "listens": [],
+      "requests": 6
+    },
+    "holdout-live-id": {
+      "fingerprint": "238834137e7312342e9ceedcf114340ba3c9bd1bf7dfd81edf45df81e3f13c37",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "wrong: 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000003 [1, 9] 00000000-0000-0000-0000-00000000006d"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          1440
+        ]
+      ],
+      "requests": 5
+    },
+    "holdout-mirror-repeat": {
+      "fingerprint": "3d347e8bd84bbb94e9d81a89f86098954c6883309ef05b6e34cf07929d591d68",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [],
+      "requests": 5
+    },
+    "holdout-repeat-crossing": {
+      "fingerprint": "b927173f1bb6dc1077ffa6292c4d909db4fd4778545ce766570bcab1af0fcc4e",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          1440
+        ],
+        [
+          "00000000-0000-0000-0000-000000000002",
+          3060
+        ]
+      ],
+      "requests": 5
+    }
+  }
+}

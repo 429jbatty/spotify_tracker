@@ -1,5 +1,5 @@
 {
-  "sha256": "fdb14bcc38130710f5d15b1e9b899396ca569996f5f088248a3f47a2e61c4e91",
+  "sha256": "9d3d106533a16eb8afd7d50cff2f50924bbd7d49f78542cbe2106e5667dc8dff",
   "providers": {
     "spotify": {
       "plays": 1026,
@@ -79,5 +79,38 @@
   },
   "revision": "2029dbdc0a6fed054c5cbf08b71fc8fa1b646ca6",
   "received_before_utc": "2026-12-21",
-  "captured_utc": "2026-12-21"
+  "captured_utc": "2026-12-21",
+  "november": {
+    "current": 13,
+    "current_only": 0,
+    "paired": 13,
+    "november_only": 14,
+    "ambiguous": 0,
+    "skipped": 0,
+    "candidates": 27,
+    "revision": "6234988cd089d4fd3d1ecf5367393766eace5bf0",
+    "projected_ambiguous": 0,
+    "review": {
+      "metadata": {
+        "sessions": 3,
+        "with_crossing": 0
+      },
+      "supported": {
+        "sessions": 6,
+        "with_crossing": 0
+      },
+      "paired": {
+        "sessions": 13,
+        "with_crossing": 13
+      },
+      "edition": {
+        "sessions": 2,
+        "with_crossing": 0
+      },
+      "unresolved": {
+        "sessions": 3,
+        "with_crossing": 0
+      }
+    }
+  }
 }

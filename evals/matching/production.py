@@ -12,6 +12,7 @@ from backend.app.services.listening.plays import stable_key
 from backend.app.services.metadata.listening_lookup import ListeningAlbumLookup, SourceRelease
 from backend.app.services.metadata.reference import Reference, SongEvidence, same_credit, same_words
 
+from . import november
 from .windows import crossings
 
 
@@ -32,12 +33,13 @@ def _selection(event, album, reference, source):
     return lookup._select(group, song, source, event["album_basis"], None, lastfm_fallback=fallback)
 
 
-def evaluate(data, provider):
+def evaluate(data, provider, *, crossing_indices=None):
     events = data["feeds"][provider]
     counts = Counter()
     reasons = Counter(e["reason"] for e in events)
     references, sources, stored, replayed = {}, {}, [], []
-    for event in events:
+    play_indices = []
+    for index, event in enumerate(events):
         ref = event.get("ref")
         if not ref or event["excluded"]:
             counts["outside_album_replay"] += 1
@@ -76,7 +78,11 @@ def evaluate(data, provider):
             stored.append((*key, before, first, size))
         if after:
             replayed.append((*key, after, first, size))
-    original, current = crossings(stored), crossings(replayed)
+            play_indices.append(index)
+    links = {}
+    original, current = crossings(stored), crossings(replayed, contributors=links)
+    if crossing_indices is not None:
+        crossing_indices.update({play_indices[i]: key for i, key in links.items()})
     return {
         "plays": len(events), "profiles": len({e["profile"] for e in events}),
         "album_positions": reasons["matched_position"],
@@ -89,11 +95,16 @@ def evaluate(data, provider):
     }
 
 
-def benchmark(path):
+def benchmark(path, expected):
     raw = gzip.decompress(path.read_bytes())
+    if sha256(raw).hexdigest() != expected:
+        raise ValueError("Production capture differs from the pinned benchmark. Review separately.")
     data = json.loads(raw)
-    return {"sha256": sha256(raw).hexdigest(),
-            "providers": {p: evaluate(data, p) for p in ("spotify", "lastfm")}}
+    indices = {}
+    providers = {"spotify": evaluate(data, "spotify", crossing_indices=indices),
+                 "lastfm": evaluate(data, "lastfm")}
+    return {"sha256": expected, "providers": providers,
+            "november": november.summarize(data["feeds"]["spotify"], indices)}
 
 
 def load_production(path=PRIVATE, *, required=False):
@@ -101,9 +112,7 @@ def load_production(path=PRIVATE, *, required=False):
     public = json.loads(PUBLIC.read_text(encoding="utf-8"))
     if not required and not path.exists():
         return {**public, "mode": "snapshot only"}
-    result = benchmark(path)
-    if result["sha256"] != public["sha256"]:
-        raise ValueError("Production capture differs from the pinned benchmark. Review separately.")
+    result = benchmark(path, public["sha256"])
     return {**public, **result, "mode": "offline position replay"}
 
 
@@ -123,3 +132,6 @@ def display_production(summary):
               f"(+{r['gained']} -{r['lost']}, {r['moved']} moved), isolated crossings "
               f"{c['stored']} -> {c['current']} (+{c['gained']} -{c['lost']})")
     print("  Unlabeled observations. Accuracy and false positives unknown.")
+    if summary["mode"] != "snapshot only":
+        print(f"  Production replay and comparison {summary['elapsed_ms']:.0f} ms")
+    november.display(summary["november"], summary["mode"] != "snapshot only")

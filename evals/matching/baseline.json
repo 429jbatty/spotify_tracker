@@ -480,6 +480,25 @@
       "listens": [],
       "requests": 5
     },
+    "real-black-messiah": {
+      "fingerprint": "26be93fbe8b98cbecf96889ab5476f2aa853b109312156e04a8e46bb4389df3b",
+      "tracks": [
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed"
+      ],
+      "listens": [],
+      "requests": 18
+    },
     "real-carnegie-hall": {
       "fingerprint": "6a0cd1b6ec22126267596a7da732f7c552156be36060a1f8f1f4391c5116312c",
       "tracks": [
@@ -549,6 +568,24 @@
       ],
       "listens": [],
       "requests": 5
+    },
+    "real-lianne-la-havas": {
+      "fingerprint": "4a53a334488fb614ab04ff00ec136347ff53f5dfff2b44bd479220b6aa2da2d7",
+      "tracks": [
+        "missed",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [],
+      "requests": 6
     },
     "real-mccartney": {
       "fingerprint": "ebf8082cc04bdf14ef1cc357fc26fcb37d6d448d0ec0cafbc85ae008cade8805",

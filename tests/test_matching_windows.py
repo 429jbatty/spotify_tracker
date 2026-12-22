@@ -31,3 +31,9 @@ class WindowTests(unittest.TestCase):
     def test_isolate_profiles_groups_and_releases(self):
         others = [("other", "g", "r"), ("p", "other", "r"), ("p", "g", "other")]
         self.assertEqual(crossings([credit(0, 1), *(credit(1, 2, key=k) for k in others)]), set())
+
+    def test_credit_links_preserve_input_indices_and_ignore_repeats(self):
+        links = {}
+        result = crossings([credit(3, 2), credit(1, 1), credit(2, 1)], contributors=links)
+        crossing, = result
+        self.assertEqual(links, {0: crossing, 1: crossing})

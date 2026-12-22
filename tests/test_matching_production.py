@@ -2,8 +2,9 @@
 
 from pathlib import Path
 import tempfile
+import gzip
 import unittest
-from unittest.mock import patch
+
 
 from backend.app.services.listening.plays import stable_key
 from backend.app.services.metadata.reference import reference_from_release
@@ -49,9 +50,9 @@ class ProductionTests(unittest.TestCase):
             self.assertEqual(result["mode"], "snapshot only")
             with self.assertRaises(FileNotFoundError):
                 load_production(path, required=True)
-            with patch("evals.matching.production.benchmark", return_value={"sha256": "changed"}):
-                with self.assertRaises(ValueError):
-                    load_production(path, required=True)
+            path.write_bytes(gzip.compress(b"{}"))
+            with self.assertRaises(ValueError):
+                load_production(path, required=True)
         for stats in result["providers"].values():
             self.assertEqual(sum(stats["reasons"].values()), stats["plays"])
             self.assertEqual(stats["reasons"]["matched_position"], stats["album_positions"])
