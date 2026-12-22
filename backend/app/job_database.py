@@ -28,3 +28,17 @@ def job_session(
 ) -> Iterator[Session]:
     with job_session_factory(database_url, initialize=initialize) as sessions, sessions() as session:
         yield session
+
+
+@contextmanager
+def read_only_job_database(path):
+    """Open an existing SQLite file without schema initialization or journal changes."""
+    import sqlite3
+
+    db = sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)
+    try:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        yield db
+    finally:
+        db.close()

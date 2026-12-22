@@ -55,3 +55,11 @@ class ParityTests(unittest.TestCase):
         cases = dict((case.name, len(rows)) for case, rows in supported(load_capture(PRIVATE)))
         self.assertEqual(cases["real-no-bad-memories"], 31)
         self.assertEqual(len(cases), 6)
+
+    @unittest.skipUnless(PRIVATE.exists(), "private pinned capture unavailable")
+    def test_shadow_preserves_frozen_membership_and_crossing_times(self):
+        from evals.matching.shadow import benchmark
+
+        result = benchmark(load_capture(PRIVATE))
+        self.assertEqual(result, dict(plays=1026, shadow=27, contributors=326, november=27,
+                                      paired_november=27, projected_standard=18, paired_standard=18))
