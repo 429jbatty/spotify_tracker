@@ -162,7 +162,8 @@ def _plan_event(event, report, lookup, recording_results, upstream, now_us):
 
     if _needs_recording(event, supplied, now_us) and automatic is None and status != "conflict":
         position = selection.position if selection else None
-        if (position and position.method == "title" and not position.cross_release and position.recording_mbid
+        if (position and position.method == "title" and not position.basis
+                and not position.cross_release and position.recording_mbid
                 and selection.basis == "album_text" and not recording):
             automatic = RecordingResult(position.recording_mbid, "exact_match")
             # Album-derived evidence belongs to this plan and its catalog fences.

@@ -425,6 +425,17 @@ for the current module map and bounded-work limits.
    resolves as a bonus with no coverage credit. Unknown or ambiguous tracks
    remain due for resolution. Apply the 90%/48-hour rule to the standard.
 
+When strict source matching fails, a reported slot on a verified edition
+can corroborate a featured credit, a remaster suffix, the live album title
+with matching venue evidence, or a recurring solo/joint artist credit.
+Require known compatible duration and the same recording at exactly one
+eligible standard position. Never override an existing recording claim.
+Without an identified source edition, a literal full-length cut also needs
+the reported slot, matching artist, unique title and recording, no competing
+exact match and a duration within one second. This local title inference
+does not create a shared recording mapping. See the
+[benchmark](matching-evaluation.md#track-identity-experiment).
+
 A known group without a usable tracklist can be displayed but cannot establish
 automatic completion. A known non-Album group remains in song history without
 qualifying as an automatic album listen.

@@ -644,7 +644,7 @@ class ListeningAlbumLookup:
         for candidate in candidates:
             position, bonus = standard_position(
                 song, candidate.reference, source_ref, album_artist=credit_name(group),
-                verified_same_group=bool(source and source.group_mbid == group["id"]),
+                album_title=group["title"], verified_same_group=bool(source and source.group_mbid == group["id"]),
             )
             if position:
                 return candidate
@@ -687,7 +687,7 @@ class ListeningAlbumLookup:
         reference = working.reference if working else default
         position, bonus = standard_position(
             song, reference, source.reference if source else None, album_artist=credit_name(group),
-            verified_same_group=bool(source and source.group_mbid == group["id"]),
+            album_title=group["title"], verified_same_group=bool(source and source.group_mbid == group["id"]),
         )
         if lastfm_fallback and not position and not bonus:
             position = lastfm_position(song, reference, source.reference, album_artist=credit_name(group))
