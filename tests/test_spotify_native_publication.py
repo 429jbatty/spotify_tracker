@@ -181,3 +181,16 @@ class NativePublicationTests(ListeningResolutionFixture):
         self.poll(total=1, names=["Song"])
         self.assertEqual(len(self.events()), 2)
         self.assertEqual(self.count(ListeningAlbumListen), 1)
+
+    def test_reissue_without_recording_ids_must_still_confirm_each_source_slot(self):
+        from tests.test_listening_resolution import REISSUE
+
+        edition = release(REISSUE, date="2001")
+        for song in edition["medium-list"][0]["track-list"]:
+            song.pop("recording")
+        self.releases[REISSUE] = edition
+        self.provider["spotify_album_links"].return_value = self.page([
+            {"target-type": "release", "release": {"id": REISSUE}},
+        ])
+        self.poll(names=["Second", "Second"])
+        self.assertEqual(self.count(ListeningAlbumListen), 0)

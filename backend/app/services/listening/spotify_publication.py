@@ -21,6 +21,16 @@ from .qualification import qualify
 from .spotify_shadow import coherent, edition_play
 
 
+def _matches_slot(slot, submitted, album_artist, recording=None):
+    """Missing recording IDs need affirmative evidence at this exact source position."""
+    if not slot:
+        return False
+    if recording and slot.get("recording_mbid"):
+        return recording == slot["recording_mbid"]
+    return (same_words(submitted.title, slot["title"])
+            and same_credit(submitted.artist, slot.get("artist") or album_artist, slot.get("artist_names", ())))
+
+
 def _safe_album(session, rows):
     """Use the resolver's verified identity, never infer an album from poll text."""
     first, event, _ = rows[0]
@@ -51,19 +61,15 @@ def _safe_album(session, rows):
             position = tuple(proof.get("matched_position") or ())
             if not position or position in mapped or (source_id == album.release_mbid and position != play.credit.slot):
                 return None
-            if source:
-                slot = source.get(play.credit.slot)
-                recording = proof.get("source_recording_mbid") or proof.get("reference_recording_mbid")
-                if not slot or (recording and slot.get("recording_mbid") not in (None, recording)):
-                    return None
+            recording = proof.get("source_recording_mbid") or proof.get("reference_recording_mbid")
+            if source and not _matches_slot(source.get(play.credit.slot), submitted, album.artist, recording):
+                return None
             mapped.add(position)
             continue
         # Duration or recording uncertainty may prevent standard credit. Require
         # exact title and participants on the independently verified edition.
         if (shorter or event.resolution_status != "pending" or proof.get("reason") != "position_not_established"
-                or not source or not (slot := source.get(play.credit.slot))
-                or not same_words(submitted.title, slot["title"])
-                or not same_credit(submitted.artist, slot.get("artist") or album.artist, slot.get("artist_names", ()))):
+                or not source or not _matches_slot(source.get(play.credit.slot), submitted, album.artist)):
             return None
     return album
 
