@@ -3,7 +3,9 @@
 from bisect import bisect_left
 from types import SimpleNamespace
 
+from backend.app.config import get_settings
 from backend.app.database.listening_validation import track_positions
+from backend.app.database.repositories.listening.spotify_publication import single_track_mirror
 from backend.app.database.models.listening import AlbumAttempt, ListeningAlbum, SongEvent
 from backend.app.database.repositories.album_attempt_repository import AlbumAttemptRepository
 from backend.app.listening_rules import RULE_VERSION, WINDOW_US, qualifies
@@ -150,6 +152,9 @@ def _rebuild(session, user_id, album_id, now_us):
             if not matched:
                 continue
             eligible = [slot for slot, track in track_positions(candidate.tracklist_json).items() if track.get("eligible", True)]
+            if (len(eligible) == 1 and get_settings().spotify_native_publication_enabled
+                    and single_track_mirror(session, event, submitted)):
+                continue
             window = RollingWindow(min(eligible), previous[0].window_end_us if previous else None,
                                    previous[1] if previous else None)
         else:

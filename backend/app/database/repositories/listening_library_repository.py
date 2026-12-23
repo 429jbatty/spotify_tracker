@@ -3,7 +3,7 @@
 from collections import defaultdict
 
 from backend.app.database.repositories.product_events import record
-from backend.app.listening_rules import can_start, required_tracks
+from backend.app.listening_rules import SPOTIFY_RULE_VERSION, can_start, required_tracks
 
 from sqlalchemy import delete, select, update
 
@@ -302,7 +302,8 @@ class ListeningLibraryRepository:
             crossing = attempts.progress(previous.id, as_of_us=now_us).crossing_us
             eligible = [slot for slot, track in track_positions(row.tracklist_json).items() if track.get("eligible", True)]
             position = (links[0][0].disc_position, links[0][0].track_position)
-            if not can_start(row.window_start_us, position, min(eligible), previous.window_end_us, crossing):
+            opener = (1, 1) if row.rule_version == SPOTIFY_RULE_VERSION else min(eligible)
+            if not can_start(row.window_start_us, position, opener, previous.window_end_us, crossing):
                 raise ValueError("Cannot start within a sealed prefix or without a first-position restart")
         album = ListeningCatalogRepository(self.session).get(row.album_id, user_id=self.user_id)
         if str(album.metadata_json.get("primary_type", "")).lower() != "album":

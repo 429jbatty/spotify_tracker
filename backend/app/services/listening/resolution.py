@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 import structlog
 
 from backend.app.clients import musicbrainz as mb
+from backend.app.config import get_settings
 from backend.app.database.repositories.release_tracklist_cache import prune_tracklists, put_tracklist
 from backend.app.database.repositories.album_records import album_display_key
 from backend.app.database.repositories.listening.transaction import listening_write, require_write
@@ -56,6 +57,7 @@ class ResolutionBatch:
     selected: int
     applied: int
     affected: frozenset[tuple[int, int]]
+    applied_polls: tuple[tuple[int, int], ...] = ()
 
 
 def _needs_recording(event, supplied, now_us):
@@ -408,7 +410,10 @@ def apply_resolution_batch(session, plans, *, now_us):
                       "reason": reason if reason in safe_reasons else "other"}, event_count=1)
         if plan.status == "pending" and reason in {"provider_unavailable", "batch_budget", "reference_budget", "position_not_established", "album_type_unavailable"}:
             stage_effects(session, **{f"resolution_pending_{reason}": 1})
-    return ResolutionBatch(len(plans), len(ready), frozenset(affected))
+    polls = tuple((p.event.user_id, p.event.event_id) for p in ready
+                  if p.selection and isinstance(metadata := p.event.original.get("source_metadata"), dict)
+                  and metadata.get("format") == "recent_play")
+    return ResolutionBatch(len(plans), len(ready), frozenset(affected), polls)
 
 
 @observed("metadata_resolution", reuse=True, context=lambda session, **scope: {"user_id": scope.get("user_id"), "scope": "profile" if scope.get("user_id") is not None else "multi_profile"})
@@ -436,6 +441,9 @@ def resolve_due_events(session, *, user_id=None, source_id=None, requested_ids=N
         from .completion import rebuild_affected
         with stage("rebuild_listens"):
             rebuild_affected(session, result.affected, now_us)
+            if result.applied_polls and get_settings().spotify_native_publication_enabled:
+                from .spotify_publication import publish_spotify_prefixes
+                publish_spotify_prefixes(session, result.applied_polls, now_us)
     pending_committed = current_operation().counters.get("resolution_pending_events", 0) - pending_before
     if result.applied and pending_committed == result.applied:
         current_operation().outcome = "deferred"

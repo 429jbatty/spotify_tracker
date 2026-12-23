@@ -36,6 +36,7 @@ class Settings:
     spotify_import_max_uncompressed_bytes: int = 2 * 1024 * 1024 * 1024
     spotify_import_max_zip_entries: int = 200
     import_recovery_enabled: bool = True
+    spotify_native_publication_enabled: bool = False
 
 
 def _environment_bool(name: str, default: bool) -> bool:
@@ -77,6 +78,9 @@ def get_settings() -> Settings:
         google_client_id=os.environ.get("GOOGLE_CLIENT_ID"),
         google_client_secret=os.environ.get("GOOGLE_CLIENT_SECRET"),
         google_redirect_uri=os.environ.get("GOOGLE_REDIRECT_URI"),
+        spotify_native_publication_enabled=_environment_bool(
+            "SPOTIFY_NATIVE_PUBLICATION_ENABLED", Settings.spotify_native_publication_enabled,
+        ),
         spotify_client_id=os.environ.get("SPOTIFY_CLIENT_ID"),
         spotify_client_secret=os.environ.get("SPOTIFY_CLIENT_SECRET"),
         spotify_redirect_uri=os.environ.get("SPOTIFY_REDIRECT_URI"),

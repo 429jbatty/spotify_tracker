@@ -6,6 +6,8 @@ No scheduler, migration, credentials, network request or write is needed.
 The existing worker remains the only publisher. Unresolved evidence stays
 in the original song events and the next run recomputes the comparison.
 
+For the separate disabled-by-default worker flag, see [Spotify publication](spotify-native-publication.md).
+
 ## Run
 
 From the repository root, specify an existing SQLite database and one profile.

@@ -3,6 +3,7 @@
 # Completion uses an inclusive 48-hour window and exact 90 percent coverage.
 WINDOW_US = 48 * 60 * 60 * 1_000_000
 RULE_VERSION = "2"
+SPOTIFY_RULE_VERSION = "spotify-1"
 
 
 def required_tracks(eligible_tracks):
