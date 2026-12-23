@@ -132,14 +132,16 @@ projection. Date-editing restrictions are unchanged.
 
 All supported acquisition paths dispatch `resolve_due_events`. It prepares
 metadata off-lock, then applies revalidated results and rebuilds affected
-profile/album windows in one write transaction. A window spans an inclusive
-48 hours; distinct eligible positions must meet the integer 90% threshold.
+profile/album windows in one write transaction. At each eligible play, count distinct positions
+in the preceding 48 hours, including both endpoints. A repeat refreshes the
+position. The first play reaching the integer 90% threshold completes the listen.
 Publication installs attempt links, listen and initial membership atomically.
 Later plays follow the [repeat and removal rules](listening-data-model-design.md#completion-repeat-windows-and-owner-removal).
 
-`listening/completion.py` owns grouping and orchestration. The pure
-`backend/app/listening_rules.py` owns runtime coverage, window, version and repeat
-rules; repository methods own database reads, working-link replacement and final
+`listening/completion.py` owns grouping and orchestration. Both the worker and
+Spotify shadow use `listening/qualification.py` for rolling coverage and
+`backend/app/listening_rules.py` for thresholds and repeat rules.
+Repository methods own database reads, working-link replacement and final
 publication invariant checks against persisted evidence. An attempt
 pins its MusicBrainz release and tracklist; metadata refresh does not rewrite
 that snapshot. Progress is derived by the bound `as_of_us` query, not a stored

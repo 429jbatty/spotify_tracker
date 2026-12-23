@@ -30,7 +30,7 @@ Build phases, migration gates and validation live in the
   on that list, and verified bonus tracks remain in song history without credit.
   Provider IDs can verify album identity or support a position match.
 - Derive cumulative distinct coverage from event matches inside an inclusive
-  48-hour window; qualify at 90%. Never increment a stored progress counter. A restart before completion does not reset accumulated coverage.
+  rolling 48-hour window and qualify at 90%. Never increment a stored progress counter. A restart before completion does not reset accumulated coverage.
 - Once completed, keep the listen and its attempt's final matches and reference. Metadata refresh
   never recalculates completed history. There is no refresh monitor, historical
   approval queue, competing evaluation history or automatic historical repair.
@@ -489,9 +489,12 @@ are outside this initial design.
 
 Only events matched to eligible standard positions can seed attempts or earn
 coverage. Resolved bonus tracks remain in song history with no matched position.
-Cumulative distinct credited positions must reach 90% inside the inclusive 48 hours
-from the first eligible matched event. Use an integer threshold test, not rounded
-percentages. Before qualification, `1–8, 1, 2, 9` on a ten-position list qualifies;
+At play time t, count distinct eligible positions in [t − 48 hours, t].
+Only expired plays drop out. A repeat keeps its slot live for another 48 hours.
+Working links retain the latest play per position for progress. At the first
+crossing, seal the earliest surviving play per position. Use the integer 90%
+threshold. Published attempts keep their original evidence. Ordinary rebuilds
+can qualify previously unfinished history on affected albums. Before qualification, `1–8, 1, 2, 9` on a ten-position list qualifies;
 restarts do not clear coverage. On first qualification, freeze the bounds and matches, publish the attempt,
 and create the listen/membership with the derived crossing time. Keep unused trailing plays from automatically seeding an extra listen.
 Repeated-title/recording positions need distinct plays and sufficient placement

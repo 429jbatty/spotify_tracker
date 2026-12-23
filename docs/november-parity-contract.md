@@ -27,9 +27,8 @@ as a false positive and a miss, and a duplicate as an extra.
    any supported feed. An expanded Spotify edition can qualify this way.
    Combine mixed-source credits only on that list. Never combine numerators
    across lists. One source reporting the same slot twice contributes one.
-3. Require at least ceil(0.9 × eligible slots). Retain the current inclusive
-   fixed 48 hours while comparing rolling 48 hours and November inactivity
-   separately. A repeat inside an existing window needs fresh independent
+3. Require at least ceil(0.9 × eligible slots). Use the inclusive rolling 48 hours
+   ending at each eligible play. A repeat inside an existing window needs fresh independent
    playback starting at the opener strictly after the crossing.
 4. Missing or contradictory identity holds a complete native session. Retain
    its evidence across restarts and retry using original play time. No
@@ -74,8 +73,8 @@ direct Spotify gate. A green matcher test run alone cannot certify parity.
 ## Decisions before implementation
 
 Approve or revise holding unresolved qualifications outside the library.
-Decide whether a shorter or materially different program counts, what proves
-independent repeats when feeds disagree, and which time policy should apply.
+Decide whether a shorter or materially different program counts and what proves
+independent repeats when feeds disagree.
 Keep unresolved cases open until adjudicated. Defer fuzzy matching, duration
 expansion and bulk historical recovery.
 

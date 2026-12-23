@@ -1,5 +1,6 @@
 """Qualify a single ordered tracklist without resolving metadata or publishing."""
 
+from collections import Counter, deque
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
@@ -11,6 +12,7 @@ class Credit:
     event_id: int
     time_us: int
     slot: tuple[int, int]
+    method: str | None = None
 
 
 @dataclass(frozen=True)
@@ -20,23 +22,51 @@ class QualifiedPrefix:
     event_ids: tuple[int, ...]
 
 
+class RollingWindow:
+    """Keep all in-range plays, counting each position once."""
+
+    def __init__(self, first, previous_end=None, previous_crossing=None):
+        self.first = first
+        self.previous_end = previous_end
+        self.previous_crossing = previous_crossing
+        self.plays = deque()
+        self.counts = Counter()
+
+    def _advance(self, time_us):
+        """Drop expired plays and recheck restart eligibility if the opener expired."""
+        while self.plays:
+            play = self.plays[0]
+            if (play.time_us >= time_us - WINDOW_US and
+                    can_start(play.time_us, play.slot, self.first, self.previous_end, self.previous_crossing)):
+                break
+            self.plays.popleft()
+            self.counts[play.slot] -= 1
+            if not self.counts[play.slot]:
+                del self.counts[play.slot]
+
+    def add(self, credit):
+        self.plays.append(credit)
+        self.counts[credit.slot] += 1
+        self._advance(credit.time_us)
+
+    def distinct(self, *, latest=False):
+        """Seal earliest surviving evidence, but retain refreshes for live progress."""
+        selected = {}
+        for play in reversed(self.plays) if latest else self.plays:
+            selected.setdefault(play.slot, play)
+        return selected.values()
+
+
 def qualify(credits: Iterable[Credit], *, total: int, first: tuple[int, int]) -> Iterator[QualifiedPrefix]:
     """Consume one profile and edition in playback time and replay-key order.
 
     This is a projection from scratch. Existing sealed history is compared
     separately and cannot be rewritten by this calculation.
     """
-    previous_end = previous_crossing = start = None
-    seen = {}
+    window = RollingWindow(first)
     for credit in credits:
-        time = credit.time_us
-        if start is None or time > start + WINDOW_US:
-            if not can_start(time, credit.slot, first, previous_end, previous_crossing):
-                continue
-            seen.clear()
-            start = time
-        seen.setdefault(credit.slot, credit.event_id)
-        if qualifies(len(seen), total):
-            yield QualifiedPrefix(start, time, tuple(seen.values()))
-            previous_end, previous_crossing = start + WINDOW_US, time
-            start = None
+        window.add(credit)
+        if qualifies(len(window.counts), total):
+            start = window.plays[0].time_us
+            yield QualifiedPrefix(start, credit.time_us, tuple(play.event_id for play in window.distinct()))
+            window = RollingWindow(first, start + WINDOW_US, credit.time_us)

@@ -20,6 +20,14 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(crossings([credit(0, 1), credit(WINDOW_US, 2)]), {("p", "g", "r", WINDOW_US)})
         self.assertEqual(crossings([credit(0, 1), credit(WINDOW_US + 1, 2)]), set())
 
+    def test_rolling_credits_survive_an_expired_opener(self):
+        rows = [credit(t, n, count=3) for t, n in
+                [(0, 1), (1, 2), (2, 1), (3, 2), (WINDOW_US + 1, 3)]]
+        links = {}
+        crossing, = crossings(rows, contributors=links)
+        self.assertEqual(crossing[-1], WINDOW_US + 1)
+        self.assertEqual(set(links), {1, 2, 4})
+
     def test_restart_inside_previous_window_requires_later_first_position(self):
         rows = [credit(0, 1), credit(1, 2), credit(1, 1), credit(2, 2), credit(3, 1), credit(4, 2)]
         self.assertEqual(crossings(rows), {("p", "g", "r", 1), ("p", "g", "r", 4)})

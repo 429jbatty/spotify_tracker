@@ -10,7 +10,7 @@ from backend.app.database.models.listening import (
 )
 
 from .album_records import iso_time, library_record
-from .listening.progress import album_attempt_progress
+from .listening.progress import album_attempt_progress, overlaps_working_window
 from .listening_library_repository import ListeningLibraryRepository
 
 
@@ -84,14 +84,16 @@ class AlbumStateRepository:
             ListeningAlbum.artist, ListeningAlbum.name,
         ).join(ListeningAlbum, ListeningAlbum.id == AlbumAttempt.album_id).where(
             AlbumAttempt.user_id == self.user_id, AlbumAttempt.published_at_us.is_(None),
-            AlbumAttempt.window_end_us >= as_of_us,
+            overlaps_working_window(as_of_us),
         ).order_by(AlbumAttempt.window_start_us.desc(), AlbumAttempt.id.desc()))
         current = {}
         for attempt_id, album_id, artist, name in rows:
             key = str(album_id)
             if key in current:
                 continue
-            progress = album_attempt_progress(self.session, self.user_id, attempt_id, as_of_us=as_of_us)
+            progress = album_attempt_progress(self.session, self.user_id, attempt_id, as_of_us=as_of_us, live_only=True)
+            if not progress.matched_tracks:
+                continue
             current[key] = {
                 "attempt_id": attempt_id, "album_id": album_id, "artist": artist, "album_name": name,
                 "total_tracks": progress.eligible_tracks, "matched_tracks": progress.matched_tracks,
