@@ -25,7 +25,7 @@ class NativePublicationTests(ListeningResolutionFixture):
             {"target-type": "release", "release": {"id": STANDARD}},
         ])
 
-    def poll(self, *, title="Second", artist="Artist", minute=0, total=2, names=None):
+    def poll(self, *, title="Second", artist="Artist", minute=0, total=2, names=None, order=None):
         reports = []
         for n, name in enumerate(names or ("Song", title), 1):
             item = poll_play(name, f"song{n}", f"2026-01-02T12:{minute + n:02}:00Z")
@@ -36,6 +36,11 @@ class NativePublicationTests(ListeningResolutionFixture):
             if n == 2:
                 item["track"].update(duration_ms=66_000, artists=[{"name": artist}])
             reports.append(item)
+        if order:
+            from copy import deepcopy
+            reports = [deepcopy(reports[n - 1]) for n in order]
+            for i, item in enumerate(reports):
+                item["played_at"] = f"2026-01-02T12:{minute + i:02}:00Z"
         with patch.object(spotify, "create_user_spotify_client") as factory:
             factory.return_value.account_id.return_value = "spotify-fixture"
             factory.return_value.fetch_recent_plays.return_value = reports
@@ -135,4 +140,44 @@ class NativePublicationTests(ListeningResolutionFixture):
         with patch.object(resolution, "prepare_resolution_batch", simultaneous), ThreadPoolExecutor(2) as pool:
             workers = [pool.submit(retry) for _ in range(2)]
             self.assertEqual(sorted(worker.result() for worker in workers), [0, 1])
+        self.assertEqual(self.count(ListeningAlbumListen), 1)
+
+    def test_mapped_and_unplaced_reports_cannot_both_credit_second_song(self):
+        self.poll(names=["Second", "Second"])
+        self.assertEqual(self.count(ListeningAlbumListen), 0)
+
+    def test_tail_after_standard_listen_cannot_consume_next_native_opener(self):
+        self.import_scrobbles([album_scrobble("Song"), album_scrobble("Second", timestamp="1767355260")])
+        self.assertEqual(self.count(ListeningAlbumListen), 1)
+        self.poll(minute=10, order=[2, 1, 2])
+        self.assertEqual(self.count(ListeningAlbumListen), 2)
+
+    def test_turning_off_publication_protects_existing_native_listens(self):
+        self.releases[STANDARD] = release(media=[medium(1, track(1, "Song", mbid(300), length=66000))])
+        self.poll(total=1, names=["Song"])
+        self.assertEqual(self.count(ListeningAlbumListen), 1)
+        with patch.dict(os.environ, SPOTIFY_NATIVE_PUBLICATION_ENABLED="false"):
+            self.import_scrobbles([album_scrobble("Song", timestamp="1767355264")])
+        self.assertEqual(self.count(ListeningAlbumListen), 1)
+
+    def import_song(self):
+        from tests.test_listening_ingestion import zip_play
+
+        receipt, _ = self.queue_zip([zip_play("Song", ts="2026-01-02T12:01:00.500Z",
+                                             master_metadata_album_album_name="Record",
+                                             spotify_track_uri="spotify:track:song1")])
+        self.assertEqual(self.run_import(receipt.import_session_id).status, "completed")
+
+    def test_single_track_zip_mirror_of_direct_poll(self):
+        self.releases[STANDARD] = release(media=[medium(1, track(1, "Song", mbid(300)))])
+        self.poll(total=1, names=["Song"])
+        self.import_song()
+        self.assertEqual(len(self.events()), 2)
+        self.assertEqual(self.count(ListeningAlbumListen), 1)
+
+    def test_single_track_direct_poll_mirror_of_zip(self):
+        self.releases[STANDARD] = release(media=[medium(1, track(1, "Song", mbid(300)))])
+        self.import_song()
+        self.poll(total=1, names=["Song"])
+        self.assertEqual(len(self.events()), 2)
         self.assertEqual(self.count(ListeningAlbumListen), 1)

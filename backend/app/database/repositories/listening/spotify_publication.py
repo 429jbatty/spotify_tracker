@@ -64,15 +64,15 @@ def single_track_mirror(session, event, submitted):
     """A different feed reporting the same song inside one play cannot prove a restart."""
     source = session.get(IngestionSource, event.ingestion_source_id)
     direct = (source.provider, source.kind, source.transport) == ("spotify", "connection", "poll")
+    other_direct = ((IngestionSource.provider == "spotify") & (IngestionSource.kind == "connection")
+                    & (IngestionSource.transport == "poll"))
     others = session.execute(select(SongEvent, SubmittedMetadata).join(
         SubmittedMetadata, SubmittedMetadata.id == SongEvent.submitted_id,
     ).join(IngestionSource, IngestionSource.id == SongEvent.ingestion_source_id).join(
         AttemptEvent, AttemptEvent.event_id == SongEvent.id,
     ).join(AlbumAttempt, AlbumAttempt.id == AttemptEvent.attempt_id).where(
         SongEvent.user_id == event.user_id, SongEvent.album_id == event.album_id,
-        IngestionSource.provider != source.provider, AlbumAttempt.published_at_us.is_not(None),
-        direct or ((IngestionSource.provider == "spotify") & (IngestionSource.kind == "connection")
-                   & (IngestionSource.transport == "poll")),
+        other_direct != direct, AlbumAttempt.published_at_us.is_not(None),
         AlbumAttempt.window_start_us == SongEvent.listened_at_us,
     ))
     for other, track in others:

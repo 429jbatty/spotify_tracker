@@ -10,7 +10,7 @@ its normal SQLite transaction. There is no new worker, migration or sweep.
 1. Rebuild the standard list first, including mixed-source plays. A standard
    completion wins if both paths qualify in the same pass.
 2. For a newly applied direct Spotify poll decision, project that profile's
-   retained reports for the affected edition using the same validator and
+   retained reports for the affected edition using the same edition validator and
    rolling qualifier as shadow mode. A candidate must include an applied
    event. Imports and scrobbles cannot supply Spotify positions.
 3. Require one verified MusicBrainz Album group, consistent provider evidence
@@ -22,7 +22,8 @@ its normal SQLite transaction. There is no new worker, migration or sweep.
 4. Check existing publications, repeat boundaries, owner removals and manual
    or migrated history. For a one-track album, a matching report from another
    feed within a known track duration of a direct Spotify play is treated as
-   a mirror. This heuristic does not resolve arbitrary clock offsets.
+   a mirror, including a Spotify ZIP report. Sealed sessions constrain the
+   rolling window before it consumes a new opener. This heuristic does not resolve arbitrary clock offsets.
 5. Use the existing automatic publisher once. A sealed `spotify-1` attempt
    stores the Spotify album ID, credited slots and track IDs, and the reported
    total including unheard tracks. Its release MBID identifies the catalog

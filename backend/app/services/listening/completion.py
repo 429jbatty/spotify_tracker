@@ -8,7 +8,7 @@ from backend.app.database.listening_validation import track_positions
 from backend.app.database.repositories.listening.spotify_publication import single_track_mirror
 from backend.app.database.models.listening import AlbumAttempt, ListeningAlbum, SongEvent
 from backend.app.database.repositories.album_attempt_repository import AlbumAttemptRepository
-from backend.app.listening_rules import RULE_VERSION, WINDOW_US, qualifies
+from backend.app.listening_rules import RULE_VERSION, SPOTIFY_RULE_VERSION, WINDOW_US, qualifies
 from backend.app.database.repositories.listening.legacy_guard import LegacyOverlap
 from backend.app.database.repositories.listening.transaction import require_write
 from backend.app.database.repositories.listening_library_repository import ListeningLibraryRepository
@@ -119,6 +119,7 @@ def _rebuild(session, user_id, album_id, now_us):
     rows = attempts.for_album(album_id)
     working = [row for row in rows if row.published_at_us is None]
     sealed = [row for row in rows if row.published_at_us is not None]
+    protect_mirrors = any(row.rule_version == SPOTIFY_RULE_VERSION for row in sealed)
     # Clear all unpublished links before redistributing events among split windows.
     attempts.clear_working_matches(working)
     event_repo = SongEventRepository(session)
@@ -152,7 +153,7 @@ def _rebuild(session, user_id, album_id, now_us):
             if not matched:
                 continue
             eligible = [slot for slot, track in track_positions(candidate.tracklist_json).items() if track.get("eligible", True)]
-            if (len(eligible) == 1 and get_settings().spotify_native_publication_enabled
+            if (len(eligible) == 1 and (protect_mirrors or get_settings().spotify_native_publication_enabled)
                     and single_track_mirror(session, event, submitted)):
                 continue
             window = RollingWindow(min(eligible), previous[0].window_end_us if previous else None,

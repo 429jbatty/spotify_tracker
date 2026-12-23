@@ -57,14 +57,20 @@ class RollingWindow:
         return selected.values()
 
 
-def qualify(credits: Iterable[Credit], *, total: int, first: tuple[int, int]) -> Iterator[QualifiedPrefix]:
+def qualify(credits: Iterable[Credit], *, total: int, first: tuple[int, int],
+            sealed: Iterable[tuple[int, int]] = ()) -> Iterator[QualifiedPrefix]:
     """Consume one profile and edition in playback time and replay-key order.
 
-    This is a projection from scratch. Existing sealed history is compared
-    separately and cannot be rewritten by this calculation.
+    Sealed (start, crossing) pairs reset progress before consuming the
+    next credit. An ineligible tail cannot consume the next valid opener.
     """
     window = RollingWindow(first)
+    boundaries = iter(sorted(sealed))
+    boundary = next(boundaries, None)
     for credit in credits:
+        while boundary and boundary[0] <= credit.time_us:
+            window = RollingWindow(first, boundary[0] + WINDOW_US, boundary[1])
+            boundary = next(boundaries, None)
         window.add(credit)
         if qualifies(len(window.counts), total):
             start = window.plays[0].time_us

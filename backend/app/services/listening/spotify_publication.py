@@ -13,11 +13,12 @@ from backend.app.database.repositories.listening.transaction import require_writ
 from backend.app.database.repositories.listening_library_repository import ListeningLibraryRepository
 from backend.app.database.repositories.release_tracklist_cache import get_tracklist
 from backend.app.database.repositories.song_event_repository import SongEventRepository
-from backend.app.listening_rules import WINDOW_US, can_start
+from backend.app.listening_rules import qualifies
 from backend.app.services.metadata.reference import same_credit, same_words
 
 from .completion import rebuild_affected
-from .spotify_shadow import edition_play, project
+from .qualification import qualify
+from .spotify_shadow import coherent, edition_play
 
 
 def _safe_album(session, rows):
@@ -47,9 +48,14 @@ def _safe_album(session, rows):
                 or proof.get("album_basis") != "verified_provider" or proof.get("verified_release_mbid") != source_id):
             return None
         if event.resolution_status == "resolved" and proof.get("reason") == "matched_position":
-            position = tuple(proof["matched_position"])
-            if position in mapped:
+            position = tuple(proof.get("matched_position") or ())
+            if not position or position in mapped or (source_id == album.release_mbid and position != play.credit.slot):
                 return None
+            if source:
+                slot = source.get(play.credit.slot)
+                recording = proof.get("source_recording_mbid") or proof.get("reference_recording_mbid")
+                if not slot or (recording and slot.get("recording_mbid") not in (None, recording)):
+                    return None
             mapped.add(position)
             continue
         # Duration or recording uncertainty may prevent standard credit. Require
@@ -62,30 +68,15 @@ def _safe_album(session, rows):
     return album
 
 
-def _available(session, attempts, album_id, prefix, rows, now_us):
-    """Avoid shared events, disjoint mirrors and removed or legacy performances."""
-    user_id = attempts.user_id
-    if overlaps_history(session, user_id, album_id, prefix):
-        return False
-    if rows[0][0].total == 1 and single_track_mirror(session, *rows[0][1:]):
-        return False
-    boundaries = [(row.window_start_us, attempts.progress(row.id, as_of_us=now_us).crossing_us)
-                  for row in attempts.for_album(album_id) if row.published_at_us is not None]
-    boundaries.extend(SongEventRepository(session).legacy_overlap_boundaries(user_id, album_id))
-    for start, crossing in boundaries:
-        if start > prefix.crossing_us:
-            continue
-        if not can_start(prefix.start_us, rows[0][0].credit.slot, (1, 1), start + WINDOW_US, crossing):
-            return False
-    return True
-
-
 def _publish(session, prefix, rows, now_us):
     album = _safe_album(session, rows)
-    user_id = rows[0][1].user_id
-    attempts = AlbumAttemptRepository(session, user_id)
-    if not album or not _available(session, attempts, album.id, prefix, rows, now_us):
+    first, event, submitted = rows[0]
+    user_id = event.user_id
+    if not album or overlaps_history(session, user_id, album.id, prefix):
         return
+    if first.total == 1 and single_track_mirror(session, event, submitted):
+        return
+    attempts = AlbumAttemptRepository(session, user_id)
     try:
         # Roll back provisional links and status changes together on a legacy veto.
         with session.begin_nested():
@@ -122,9 +113,15 @@ def publish_spotify_prefixes(session, applied_events, now_us):
                 editions[play.album][event.id] = play, event, submitted
         for edition in editions.values():
             plays = [row[0] for row in edition.values()]
-            if len({e.album_id for _, e, _ in edition.values() if e.album_id}) > 1:
+            albums = {e.album_id for _, e, _ in edition.values() if e.album_id}
+            total = plays[0].total
+            if len(albums) != 1 or not qualifies(len(plays), total) or not coherent(plays):
                 continue
-            prefixes, _, _ = project(plays)
-            for prefix in prefixes:
+            album_id = albums.pop()
+            attempts = AlbumAttemptRepository(session, user_id)
+            sealed = [(a.window_start_us, attempts.progress(a.id, as_of_us=now_us).crossing_us)
+                      for a in attempts.for_album(album_id) if a.published_at_us is not None]
+            sealed.extend(SongEventRepository(session).legacy_overlap_boundaries(user_id, album_id))
+            for prefix in qualify((p.credit for p in plays), total=total, first=(1, 1), sealed=sealed):
                 if touched.intersection(prefix.event_ids):
                     _publish(session, prefix, [edition[i] for i in prefix.event_ids], now_us)
