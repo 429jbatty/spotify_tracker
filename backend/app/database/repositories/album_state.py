@@ -10,7 +10,7 @@ from backend.app.database.models.listening import (
 )
 
 from .album_records import iso_time, library_record
-from .listening.progress import album_attempt_progress, overlaps_working_window
+from .listening.progress import album_attempt_progress, live_window_start, overlaps_working_window
 from .listening_library_repository import ListeningLibraryRepository
 
 
@@ -80,18 +80,20 @@ class AlbumStateRepository:
 
     def _current_attempts(self, as_of_us):
         """Load present windows only, keeping expired evidence available for rebuilds."""
-        rows = self.session.execute(select(AlbumAttempt.id, AlbumAttempt.album_id,
+        rows = self.session.execute(select(AlbumAttempt,
             ListeningAlbum.artist, ListeningAlbum.name,
         ).join(ListeningAlbum, ListeningAlbum.id == AlbumAttempt.album_id).where(
             AlbumAttempt.user_id == self.user_id, AlbumAttempt.published_at_us.is_(None),
             overlaps_working_window(as_of_us),
         ).order_by(AlbumAttempt.window_start_us.desc(), AlbumAttempt.id.desc()))
         current = {}
-        for attempt_id, album_id, artist, name in rows:
+        for attempt, artist, name in rows:
+            attempt_id, album_id = attempt.id, attempt.album_id
             key = str(album_id)
             if key in current:
                 continue
-            progress = album_attempt_progress(self.session, self.user_id, attempt_id, as_of_us=as_of_us, live_only=True)
+            start = live_window_start(self.session, attempt, as_of_us)
+            progress = album_attempt_progress(self.session, self.user_id, attempt_id, as_of_us=as_of_us, live_start=start)
             if not progress.matched_tracks:
                 continue
             current[key] = {

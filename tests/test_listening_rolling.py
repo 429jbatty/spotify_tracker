@@ -85,3 +85,53 @@ class RollingTests(ListeningPersistenceFixture):
             self.plays(s, start=NOW + 4 * step)
             self.rebuild(s)
             self.assertEqual(s.scalars(select(ListeningAlbumListen.attempt_id)).one(), pin.id)
+
+    def test_progress_cannot_restart_from_track_two_when_opener_ages_out(self):
+        with self.sessions() as s, listening_write(s):
+            self.plays(s, times=[NOW + i for i in range(9)])
+            self.plays(s, count=2, start=NOW + 10, times=[NOW + 10, NOW + 11])
+            self.rebuild(s)
+            state = AlbumStateRepository(s, 1)
+            for delta, count in ((10, 2), (11, 0)):
+                current = state.load(as_of_us=NOW + WINDOW_US + delta, include_private=True)["albums_in_progress"]
+                self.assertEqual(current.get(str(self.album_id), {}).get("matched_tracks", 0), count)
+
+    def test_adjacent_fixed_attempts_keep_incompatible_pins_and_publish_under_new_rules(self):
+        with self.sessions() as s, listening_write(s):
+            repo = AlbumAttemptRepository(s, 1)
+            a = repo.create(self.album_id, start_us=NOW, now_us=NOW, rule_version="1")
+            ids = self.plays(s, count=2, times=[NOW, NOW + WINDOW_US - 1])
+            repo.replace_matches(a.id, self.matches(ids))
+            revised = reference()
+            revised["media"][0]["tracks"][0]["title"] = "New 1"
+            start = NOW + WINDOW_US + 1
+            ListeningCatalogRepository(s).set_reference(self.album_id, user_id=1, release_mbid=OTHER_RELEASE,
+                                                        tracklist=revised, now_us=start)
+            b = repo.create(self.album_id, start_us=start, now_us=start, rule_version="1")
+            opener = self.plays(s, prefix="New", count=1, start=start)
+            rest = self.plays(s, start=start + 1, times=[NOW] + [start + i for i in range(1, 9)])
+            repo.replace_matches(b.id, self.matches(opener + rest[1:8]))
+            self.rebuild(s)
+            self.rebuild(s)
+            listen = s.scalars(select(ListeningAlbumListen)).one()
+            sealed = s.get(AlbumAttempt, listen.attempt_id)
+            self.assertEqual((sealed.release_mbid, sealed.rule_version), (OTHER_RELEASE, "2"))
+            self.assertEqual(repo.progress(a.id, as_of_us=start).matched_tracks, 2)
+
+    def test_fixed_pin_can_publish_a_rolling_only_crossing_after_refresh(self):
+        with self.sessions() as s, listening_write(s):
+            repo = AlbumAttemptRepository(s, 1)
+            old = repo.create(self.album_id, start_us=NOW, now_us=NOW, rule_version="1")
+            ids = self.plays(s, count=8, times=[NOW + i * 2 for i in range(8)])
+            repo.replace_matches(old.id, self.matches(ids))
+            changed = reference()
+            changed["media"][0]["tracks"][8]["title"] = "Different"
+            ListeningCatalogRepository(s).set_reference(self.album_id, user_id=1, release_mbid=OTHER_RELEASE,
+                                                        tracklist=changed, now_us=NOW + 10)
+            self.plays(s, count=10, times=[NOW + i * 2 for i in range(8)] + [NOW + WINDOW_US + 1, NOW + WINDOW_US + 2])
+            self.rebuild(s)
+            self.rebuild(s)
+            listen = s.scalars(select(ListeningAlbumListen)).one()
+            sealed = s.get(AlbumAttempt, listen.attempt_id)
+            self.assertEqual((sealed.release_mbid, sealed.rule_version), (RELEASE, "2"))
+            self.assertEqual(listen.listened_at_us, NOW + WINDOW_US + 2)

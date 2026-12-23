@@ -11,40 +11,8 @@ from backend.app.database.repositories.listening.legacy_guard import LegacyOverl
 from backend.app.database.repositories.listening.transaction import require_write
 from backend.app.database.repositories.listening_library_repository import ListeningLibraryRepository
 from backend.app.database.repositories.song_event_repository import SongEventRepository
-from backend.app.services.metadata.reference import Reference, SongEvidence, match_position
-from .plays import stable_key
+from .pinned import match_pinned as _match
 from .qualification import Credit, RollingWindow
-
-
-def _match(event, submitted, album, attempt):
-    """Match retained evidence against the attempt's immutable reference.
-
-    Args:
-        event: Retained play and its current match explanation.
-        submitted: Original normalized song description.
-        album: Current album metadata used for an absent track artist credit.
-        attempt: Attempt whose pinned list defines eligible positions.
-    """
-    evidence = event.resolution_json or {}
-    if evidence.get("reason") == "bonus_track":
-        return None
-    pos = evidence.get("matched_position")
-    same_snapshot = evidence.get("reference_digest") == stable_key(attempt.tracklist_json).hex()
-    if same_snapshot and evidence.get("reference_release_mbid") == attempt.release_mbid and pos:
-        position = tuple(pos)
-        slots = track_positions(attempt.tracklist_json)
-        if position in slots and slots[position].get("eligible", True):
-            method = evidence.get("position_method")
-            if method in ("position", "recording", "title"):
-                return position, method
-    reference = Reference(attempt.release_mbid, attempt.tracklist_json)
-    reported = evidence.get("reported_position")
-    verified = (tuple(reported) if evidence.get("verified_release_mbid") == attempt.release_mbid
-                and isinstance(reported, (list, tuple)) and len(reported) == 2 else None)
-    song = SongEvidence(submitted.title, submitted.artist, submitted.duration_ms, verified,
-                        evidence.get("recording_mbid"))
-    match = match_position(song, reference, album_artist=album.artist, verified_position=verified)
-    return (match.position, match.method) if match else None
 
 
 def rebuild_affected(session, pairs, now_us):
@@ -157,13 +125,19 @@ def _rebuild(session, user_id, album_id, now_us):
     boundaries.extend((SimpleNamespace(id=0, window_start_us=start, window_end_us=start + WINDOW_US), crossing)
                       for start, crossing in event_repo.legacy_overlap_boundaries(user_id, album_id))
     pins = [(row, _pin_start(row, events, boundaries, album)) for row in working]
+    # Adjacent fixed attempts can pin different standards across a catalog refresh.
+    # Keep that boundary even when rolling coverage could bridge the two.
+    changes = {later.window_start_us for earlier, later in zip(working, working[1:])
+               if earlier.window_end_us < later.window_start_us and
+               (earlier.release_mbid, earlier.tracklist_json) != (later.release_mbid, later.tracklist_json)}
     active = None
     used = set()
     for event, submitted in events:
         timestamp = event.listened_at_us
         previous = max(((row, crossing) for row, crossing in boundaries if row.window_start_us <= timestamp),
                        key=lambda item: (item[0].window_start_us, item[0].id), default=None)
-        if active and (timestamp > window.plays[-1].time_us + WINDOW_US or
+        if active and ((timestamp in changes and window.plays[0].time_us < timestamp) or
+                       timestamp > window.plays[-1].time_us + WINDOW_US or
                        (previous and window.plays[0].time_us < previous[0].window_start_us)):
             _save_window(attempts, active, window, working=True)
             active = None
@@ -191,6 +165,8 @@ def _rebuild(session, user_id, album_id, now_us):
                 album_id, start_us=timestamp, now_us=now_us, rule_version=RULE_VERSION)
             used.add(active.id)
         if qualifies(len(window.counts), len(eligible)):
+            if active.rule_version != RULE_VERSION:
+                active = attempts.repin_for_publication(active, now_us=now_us)
             credits = _save_window(attempts, active, window, working=False)
             try:
                 library.publish_automatic(active.id, now_us=now_us)

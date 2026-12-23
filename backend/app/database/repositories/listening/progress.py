@@ -2,10 +2,13 @@
 
 from dataclasses import dataclass
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
-from backend.app.database.models.listening import AlbumAttempt, AttemptEvent, SongEvent
+from backend.app.database.listening_validation import track_positions
+from backend.app.database.models.listening import AlbumAttempt, AttemptEvent, ListeningAlbum, SongEvent, SubmittedMetadata
 from backend.app.listening_rules import WINDOW_US, qualifies as coverage_qualifies
+from backend.app.services.listening.pinned import match_pinned
+from ..song_event_repository import SongEventRepository
 
 
 def overlaps_working_window(time_us):
@@ -68,7 +71,39 @@ class AttemptProgress:
     status: str
 
 
-def album_attempt_progress(session, user_id, attempt_id, *, as_of_us, live_only=False):
+def live_window_start(session, attempt, as_of_us):
+    """Find the first legal restart when the original opener has aged out.
+
+    Only close repeats need a second look. Latest-per-slot links can hide
+    an earlier, still valid replay of track one.
+    """
+    cutoff = as_of_us - WINDOW_US
+    if cutoff <= attempt.window_start_us:
+        return cutoff
+    user, album = attempt.user_id, attempt.album_id
+    prior = session.scalar(select(func.max(AlbumAttempt.window_end_us)).where(
+        AlbumAttempt.user_id == user, AlbumAttempt.album_id == album,
+        AlbumAttempt.published_at_us.is_not(None), AlbumAttempt.window_start_us < attempt.window_start_us))
+    conflicts = SongEventRepository(session).legacy_overlap_boundaries(user, album)
+    end = max([prior or 0] + [start + WINDOW_US for start, _ in conflicts if start < attempt.window_start_us])
+    if cutoff > end:
+        return cutoff
+    first = min(slot for slot, track in track_positions(attempt.tracklist_json).items() if track.get("eligible", True))
+    rows = session.execute(select(SongEvent, SubmittedMetadata).join(
+        SubmittedMetadata, SubmittedMetadata.id == SongEvent.submitted_id).where(
+        SongEvent.user_id == user, SongEvent.album_id == album, SongEvent.resolution_status == "resolved",
+        SongEvent.excluded_from_completion == 0, SongEvent.listened_at_us.between(cutoff, end)
+    ).order_by(SongEvent.listened_at_us))
+    record = session.get(ListeningAlbum, album)
+    for event, submitted in rows:
+        match = match_pinned(event, submitted, record, attempt)
+        # Only the opener can restart inside the previous window.
+        if match and match[0] == first:
+            return event.listened_at_us
+    return end + 1
+
+
+def album_attempt_progress(session, user_id, attempt_id, *, as_of_us, live_start=None):
     """Derive coverage and lifecycle from an attempt's saved evidence.
 
     The query never updates a counter. Published evidence remains countable after
@@ -79,7 +114,7 @@ def album_attempt_progress(session, user_id, attempt_id, *, as_of_us, live_only=
         user_id: Profile owning the attempt.
         attempt_id: Stable attempt identifier.
         as_of_us: UTC epoch microseconds for open/expired classification.
-        live_only: Limit current UI progress to plays in the trailing 48 hours.
+        live_start: Optional earliest surviving play time for current UI progress.
             Publication needs the full saved prefix even for delayed events.
 
     Returns:
@@ -90,12 +125,12 @@ def album_attempt_progress(session, user_id, attempt_id, *, as_of_us, live_only=
     """
     row = session.execute(QUERY, {
         "user_id": user_id, "attempt_id": attempt_id, "as_of_us": as_of_us,
-        "live_start": as_of_us - WINDOW_US if live_only else None,
+        "live_start": live_start,
     }).mappings().one_or_none()
     if row is None:
         raise KeyError("Attempt not found for profile")
     qualifies = coverage_qualifies(row["matched_tracks"], row["eligible_tracks"])
-    start = row["first_match_us"] if live_only and row["matched_tracks"] else row["window_start_us"]
+    start = row["first_match_us"] if live_start is not None and row["matched_tracks"] else row["window_start_us"]
     end = start + WINDOW_US
     status = ("removed" if row["removed_at_us"] is not None else "completed" if row["published_at_us"] is not None
               else "expired" if as_of_us > end else "open")
