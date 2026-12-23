@@ -128,8 +128,7 @@ def _rebuild(session, user_id, album_id, now_us):
     # Adjacent fixed attempts can pin different standards across a catalog refresh.
     # Keep that boundary even when rolling coverage could bridge the two.
     changes = {later.window_start_us for earlier, later in zip(working, working[1:])
-               if earlier.window_end_us < later.window_start_us and
-               (earlier.release_mbid, earlier.tracklist_json) != (later.release_mbid, later.tracklist_json)}
+               if (earlier.release_mbid, earlier.tracklist_json) != (later.release_mbid, later.tracklist_json)}
     active = None
     used = set()
     for event, submitted in events:

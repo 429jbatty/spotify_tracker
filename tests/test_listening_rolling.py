@@ -104,13 +104,19 @@ class RollingTests(ListeningPersistenceFixture):
             repo.replace_matches(a.id, self.matches(ids))
             revised = reference()
             revised["media"][0]["tracks"][0]["title"] = "New 1"
-            start = NOW + WINDOW_US + 1
+            start = NOW + WINDOW_US + 10
             ListeningCatalogRepository(s).set_reference(self.album_id, user_id=1, release_mbid=OTHER_RELEASE,
                                                         tracklist=revised, now_us=start)
             b = repo.create(self.album_id, start_us=start, now_us=start, rule_version="1")
             opener = self.plays(s, prefix="New", count=1, start=start)
-            rest = self.plays(s, start=start + 1, times=[NOW] + [start + i for i in range(1, 9)])
-            repo.replace_matches(b.id, self.matches(opener + rest[1:8]))
+            rest = self.plays(s, count=8, start=start + 1, times=[NOW] + [start + i for i in range(1, 8)])
+            repo.replace_matches(b.id, self.matches(opener + rest[1:]))
+            # A late repeat slides A's nominal end past B's start. The boundary must survive replay.
+            self.plays(s, count=1, start=start - 1)
+            for _ in range(2):
+                self.rebuild(s)
+                self.assertEqual(repo.progress(b.id, as_of_us=start + 8).matched_tracks, 8)
+            self.plays(s, start=start + 1, times=[NOW] + [start + i for i in range(1, 9)])
             self.rebuild(s)
             self.rebuild(s)
             listen = s.scalars(select(ListeningAlbumListen)).one()
