@@ -1,4 +1,4 @@
-.PHONY: test api backend frontend dev dev-home track track-all refresh-metadata cache-artwork backfill-artwork deploy
+.PHONY: test eval-matching api backend frontend dev dev-home track track-all refresh-metadata cache-artwork backfill-artwork deploy
 
 PYTHON := ./.venv/bin/python
 NODE_BIN ?= $(HOME)/.nvm/versions/node/v22.22.0/bin
@@ -13,6 +13,9 @@ DEV_HOME_URLS := scripts/dev_home_urls.py
 
 test:
 	$(PYTHON) -m unittest discover -t . -s tests -p "test*.py" -v
+
+eval-matching:
+	$(PYTHON) -m evals.matching $(ARGS)
 
 api: backend
 

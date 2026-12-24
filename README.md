@@ -35,6 +35,7 @@ The frontend uses Vite 7 and needs Node `20.19+` or `22.12+`.
 
 ```bash
 make test              # run backend unittest suite
+make eval-matching     # replay offline matching scenarios against the stored baseline
 make api               # start FastAPI on http://127.0.0.1:8000
 make dev               # start backend and frontend on localhost only
 make dev-home          # start frontend for same-Wi-Fi home network access

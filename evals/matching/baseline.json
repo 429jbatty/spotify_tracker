@@ -1,0 +1,718 @@
+{
+  "format": 1,
+  "revision": "2029dbdc0a6fed054c5cbf08b71fc8fa1b646ca6",
+  "cases": {
+    "below-threshold": {
+      "fingerprint": "1699ead611e5282203bd5f5b312d2965a5b084fa32f975fa672198ecc6df6853",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [],
+      "requests": 5
+    },
+    "exact-threshold": {
+      "fingerprint": "5efc88b2f20778e0d70fed5b8e54181852007f72f36f07a33d02b12da606fb69",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          1440
+        ]
+      ],
+      "requests": 5
+    },
+    "complete-album": {
+      "fingerprint": "4281f2fb557f54aa756f20f6d1c56f291becf871c893e5362b7a65acf8b68311",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          1440
+        ]
+      ],
+      "requests": 5
+    },
+    "shuffle": {
+      "fingerprint": "f9d0f4d72cc5c1fdfcbe52342e0609358afee54e8e537ea7ed8080e7828e2f07",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          1440
+        ]
+      ],
+      "requests": 5
+    },
+    "repeated-position": {
+      "fingerprint": "b5e19d976e65370b18833e8b0aad83f437bc9019894c1d2a92b4fe25f0f3a420",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [],
+      "requests": 5
+    },
+    "restart-before-crossing": {
+      "fingerprint": "7fb4c887abf71d2c539582415f781b2bcfde4c5f313bd4001bc2c3740460ffde",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          1620
+        ]
+      ],
+      "requests": 5
+    },
+    "repeat-album": {
+      "fingerprint": "3df3db7ca071d529f890f017cbcb203e1ab4d47a89545185f66ae733554d8e90",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          1440
+        ],
+        [
+          "00000000-0000-0000-0000-000000000002",
+          3240
+        ]
+      ],
+      "requests": 5
+    },
+    "tail-after-crossing": {
+      "fingerprint": "30c3e23452d0534c3f23828d58eb8408c37fa8ce40e87da757f36b505b36c2f4",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          1440
+        ]
+      ],
+      "requests": 5
+    },
+    "inclusive-window": {
+      "fingerprint": "5e2bbe743bdd7929cd70d4eb1cfb2412a09c7073a9444698452624c8047287c5",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          172800
+        ]
+      ],
+      "requests": 5
+    },
+    "outside-window": {
+      "fingerprint": "b49cdeddce0206f64d0b78fb78b846ddd2abcf7d4c8d1438ed394dff16946c20",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [],
+      "requests": 5
+    },
+    "later-shuffle": {
+      "fingerprint": "8a74b4e0f2ff90fcc01ca80137b7705da7ff26e9a30247df987b31dad0297a65",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          1440
+        ],
+        [
+          "00000000-0000-0000-0000-000000000002",
+          174241
+        ]
+      ],
+      "requests": 5
+    },
+    "scrobble-album": {
+      "fingerprint": "51d5719d766cb083bf6b3860c466b2661b7c93197e88880e30a9d7155dd313e5",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          1440
+        ]
+      ],
+      "requests": 4
+    },
+    "scrobble-no-recording": {
+      "fingerprint": "1a149f36f825646978aef019c53f25b52d9df0205c39082b259576b5f99a995f",
+      "tracks": [
+        "correct"
+      ],
+      "listens": [],
+      "requests": 4
+    },
+    "scrobble-no-ids": {
+      "fingerprint": "0ddf2ea25794f7cf34df3ea23724fa4cb473ae645376a86157b240dd766c496e",
+      "tracks": [
+        "correct"
+      ],
+      "listens": [],
+      "requests": 5
+    },
+    "mixed-completion": {
+      "fingerprint": "2a88a0a86cd93b630941823b900eb3ef5a670c54a42506b8bd17962664d2dcc7",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          1440
+        ]
+      ],
+      "requests": 5
+    },
+    "mixed-partial": {
+      "fingerprint": "99acc71e439b43be1e2712565b37471064f955fbe1c3e203ab34f718654f757e",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [],
+      "requests": 5
+    },
+    "mixed-mirror": {
+      "fingerprint": "fac93148f5dcf651a6f676bf2ef81c05050404811a2ff714d0f2085b2146f841",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          1440
+        ]
+      ],
+      "requests": 5
+    },
+    "one-track-mirror": {
+      "fingerprint": "e959db6249db0c8721c3b66f204d5abcf35cca7dbeabcae406d3987cb3027e6e",
+      "tracks": [
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          0
+        ],
+        [
+          "00000000-0000-0000-0000-000000000002",
+          4
+        ]
+      ],
+      "requests": 5
+    },
+    "live-variant": {
+      "fingerprint": "0ffda0fa01de9a142e9e6392b64f22a33dddbc9282b72e0d40353bb724a9ce0d",
+      "tracks": [
+        "withheld"
+      ],
+      "listens": [],
+      "requests": 6
+    },
+    "guest-conflict": {
+      "fingerprint": "d3348119f8932f197aace02741a20138f7bc34f15bc532e489db4f7c41ca5187",
+      "tracks": [
+        "withheld"
+      ],
+      "listens": [],
+      "requests": 6
+    },
+    "credit-conflict": {
+      "fingerprint": "d1f91ba1bd214d39ba99e43b662adcde973715e5df8e5c7a5a066292c1525756",
+      "tracks": [
+        "withheld"
+      ],
+      "listens": [],
+      "requests": 6
+    },
+    "duration-conflict": {
+      "fingerprint": "347416f9803ae7ab2dfb84ee74c9c09b34e5b509bc9b2bf8e5497d834953cc7c",
+      "tracks": [
+        "withheld"
+      ],
+      "listens": [],
+      "requests": 6
+    },
+    "different-order": {
+      "fingerprint": "2370e60a4c1ae6d8be4eb8be50c378532a5e9be09307eb372d7bbfbea58ec268",
+      "tracks": [
+        "correct"
+      ],
+      "listens": [],
+      "requests": 6
+    },
+    "bonus-track": {
+      "fingerprint": "4933f297d5f1e5cf413b66d99bf9c8bd68d84178894eeda8d8a38106ba2bbfb5",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "withheld"
+      ],
+      "listens": [],
+      "requests": 6
+    },
+    "single": {
+      "fingerprint": "5d688455056582ac15d8de67592dfd54c75f8f5656739636bb07e8d3c7bffd58",
+      "tracks": [
+        "withheld"
+      ],
+      "listens": [],
+      "requests": 5
+    },
+    "conflicting-scrobble": {
+      "fingerprint": "31367ce5830260fad451502dd95da68d14e06f7e4432991ce8363b0a92064f2d",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "wrong: 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000003 [1, 9] 00000000-0000-0000-0000-00000000006d"
+      ],
+      "listens": [
+        [
+          "00000000-0000-0000-0000-000000000002",
+          1440
+        ]
+      ],
+      "requests": 4
+    },
+    "ambiguous-scrobble": {
+      "fingerprint": "3ac12f6d0745b44b5b52ae62c769e318548b85d52d8b510a5cb5484582b0eda8",
+      "tracks": [
+        "withheld"
+      ],
+      "listens": [],
+      "requests": 5
+    },
+    "real-black-messiah": {
+      "fingerprint": "26be93fbe8b98cbecf96889ab5476f2aa853b109312156e04a8e46bb4389df3b",
+      "tracks": [
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed"
+      ],
+      "listens": [],
+      "requests": 18
+    },
+    "real-carnegie-hall": {
+      "fingerprint": "6a0cd1b6ec22126267596a7da732f7c552156be36060a1f8f1f4391c5116312c",
+      "tracks": [
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed"
+      ],
+      "listens": [],
+      "requests": 18
+    },
+    "real-harrison": {
+      "fingerprint": "b4751066421c01ea07b62bbbe216d33adf139c8f3072133909f2390b19b369aa",
+      "tracks": [
+        "missed"
+      ],
+      "listens": [],
+      "requests": 7
+    },
+    "real-igor": {
+      "fingerprint": "d881d3c37731615d1b8393d06fe353c40bf735c03f88cf4c1e1facc9ee6f3e19",
+      "tracks": [
+        "missed",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "missed",
+        "correct",
+        "missed",
+        "correct"
+      ],
+      "listens": [],
+      "requests": 4
+    },
+    "real-in-rainbows": {
+      "fingerprint": "ad5f27ecb2bfd3fc0862054875d1e83cecdcef80d0854d2dd81cb7a5c986378e",
+      "tracks": [
+        "correct"
+      ],
+      "listens": [],
+      "requests": 5
+    },
+    "real-javelin": {
+      "fingerprint": "3ae0af5a917a041ed8e9c5e543a81e166d86b75453bd4a22755221feb5f28900",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [],
+      "requests": 5
+    },
+    "real-lianne-la-havas": {
+      "fingerprint": "4a53a334488fb614ab04ff00ec136347ff53f5dfff2b44bd479220b6aa2da2d7",
+      "tracks": [
+        "missed",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [],
+      "requests": 6
+    },
+    "real-mccartney": {
+      "fingerprint": "ebf8082cc04bdf14ef1cc357fc26fcb37d6d448d0ec0cafbc85ae008cade8805",
+      "tracks": [
+        "missed"
+      ],
+      "listens": [],
+      "requests": 7
+    },
+    "real-no-bad-memories": {
+      "fingerprint": "cc7677c1b045e601030e987981c98db830970d166799a0f1724cd95a73584385",
+      "tracks": [
+        "correct",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "correct",
+        "missed",
+        "correct",
+        "missed",
+        "missed",
+        "correct",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "withheld",
+        "missed",
+        "missed",
+        "missed",
+        "withheld",
+        "correct",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "correct",
+        "missed",
+        "withheld",
+        "withheld",
+        "missed"
+      ],
+      "listens": [],
+      "requests": 31
+    },
+    "real-run-the-jewels": {
+      "fingerprint": "2bd89f3bc72bc979838296e9f88f28d92677d95ffd2ec22ddf49534a6ee5f384",
+      "tracks": [
+        "missed"
+      ],
+      "listens": [],
+      "requests": 4
+    },
+    "real-salad-days": {
+      "fingerprint": "54a056c5bb5f10873716d6239aed6fb2ee6d3c410a0f61e0b467ea64fa4bba42",
+      "tracks": [
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct",
+        "correct"
+      ],
+      "listens": [
+        [
+          "99c195d6-0247-48d0-83ab-640ecca7a74f",
+          1800
+        ]
+      ],
+      "requests": 5
+    },
+    "real-the-wall": {
+      "fingerprint": "450df1c08f2fbbfea7c9bc83ff4d4f629121ce8f1a404287d461b096bce0f192",
+      "tracks": [
+        "correct",
+        "missed"
+      ],
+      "listens": [],
+      "requests": 6
+    },
+    "real-umbrella": {
+      "fingerprint": "289514b23143974f731460fc4a86b98ceb30b93735945ab7ebe3f7f29f003bbf",
+      "tracks": [
+        "missed"
+      ],
+      "listens": [],
+      "requests": 7
+    },
+    "real-velvet-underground": {
+      "fingerprint": "bb0213086ca83f4e05e37c03f7d46a0b3bc81a88ab31ccf6cc918c892d52008d",
+      "tracks": [
+        "correct",
+        "missed",
+        "correct",
+        "missed",
+        "missed",
+        "correct",
+        "missed",
+        "missed",
+        "correct",
+        "missed",
+        "missed"
+      ],
+      "listens": [],
+      "requests": 13
+    },
+    "real-zeppelin-iv": {
+      "fingerprint": "c0459c0122408c8c6ee4b4d251def5d902d9f9748502ee11ef05ec67e4f7280c",
+      "tracks": [
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed",
+        "missed"
+      ],
+      "listens": [],
+      "requests": 14
+    }
+  }
+}

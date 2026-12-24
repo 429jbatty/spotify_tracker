@@ -1,0 +1,51 @@
+{
+  "name": "real-umbrella",
+  "category": "collaborators",
+  "rationale": "The guest credit differs in punctuation and accent. Both editions identify the same recording.",
+  "provider": "spotify",
+  "album": "Good Girl Gone Bad: Reloaded",
+  "title": "Good Girl Gone Bad",
+  "artist": "Rihanna",
+  "artist_id": "73e5e69d-3554-40d8-8516-00cb38737a1c",
+  "group": "7e48f018-b774-32e6-a68b-b42db04535c0",
+  "reference": "0bbca21e-43f6-4da7-8f3c-cebaea81da31",
+  "source": "67ae97d2-7c32-41f6-92a3-9f786722dc61",
+  "policy": false,
+  "crossing_play": null,
+  "plays": [
+    {"title":"Umbrella","artist":"Rihanna, JAŸ-Z","position":[1,1],"duration_ms":275986,"expected":[1,1]}
+  ],
+  "standard_tracks": [
+    {"disc":1,"position":1,"title":"Umbrella","recording":"0b4b1b0c-e057-4d8d-9a47-12a97ff6fb3d","length":275360,"artist":"Rihanna & JAY‐Z","names":["Rihanna","JAY‐Z"]},
+    {"disc":1,"position":2,"title":"Push Up on Me","recording":"a3660057-3b2e-4c1d-aec9-4b0ae159817e","length":195040},
+    {"disc":1,"position":3,"title":"Don’t Stop the Music","recording":"4c0566be-d3d9-42b2-964d-cf349972123b","length":267106,"disambiguation":"album version"},
+    {"disc":1,"position":4,"title":"Breakin’ Dishes","recording":"a12ea58f-4029-4ff6-b599-a8590a0df6cd","length":199750},
+    {"disc":1,"position":5,"title":"Shut Up and Drive","recording":"627693f3-776d-4646-9ade-2c8bc8e83316","length":212293},
+    {"disc":1,"position":6,"title":"Hate That I Love You","recording":"711992bd-dfc8-4463-b4c3-a5edb610ab12","length":219000,"artist":"Rihanna & Ne‐Yo","names":["Rihanna","Ne‐Yo"]},
+    {"disc":1,"position":7,"title":"Say It","recording":"318ab388-70e6-4d15-8d0a-b5f510ff15d8","length":250613},
+    {"disc":1,"position":8,"title":"Sell Me Candy","recording":"5ca0a3ec-271d-41cb-9fef-556a771a71c1","length":165600},
+    {"disc":1,"position":9,"title":"Lemme Get That","recording":"b73a5606-8a5e-41d7-b3d4-cb6fd60a493d","length":220500},
+    {"disc":1,"position":10,"title":"Rehab","recording":"947dc1a5-cb9d-4a09-b97a-743cc1289b31","length":294720},
+    {"disc":1,"position":11,"title":"Question Existing","recording":"547f8280-8ce5-49bb-aa4e-675b9901ebef","length":247306},
+    {"disc":1,"position":12,"title":"Good Girl Gone Bad","recording":"3603cfe2-0ec8-4714-84ed-151ab10573fd","length":215093},
+    {"disc":1,"position":13,"title":"Cry","recording":"9b3fbbec-cef2-4295-b98a-4c3e4b24019e","length":232500},
+    {"disc":1,"position":14,"title":"Umbrella (acoustic)","recording":"1895d6dd-37c0-4b42-9344-081c77dae298","length":276493}
+  ],
+  "source_tracks": [
+    {"disc":1,"position":1,"title":"Umbrella","recording":"0b4b1b0c-e057-4d8d-9a47-12a97ff6fb3d","length":275000,"artist":"Rihanna feat. JAY‐Z","names":["Rihanna","JAY‐Z"]},
+    {"disc":1,"position":2,"title":"Push Up on Me","recording":"a3660057-3b2e-4c1d-aec9-4b0ae159817e","length":195000},
+    {"disc":1,"position":3,"title":"Don’t Stop the Music","recording":"4c0566be-d3d9-42b2-964d-cf349972123b","length":267000,"disambiguation":"album version"},
+    {"disc":1,"position":4,"title":"Breakin’ Dishes","recording":"a12ea58f-4029-4ff6-b599-a8590a0df6cd","length":200000},
+    {"disc":1,"position":5,"title":"Shut Up and Drive","recording":"627693f3-776d-4646-9ade-2c8bc8e83316","length":212000},
+    {"disc":1,"position":6,"title":"Hate That I Love You","recording":"711992bd-dfc8-4463-b4c3-a5edb610ab12","length":218000,"artist":"Rihanna feat. Ne‐Yo","names":["Rihanna","Ne‐Yo"]},
+    {"disc":1,"position":7,"title":"Say It","recording":"318ab388-70e6-4d15-8d0a-b5f510ff15d8","length":250000},
+    {"disc":1,"position":8,"title":"Sell Me Candy","recording":"5ca0a3ec-271d-41cb-9fef-556a771a71c1","length":165000},
+    {"disc":1,"position":9,"title":"Lemme Get That","recording":"b73a5606-8a5e-41d7-b3d4-cb6fd60a493d","length":221000},
+    {"disc":1,"position":10,"title":"Rehab","recording":"947dc1a5-cb9d-4a09-b97a-743cc1289b31","length":294000},
+    {"disc":1,"position":11,"title":"Question Existing","recording":"547f8280-8ce5-49bb-aa4e-675b9901ebef","length":245000},
+    {"disc":1,"position":12,"title":"Good Girl Gone Bad","recording":"3603cfe2-0ec8-4714-84ed-151ab10573fd","length":213000},
+    {"disc":1,"position":13,"title":"Disturbia","recording":"327e3115-b909-410e-856a-977176392573","length":238000},
+    {"disc":1,"position":14,"title":"Take a Bow","recording":"fa515490-6b24-4e54-9387-aed958600304","length":229000},
+    {"disc":1,"position":15,"title":"If I Never See Your Face Again","recording":"4fd5014a-e032-4ce3-afd1-5527e585e4eb","length":198000,"artist":"Maroon 5 feat. Rihanna","names":["Maroon 5","Rihanna"]}
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "name": "real-in-rainbows",
+  "category": "repeated-title",
+  "rationale": "The supplied recording for All I Need selects the fifth track despite another track of the same name later on the source edition.",
+  "provider": "lastfm",
+  "album": "In Rainbows",
+  "title": "In Rainbows",
+  "artist": "Radiohead",
+  "artist_id": "a74b1b7f-71a5-4011-9441-d0b5e4122711",
+  "group": "6e335887-60ba-38f0-95af-fae7774336bf",
+  "reference": "d4e08a8b-375d-474d-b960-9aaad7c04d30",
+  "source": "1475431a-cfd3-43ad-bf09-b3826118446f",
+  "policy": false,
+  "crossing_play": null,
+  "plays": [
+    {"title":"All I Need","artist":"Radiohead","recording":"72c6b4d3-71a8-4c70-bf50-da11c0149089","expected":[1,5]}
+  ],
+  "standard_tracks": [
+    {"disc":1,"position":1,"title":"15 Step","recording":"faea2aa0-80a9-41be-9b1e-3b994f4f76ac","length":238120},
+    {"disc":1,"position":2,"title":"Bodysnatchers","recording":"94a1d84a-66ce-4fc9-88a5-c46263c54d9a","length":242293},
+    {"disc":1,"position":3,"title":"Nude","recording":"f3bea96c-5ebf-4d37-990d-14f1bc281459","length":255386},
+    {"disc":1,"position":4,"title":"Weird Fishes/Arpeggi","recording":"f74b48a6-5a60-4b5a-864d-3ecb7e983c31","length":318186},
+    {"disc":1,"position":5,"title":"All I Need","recording":"72c6b4d3-71a8-4c70-bf50-da11c0149089","length":228746},
+    {"disc":1,"position":6,"title":"Faust Arp","recording":"ffac3cb1-a5e9-4f31-952d-45323f3640d5","length":129680},
+    {"disc":1,"position":7,"title":"Reckoner","recording":"d9b46ecb-5472-4dcd-8fa4-dd6723189e27","length":290213},
+    {"disc":1,"position":8,"title":"House of Cards","recording":"29a9d792-151b-4dd4-99ae-25bc853d8895","length":328293},
+    {"disc":1,"position":9,"title":"Jigsaw Falling Into Place","recording":"31600df4-e6dd-48ca-9f6b-8804027d8d6e","length":248893},
+    {"disc":1,"position":10,"title":"Videotape","recording":"8648fe94-bbdc-44a1-9de8-c4ced7913dc2","length":281800}
+  ],
+  "source_tracks": [
+    {"disc":1,"position":1,"title":"15 Step","recording":"faea2aa0-80a9-41be-9b1e-3b994f4f76ac","length":240000},
+    {"disc":1,"position":2,"title":"Bodysnatchers","recording":"324b1694-260f-40bc-8d42-ecef64c41125","length":244000},
+    {"disc":1,"position":3,"title":"Nude","recording":"f3bea96c-5ebf-4d37-990d-14f1bc281459","length":257000},
+    {"disc":1,"position":4,"title":"Weird Fishes/Arpeggi","recording":"f74b48a6-5a60-4b5a-864d-3ecb7e983c31","length":320000},
+    {"disc":1,"position":5,"title":"All I Need","recording":"72c6b4d3-71a8-4c70-bf50-da11c0149089","length":230000},
+    {"disc":1,"position":6,"title":"Faust Arp","recording":"ffac3cb1-a5e9-4f31-952d-45323f3640d5","length":131000},
+    {"disc":1,"position":7,"title":"Reckoner","recording":"821ac79e-3658-4078-8a29-27e1aa067703","length":292000},
+    {"disc":1,"position":8,"title":"House of Cards","recording":"29a9d792-151b-4dd4-99ae-25bc853d8895","length":330000},
+    {"disc":1,"position":9,"title":"Jigsaw Falling Into Place","recording":"d2ed8837-d477-431b-92bc-8c8d6fcbea4a","length":250000},
+    {"disc":1,"position":10,"title":"Videotape","recording":"bce654e2-d10d-4152-8495-26c42e25b637","length":283000},
+    {"disc":1,"position":11,"title":"Bodysnatchers","recording":"e77e4897-027e-43ce-a6c3-49a36a5be3de","length":244000},
+    {"disc":1,"position":12,"title":"Jigsaw Falling Into Place","recording":"01c66b31-e39a-4423-b64a-d57a703a73e7","length":250000},
+    {"disc":1,"position":13,"title":"All I Need","recording":"a3ef5489-5b38-4181-b104-9546dfb3bbbc","length":230000},
+    {"disc":1,"position":14,"title":"House of Cards","recording":"29a9d792-151b-4dd4-99ae-25bc853d8895","length":330000},
+    {"disc":1,"position":15,"title":"Videotape","recording":"80dee484-764f-490a-9a5a-be2b2dce4946","length":283000},
+    {"disc":1,"position":16,"title":"15 Step","recording":"faea2aa0-80a9-41be-9b1e-3b994f4f76ac","length":240000},
+    {"disc":1,"position":17,"title":"Weird Fishes/Arpeggi","recording":"f2b996cf-22d1-4915-b7a0-7f8b3f998b39","length":320000},
+    {"disc":1,"position":18,"title":"Reckoner","recording":"04d5da25-a793-470a-8906-dc78f423f1df","length":290000}
+  ]
+}

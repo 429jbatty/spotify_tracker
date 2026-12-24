@@ -32,6 +32,10 @@ jobs:
         env:
           DATA_DIR: ${{ runner.temp }}/albumary-test-data
         run: make test
+      - name: Evaluate offline metadata matching
+        env:
+          DATA_DIR: ${{ runner.temp }}/albumary-eval-data
+        run: make eval-matching
 
   frontend:
     name: Frontend

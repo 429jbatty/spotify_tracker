@@ -1,0 +1,116 @@
+{
+  "sha256": "9d3d106533a16eb8afd7d50cff2f50924bbd7d49f78542cbe2106e5667dc8dff",
+  "providers": {
+    "spotify": {
+      "plays": 1026,
+      "profiles": 3,
+      "album_positions": 635,
+      "any_positions": 643,
+      "reasons": {
+        "provider_unavailable": 70,
+        "position_not_established": 163,
+        "matched_position": 635,
+        "non_album_group": 33,
+        "group_tracklist_unavailable": 13,
+        "album_not_found": 6,
+        "album_track_not_corroborated": 22,
+        "bonus_track": 21,
+        "provider_album_metadata_conflict": 62,
+        "competing_release_groups": 1
+      },
+      "published": 13,
+      "replay": {
+        "replayed": 627,
+        "position_failures": 158,
+        "before": 445,
+        "after": 445,
+        "gained": 0,
+        "lost": 0,
+        "moved": 0,
+        "outside_album_replay": 204,
+        "reference_changed": 0,
+        "missing_source": 195
+      },
+      "crossings": {
+        "stored": 13,
+        "current": 13,
+        "gained": 0,
+        "lost": 0
+      }
+    },
+    "lastfm": {
+      "plays": 7882,
+      "profiles": 1,
+      "album_positions": 4475,
+      "any_positions": 4487,
+      "reasons": {
+        "position_not_established": 1590,
+        "matched_position": 4475,
+        "non_album_group": 354,
+        "provider_unavailable": 1196,
+        "group_tracklist_unavailable": 20,
+        "album_track_not_corroborated": 184,
+        "album_search_truncated": 3,
+        "competing_release_groups": 16,
+        "album_not_found": 30,
+        "supplied_release_unavailable": 6,
+        "bonus_track": 8
+      },
+      "published": 135,
+      "replay": {
+        "replayed": 5983,
+        "position_failures": 1590,
+        "before": 4378,
+        "after": 4378,
+        "gained": 0,
+        "lost": 0,
+        "moved": 0,
+        "outside_album_replay": 1798,
+        "reference_changed": 0,
+        "missing_source": 101
+      },
+      "crossings": {
+        "stored": 137,
+        "current": 137,
+        "gained": 0,
+        "lost": 0
+      }
+    }
+  },
+  "revision": "2029dbdc0a6fed054c5cbf08b71fc8fa1b646ca6",
+  "received_before_utc": "2026-12-21",
+  "captured_utc": "2026-12-21",
+  "november": {
+    "current": 13,
+    "current_only": 0,
+    "paired": 13,
+    "november_only": 14,
+    "ambiguous": 0,
+    "skipped": 0,
+    "candidates": 27,
+    "revision": "6234988cd089d4fd3d1ecf5367393766eace5bf0",
+    "projected_ambiguous": 0,
+    "review": {
+      "metadata": {
+        "sessions": 3,
+        "with_crossing": 0
+      },
+      "supported": {
+        "sessions": 6,
+        "with_crossing": 0
+      },
+      "paired": {
+        "sessions": 13,
+        "with_crossing": 13
+      },
+      "edition": {
+        "sessions": 2,
+        "with_crossing": 0
+      },
+      "unresolved": {
+        "sessions": 3,
+        "with_crossing": 0
+      }
+    }
+  }
+}
