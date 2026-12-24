@@ -61,6 +61,7 @@ def _frozen_selection(data, row):
 def _replay(data, events):
     engine = runner.get_engine("sqlite://")
     indices = {}
+    user_ids = []
     now = START_US + max(e["offset"] for e in events) + runner.SECOND_US
 
     def plan(event, report, *_):
@@ -92,6 +93,7 @@ def _replay(data, events):
                 for profile in sorted({e["profile"] for e in events}):
                     account = f"sample{profile}"
                     user = runner.UserRepository(session).stage_user(slug=account, display_name=account)
+                    user_ids.append(user.id)
                     source = runner.IngestionSourceRepository(session).create(
                         user.id, provider="spotify", kind="connection", transport="poll", account_key=account, now_us=now)
                     plays = []
@@ -101,7 +103,11 @@ def _replay(data, events):
                             plays.append(_play(row, account, now))
                     runner.stage_acquisition(session, runner.SourceSnapshot.capture(source),
                                              runner.AcquisitionBatch(plays), now_us=now, checkpoint={})
-            drain(session, now)
+            # The production multi-profile worker can break equal-rank ties in
+            # either profile order. Drain each profile explicitly so this
+            # replay does not depend on that incidental ordering.
+            for user_id in user_ids:
+                drain(session, now, user_id=user_id)
             if len(session.scalars(select(runner.SongEvent.id)).all()) != len(indices):
                 raise ValueError("Reconstructed events differ from capture")
             return _published(session, indices)

@@ -71,6 +71,17 @@ and Lianne La Havas. The separate [upgrade replay](november-parity-contract.md)
 recovers Lianne La Havas when upstream text lookup is available. Do not add
 that result to the frozen run. Detection and publication have separate gates.
 
+The frozen publication replay drains profiles in sorted capture order with the
+same starting clock for each profile. Production multi-profile selection can
+break equal-rank ties in either profile order, so an unscoped replay could make
+the comparison depend on incidental cross-profile scheduling. For example,
+splitting the last two songs of Hounds of Love across worker batches lets
+native publication cross at track 11 of 12, 158 seconds before standard.
+The verified source confirms track 3, The Big Sky (special single mix),
+which the standard list missed. The last two songs arrived in the same
+captured poll. Processing both together lets standard publication win.
+Neither order adds a second listen.
+
 ### Expanded replay, December 24 UTC
 
 The read-only production capture through 00:04:37 UTC includes the original

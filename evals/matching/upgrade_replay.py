@@ -82,9 +82,13 @@ def database(directory, case, *, create):
         engine.dispose()
 
 
-def drain(session, now):
+def drain(session, now, user_id=None):
     for _ in range(100):
-        if not runner.resolve_due_events(session, now_us=now).selected:
+        if user_id is None:
+            selected = runner.resolve_due_events(session, now_us=now).selected
+        else:
+            selected = runner.resolve_due_events(session, user_id=user_id, now_us=now).selected
+        if not selected:
             return
         now += runner.BUDGET_RETRY_US
     raise RuntimeError("Worker did not drain")
