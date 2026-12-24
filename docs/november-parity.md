@@ -5,6 +5,9 @@ connection path at `6234988`, the main revision in early November 2026. This
 measures qualification before persistence and metadata enrichment. It makes
 no claim about the code deployed on a particular day or older import paths.
 
+See the [proposed parity contract](november-parity-contract.md) for the
+upgrade replay, remaining decisions and release criteria.
+
 ## Reproduction
 
 ```bash
