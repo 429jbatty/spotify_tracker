@@ -31,6 +31,8 @@ class ShadowEvidenceTests(unittest.TestCase):
         rows = [report(1), report(2)]
         self.assertEqual(compare(rows)["dispositions"], {"unresolved": 1})
         rows[1].update(status="conflict")
+        hold, = compare(rows, include_holds=True)["holds"]
+        self.assertEqual((hold["action"], hold["retry_ids"]), ("review", []))
         self.assertEqual(compare(rows)["dispositions"], {"conflicting_or_bonus": 1})
         rows[1]["report"]["supplied_ids"]["spotify"]["album_id"] = "other"
         self.assertEqual(compare(rows)["candidates"], 0)
@@ -81,8 +83,12 @@ class ShadowJobTests(unittest.TestCase):
         with r.offline_catalog(case), r.Session(self.engine, autoflush=False) as session, r.operation("metadata_resolution"):
             r._ingest(session, case, now)
             self.assertEqual(run(self.path, 1)["dispositions"], {"unresolved": 1})
-            self.assertEqual(run(self.path, 2)["polls"], 0)
-            r.resolve_due_events(session, now_us=now)
+            hold, = run(self.path, 1, include_holds=True)["holds"]
+            self.assertEqual(hold["action"], "retry")
+            self.assertEqual(hold["retry_ids"], list(hold["event_ids"]))
+            self.assertEqual(run(self.path, 2, include_holds=True)["holds"], [])
+            r.resolve_due_events(session, user_id=1, requested_ids=hold["retry_ids"], now_us=now)
+            self.assertEqual(run(self.path, 1, include_holds=True)["holds"], [])
             with read_only_job_database(self.path) as db:
                 before = list(db.iterdump())
             result = run(self.path, 1)

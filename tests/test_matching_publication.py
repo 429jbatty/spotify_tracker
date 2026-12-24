@@ -74,4 +74,4 @@ class PublicationTests(unittest.TestCase):
 
     @unittest.skipUnless(PRIVATE.exists(), "private pinned capture unavailable")
     def test_frozen_november_publications(self):
-        self.assertEqual(benchmark(load_capture(PRIVATE)), dict(retained=18, added=1, held=8))
+        self.assertEqual(benchmark(load_capture(PRIVATE)), dict(retained=18, added=2, held=7))

@@ -29,10 +29,10 @@ def edition_rows(session, user_id, event_ids):
 
 
 def overlaps_history(session, user_id, album_id, prefix):
-    """Keep manual and migrated history separate from provider qualifications."""
+    """Keep migrated history separate from provider qualifications."""
     return session.scalar(select(ListeningAlbumListen.id).where(
         ListeningAlbumListen.user_id == user_id, ListeningAlbumListen.album_id == album_id,
-        ListeningAlbumListen.source.in_(("legacy", "manual")),
+        ListeningAlbumListen.source == "legacy",
         ListeningAlbumListen.listened_at_us.between(prefix.start_us, prefix.crossing_us),
     ).limit(1)) is not None
 

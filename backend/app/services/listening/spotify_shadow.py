@@ -80,9 +80,10 @@ def project(plays):
     return prefixes, eligible, conflicting
 
 
-def compare(rows):
+def compare(rows, *, include_holds=False):
     """Report anonymous counts. A one-to-one shared credit is overlap, never proof of identity."""
     plays, outcomes, published = [], {}, set()
+    holds = []
     for row in rows:
         outcomes[row["event_id"]] = (row["listen"], row["status"], row["reason"])
         if row["listen"] is not None:
@@ -96,6 +97,14 @@ def compare(rows):
     counts = Counter()
     for prefix, partners in zip(prefixes, links, strict=True):
         evidence = [outcomes[i] for i in prefix.event_ids]
+        if include_holds and not partners:
+            reasons = sorted({reason for _, _, reason in evidence if reason})
+            review = any(status == "conflict" for _, status, _ in evidence)
+            retry = [i for i in prefix.event_ids if outcomes[i][1] in ("pending", "no_match")]
+            holds.append(dict(start_us=prefix.start_us, crossing_us=prefix.crossing_us,
+                              event_ids=prefix.event_ids, reasons=reasons,
+                              action="review" if review or not retry else "retry",
+                              retry_ids=[] if review else retry))
         if partners:
             paired = len(partners) == 1 and uses[next(iter(partners))] == 1
             counts["paired" if paired else "ambiguous"] += 1
@@ -105,7 +114,10 @@ def compare(rows):
             counts["unresolved"] += 1
         else:
             counts["resolved_unpaired"] += 1
-    return dict(polls=len(outcomes), eligible_reports=eligible,
+    result = dict(polls=len(outcomes), eligible_reports=eligible,
                 conflicting_reports=conflicting, candidates=len(prefixes),
                 automatic_with_poll_credit=len(published), standard_only=len(published - uses.keys()),
                 dispositions=dict(counts))
+    if include_holds:
+        result["holds"] = holds
+    return result

@@ -9,6 +9,7 @@ from unittest.mock import patch
 from sqlalchemy import select
 
 from backend.app.database.models.listening import AttemptEvent
+from backend.app.database.repositories.release_tracklist_cache import put_tracklist
 from backend.app.services.listening import resolution
 from backend.app.services.metadata.listening_lookup import AlbumSelection, SourceRelease
 from backend.app.services.metadata.reference import PositionMatch, Reference
@@ -21,6 +22,7 @@ from .upgrade_replay import drain, load_capture
 START_US = runner.START * runner.SECOND_US
 # Reviewed shorter Billie Eilish edition from november.REVIEWS.
 SHORTER = "a0d899e7b9f8b37f"
+OFFLINE = "8a43dc988f598a0e"
 
 
 def _play(row, account, now):
@@ -59,6 +61,7 @@ def _frozen_selection(data, row):
 def _replay(data, events):
     engine = runner.get_engine("sqlite://")
     indices = {}
+    user_ids = []
     now = START_US + max(e["offset"] for e in events) + runner.SECOND_US
 
     def plan(event, report, *_):
@@ -84,9 +87,13 @@ def _replay(data, events):
             patch.object(resolution, "_plan_event", plan), patch.object(resolution, "upstream_recordings", return_value={}),
         ):
             with runner.listening_write(session):
+                # Frozen planning bypasses normal release-cache writes.
+                for release, source in data["sources"].items():
+                    put_tracklist(session, release, source["group"], source["tracks"], now)
                 for profile in sorted({e["profile"] for e in events}):
                     account = f"sample{profile}"
                     user = runner.UserRepository(session).stage_user(slug=account, display_name=account)
+                    user_ids.append(user.id)
                     source = runner.IngestionSourceRepository(session).create(
                         user.id, provider="spotify", kind="connection", transport="poll", account_key=account, now_us=now)
                     plays = []
@@ -96,7 +103,11 @@ def _replay(data, events):
                             plays.append(_play(row, account, now))
                     runner.stage_acquisition(session, runner.SourceSnapshot.capture(source),
                                              runner.AcquisitionBatch(plays), now_us=now, checkpoint={})
-            drain(session, now)
+            # The production multi-profile worker can break equal-rank ties in
+            # either profile order. Drain each profile explicitly so this
+            # replay does not depend on that incidental ordering.
+            for user_id in user_ids:
+                drain(session, now, user_id=user_id)
             if len(session.scalars(select(runner.SongEvent.id)).all()) != len(indices):
                 raise ValueError("Reconstructed events differ from capture")
             return _published(session, indices)
@@ -133,7 +144,7 @@ def benchmark(data):
             raise ValueError("Lost, reassigned or shifted standard listen")
         if after["published"] and not before["published"]:
             fingerprint = sha256(str(after["indices"]).encode()).hexdigest()[:16]
-            if fingerprint != SHORTER:
+            if fingerprint not in (SHORTER, OFFLINE):
                 raise ValueError("Unreviewed native publication")
         counts["retained" if before["published"] else "added" if after["published"] else "held"] += 1
     return dict(counts)

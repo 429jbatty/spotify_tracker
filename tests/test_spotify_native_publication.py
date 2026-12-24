@@ -77,6 +77,36 @@ class NativePublicationTests(ListeningResolutionFixture):
         self.poll()
         self.assertEqual(self.count(ListeningAlbumListen), 0)
 
+    def linked_bonus_edition(self, length=66_000):
+        from tests.test_listening_resolution import EXPANDED, SONG, THIRD
+        self.releases[EXPANDED] = release(EXPANDED, date="2002", media=[
+            medium(1, track(1, "Song", SONG), track(2, "Third", THIRD, length=length)),
+        ])
+        self.provider["spotify_album_links"].return_value = self.page([
+            {"target-type": "release", "release": {"id": EXPANDED}},
+        ])
+
+    def test_bonus_credit_stays_on_verified_edition(self):
+        self.linked_bonus_edition()
+        self.poll(title="Third")
+        self.assertEqual(self.count(ListeningAlbumListen), 1)
+        bonus = next(e for e in self.events() if e.resolution_json["reason"] == "bonus_track")
+        self.assertIsNone(bonus.resolution_json["matched_position"])
+        self.assertEqual(self.albums()[0].release_mbid, STANDARD)
+        with self.sessions() as s:
+            self.assertEqual(s.scalars(select(AlbumAttempt)).one().tracklist_json["provider"], "spotify")
+
+    def test_bonus_with_inconsistent_length_is_held(self):
+        self.linked_bonus_edition(length=64_000)
+        self.poll(title="Third")
+        self.assertEqual(self.count(ListeningAlbumListen), 0)
+
+    def test_bonus_on_standard_path_does_not_publish(self):
+        self.linked_bonus_edition()
+        with patch.dict(os.environ, SPOTIFY_NATIVE_PUBLICATION_ENABLED="false"):
+            self.poll(title="Third")
+        self.assertEqual(self.count(ListeningAlbumListen), 0)
+
     def test_variant_is_not_a_duration_mismatch(self):
         self.poll(title="Second (Live)")
         self.assertEqual(self.count(ListeningAlbumListen), 0)
@@ -116,6 +146,10 @@ class NativePublicationTests(ListeningResolutionFixture):
             resolve_due_events(s, now_us=pending.next_check_us)
         with self.sessions() as s:
             self.assertEqual(s.scalars(select(ListeningAlbumListen.source)).one(), "manual")
+
+        self.assertEqual({e.resolution_json["reason"] for e in self.events()}, {"manual_overlap"})
+        self.poll(minute=10)
+        self.assertEqual(self.count(ListeningAlbumListen), 2)
 
     def test_two_workers_preparing_same_retry_publish_once(self):
         from concurrent.futures import ThreadPoolExecutor

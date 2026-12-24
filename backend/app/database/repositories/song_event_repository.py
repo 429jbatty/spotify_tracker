@@ -319,14 +319,14 @@ class SongEventRepository:
                 SongEvent.resolution_status == "resolved", SongEvent.excluded_from_completion == 0)
             .order_by(SongEvent.listened_at_us, SongEvent.replay_key)))
 
-    def legacy_overlap_boundaries(self, user_id, album_id):
-        """Read durable legacy-conflict prefixes, including owner-dismissed reports."""
+    def history_overlap_boundaries(self, user_id, album_id):
+        """Read durable history-conflict prefixes, including owner-dismissed reports."""
         rows = self.session.scalars(select(SongEvent.resolution_json).where(
             SongEvent.user_id == user_id, SongEvent.album_id == album_id,
             SongEvent.resolution_status == "conflict"))
         return {tuple((value["window_start_us"], value["crossing_us"]))
                 for explanation in rows if isinstance(explanation, dict)
-                if isinstance((value := explanation.get("legacy_overlap")), dict)
+                if isinstance((value := explanation.get("legacy_overlap") or explanation.get("manual_overlap")), dict)
                 and type(value.get("window_start_us")) is int and type(value.get("crossing_us")) is int}
 
     def exclude_unpublished(self, user_id, event_ids):

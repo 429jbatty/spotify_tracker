@@ -17,6 +17,62 @@ class CompletionTests(ListeningPersistenceFixture):
     def listens(self, session):
         return list(session.scalars(select(ListeningAlbumListen).order_by(ListeningAlbumListen.listened_at_us)))
 
+    def test_date_only_manual_holds_one_cross_midnight_session(self):
+        day = WINDOW_US // 2
+        midnight = NOW - NOW % day
+        with self.sessions() as s, listening_write(s):
+            manual = ListeningLibraryRepository(s, 1).manual_listen(
+                self.album_id, listened_at_us=midnight, now_us=NOW)
+            self.plays(s, times=[midnight + day - 4_000_000 + i * 1_000_000 for i in range(9)])
+            self.rebuild(s)
+            self.assertEqual(self.listens(s), [manual])
+            events = list(s.scalars(select(SongEvent)))
+            self.assertEqual({e.resolution_json["manual_overlap"]["listen_id"] for e in events}, {manual.id})
+            self.rebuild(s)
+            self.assertEqual(self.listens(s), [manual])
+
+    def test_reused_manual_id_does_not_erase_prior_reservation(self):
+        day = WINDOW_US // 2
+        day_a = NOW - NOW % day
+        with self.sessions() as s, listening_write(s):
+            library = ListeningLibraryRepository(s, 1)
+            first = library.manual_listen(self.album_id, listened_at_us=day_a, now_us=NOW)
+            self.plays(s, count=9, start=day_a + 10_000_000)
+            self.rebuild(s)
+            old_id = first.id
+            library.remove_listen(first.id, now_us=NOW + 1)
+            second = library.manual_listen(self.album_id, listened_at_us=day_a + day, now_us=NOW + 2)
+            self.assertEqual(second.id, old_id)
+            self.plays(s, count=9, start=day_a + day + 10_000_000)
+            self.rebuild(s)
+            self.assertEqual([row.id for row in self.listens(s)], [second.id])
+            self.assertEqual({e.resolution_json["reason"] for e in s.scalars(select(SongEvent))}, {"manual_overlap"})
+
+    def test_date_only_manual_does_not_suppress_second_same_day_session(self):
+        day = WINDOW_US // 2
+        midnight = NOW - NOW % day
+        with self.sessions() as s, listening_write(s):
+            ListeningLibraryRepository(s, 1).manual_listen(self.album_id, listened_at_us=midnight, now_us=NOW)
+            self.plays(s, count=9, start=midnight + 10_000_000)
+            self.plays(s, count=9, start=midnight + 30_000_000)
+            self.rebuild(s)
+            self.rebuild(s)
+            self.assertEqual([r.listened_at_us for r in self.listens(s)], [midnight, midnight + 38_000_000])
+
+    def test_manual_entry_cannot_reserve_another_profiles_session(self):
+        with self.sessions() as s, listening_write(s):
+            ListeningLibraryRepository(s, 2).manual_listen(self.album_id, listened_at_us=NOW, now_us=NOW)
+            self.plays(s, count=9)
+            self.rebuild(s)
+            self.assertEqual([(r.user_id, r.source) for r in self.listens(s)], [(2, "manual"), (1, "automatic")])
+
+    def test_precise_manual_before_session_allows_automatic_listen(self):
+        with self.sessions() as s, listening_write(s):
+            ListeningLibraryRepository(s, 1).manual_listen(self.album_id, listened_at_us=NOW - 1, now_us=NOW)
+            self.plays(s, count=9)
+            self.rebuild(s)
+            self.assertEqual([r.source for r in self.listens(s)], ["manual", "automatic"])
+
     def test_inclusive_boundary_and_first_crossing(self):
         with self.sessions() as s, listening_write(s):
             self.plays(s, times=[NOW + i for i in range(8)] + [NOW + WINDOW_US])
