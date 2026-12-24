@@ -85,7 +85,7 @@ def live_window_start(session, attempt, as_of_us):
     prior = session.scalar(select(func.max(AlbumAttempt.window_end_us)).where(
         AlbumAttempt.user_id == user, AlbumAttempt.album_id == album,
         AlbumAttempt.published_at_us.is_not(None), AlbumAttempt.window_start_us < attempt.window_start_us))
-    conflicts = SongEventRepository(session).legacy_overlap_boundaries(user, album)
+    conflicts = SongEventRepository(session).history_overlap_boundaries(user, album)
     end = max([prior or 0] + [start + WINDOW_US for start, _ in conflicts if start < attempt.window_start_us])
     if cutoff > end:
         return cutoff

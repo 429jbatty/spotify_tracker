@@ -1,11 +1,41 @@
 """Frozen migration facts survive owner deletion and source receipt completion."""
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
-from backend.app.database.models.listening import IngestionSource, ListeningAlbum
+from backend.app.database.models.listening import IngestionSource, ListeningAlbum, ListeningAlbumListen, SongEvent
+from ..recording_mapping_repository import DAY_US
 
 
-class LegacyOverlap(ValueError):
+class HistoryOverlap(ValueError):
+    """An automatic prefix needs review against existing owner history."""
+
+
+class ManualOverlap(HistoryOverlap):
+    def __init__(self, listen_id):
+        super().__init__("Possible duplicate of a manual listen")
+        self.listen_id = listen_id
+
+
+def check_manual_guard(session, user_id, album_id, start_us, end_us):
+    """Midnight UTC is also how date-only manual entries are stored.
+
+    Reserve each manual entry for one prefix, so a later restart still counts.
+    """
+    listen = ListeningAlbumListen
+    claimed = func.json_extract(SongEvent.resolution_json, "$.manual_overlap.listen_id")
+    used = select(claimed).where(SongEvent.user_id == user_id, SongEvent.album_id == album_id,
+                                 SongEvent.resolution_status == "conflict", claimed.is_not(None))
+    match = session.scalar(select(listen.id).where(
+        listen.user_id == user_id, listen.album_id == album_id, listen.source == "manual",
+        or_(listen.listened_at_us.between(start_us, end_us),
+            listen.listened_at_us == start_us - start_us % DAY_US),
+        listen.id.not_in(used),
+    ).order_by(listen.listened_at_us.desc(), listen.id).limit(1))
+    if match is not None:
+        raise ManualOverlap(match)
+
+
+class LegacyOverlap(HistoryOverlap):
     """A proposed performance may already be represented by migrated history."""
 
     pass

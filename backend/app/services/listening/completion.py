@@ -9,7 +9,7 @@ from backend.app.database.repositories.listening.spotify_publication import sing
 from backend.app.database.models.listening import AlbumAttempt, ListeningAlbum, SongEvent
 from backend.app.database.repositories.album_attempt_repository import AlbumAttemptRepository
 from backend.app.listening_rules import RULE_VERSION, SPOTIFY_RULE_VERSION, WINDOW_US, qualifies
-from backend.app.database.repositories.listening.legacy_guard import LegacyOverlap
+from backend.app.database.repositories.listening.legacy_guard import HistoryOverlap, ManualOverlap
 from backend.app.database.repositories.listening.transaction import require_write
 from backend.app.database.repositories.listening_library_repository import ListeningLibraryRepository
 from backend.app.database.repositories.song_event_repository import SongEventRepository
@@ -81,24 +81,17 @@ def _save_window(attempts, active, window, *, working):
     return credits
 
 
-def _mark_legacy_conflict(session, attempts, active, credits, timestamp):
-    """Retain conflicting evidence diagnostics and remove its working attempt.
-
-    Args:
-        session: Caller-owned listening write session.
-        attempts: Profile-scoped attempt repository.
-        active: Conflicting working attempt.
-        credits: Credited positions and event identifiers.
-        timestamp: Conflicting threshold crossing time.
-    """
-    attempts.replace_matches(active.id, [])
-    for credit in credits:
-        event = session.get(SongEvent, credit["event_id"])
+def hold_history_overlap(session, events, start_us, crossing_us, overlap):
+    """Reserve a single prefix for review without deleting owner history."""
+    bounds = {"window_start_us": start_us, "crossing_us": crossing_us}
+    reason = "legacy_overlap"
+    if isinstance(overlap, ManualOverlap):
+        reason = "manual_overlap"
+        bounds["listen_id"] = overlap.listen_id
+    for event in events:
         event.resolution_status = "conflict"
-        event.resolution_json = {**(event.resolution_json or {}), "reason": "legacy_overlap",
-            "legacy_overlap": {"window_start_us": active.window_start_us, "crossing_us": timestamp}}
+        event.resolution_json = {**(event.resolution_json or {}), "reason": reason, reason: bounds}
         event.next_check_us = None
-    attempts.delete_working(active.id)
     session.flush()
 
 
@@ -126,7 +119,7 @@ def _rebuild(session, user_id, album_id, now_us):
     events = event_repo.resolved_for_album(user_id, album_id)
     boundaries = [(row, attempts.progress(row.id, as_of_us=now_us).crossing_us) for row in sealed]
     boundaries.extend((SimpleNamespace(id=0, window_start_us=start, window_end_us=start + WINDOW_US), crossing)
-                      for start, crossing in event_repo.legacy_overlap_boundaries(user_id, album_id))
+                      for start, crossing in event_repo.history_overlap_boundaries(user_id, album_id))
     pins = [(row, _pin_start(row, events, boundaries, album)) for row in working]
     # Adjacent fixed attempts can pin different standards across a catalog refresh.
     # Keep that boundary even when rolling coverage could bridge the two.
@@ -175,8 +168,11 @@ def _rebuild(session, user_id, album_id, now_us):
             credits = _save_window(attempts, active, window, working=False)
             try:
                 library.publish_automatic(active.id, now_us=now_us)
-            except LegacyOverlap:
-                _mark_legacy_conflict(session, attempts, active, credits, timestamp)
+            except HistoryOverlap as overlap:
+                attempts.replace_matches(active.id, [])
+                held = (session.get(SongEvent, credit["event_id"]) for credit in credits)
+                hold_history_overlap(session, held, active.window_start_us, timestamp, overlap)
+                attempts.delete_working(active.id)
             boundaries.append((active, timestamp))
             active = None
     if active:

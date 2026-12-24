@@ -12,7 +12,7 @@ from backend.app.database.models.listening import (
     AlbumAttempt, AttemptEvent, IngestionSource, ListeningAlbum, ListeningAlbumListen, ListeningUserAlbum, SongEvent, SubmittedMetadata,
 )
 from .album_records import library_record
-from .listening.legacy_guard import check_legacy_guard
+from .listening.legacy_guard import check_legacy_guard, check_manual_guard
 from .listening.transaction import require_write
 from .album_attempt_repository import AlbumAttemptRepository
 from .listening_catalog_repository import ListeningCatalogRepository
@@ -271,6 +271,7 @@ class ListeningLibraryRepository:
 
         Raises:
             ValueError: Coverage, prefix bounds, repeat rules, or album type are invalid.
+            ManualOverlap: A manual entry may represent this performance.
             LegacyOverlap: Frozen legacy evidence may already represent this performance.
             KeyError: The attempt or album is inaccessible.
             RuntimeError: No listening_write transaction is active.
@@ -318,6 +319,7 @@ class ListeningLibraryRepository:
             SubmittedMetadata.id.in_({event.submitted_id for _, event in links}))).all()
         check_legacy_guard(self.session, self.user_id, album, row.window_start_us, progress.crossing_us,
                            provider_album_ids=provider_ids, reported_names=reported_names)
+        check_manual_guard(self.session, self.user_id, album.id, row.window_start_us, progress.crossing_us)
         self.ensure(row.album_id, now_us=now_us)
         row.published_at_us = integer(now_us)
         self.session.flush()

@@ -20,7 +20,24 @@ The [job](../backend/app/jobs/spotify_shadow.py) opens SQLite with
 `mode=ro`, enables `query_only` and uses one snapshot without schema
 initialization. It reads the entire direct Spotify timeline for that profile,
 including unresolved reports. Time and memory grow with that history.
-Use on demand. Output is aggregate JSON without titles, user or event IDs.
+Use on demand. Default output is aggregate JSON without titles, user or event IDs.
+
+## Review qualified sessions awaiting publication
+
+Add `--holds` for a private, profile-scoped list of unpaired sessions.
+Keep this output local. It contains timestamps, event IDs and reasons.
+The durable source is the retained poll history. The job derives each
+session using the same rolling qualifier, even during a catalog outage.
+A later publication removes the corresponding hold on the next read.
+Late reports or exclusions can change the derived prefix.
+
+- `retry` lists pending or unmatched reports in `retry_ids`. The normal
+  worker already retries due lookups. For an explicitly approved recovery,
+  the existing `recheck_plays` job accepts up to 100 IDs from one profile
+  and enforces backoff and exclusion rules. The report does not run it.
+- `review` means a conflict exists or no unresolved reports remain. Check
+  catalog identity and manual history before considering any recovery.
+  A hold is evidence of qualification and does not prove a missing listen.
 
 ## Interpret the comparison
 
