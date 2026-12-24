@@ -21,7 +21,7 @@ PUBLIC = Path(__file__).with_name("production.json")
 
 
 def _selection(event, album, reference, source):
-    group = {"id": album["group"], "primary-type": "Album", "artist-credit-phrase": album["artist"]}
+    group = {"id": album["group"], "title": album["name"], "primary-type": "Album", "artist-credit-phrase": album["artist"]}
     fallback = bool(event["native"] and source and same_words(event["release_name"], album["name"])
                     and same_credit(event["artist"], album["artist"], album["names"]))
     reported = event["reported"]

@@ -17,7 +17,7 @@ class ProductionTests(unittest.TestCase):
         case = next(c for c in real.cases() if c.name == "real-no-bad-memories")
         ref = reference_from_release(case.reference)
         track = ref.tracklist["media"][0]["tracks"][0]
-        album = dict(group=case.group["id"], artist=track["artist"], tracks=ref.tracklist)
+        album = dict(group=case.group["id"], name=case.group["title"], artist=track["artist"], tracks=ref.tracklist)
         self.event = dict(profile=0, offset=0, reason="position_not_established", excluded=False,
                           title=track["title"], artist=track["artist"], duration=track["duration_ms"],
                           reported=[1, 1], recording=None, native=False, ref=ref.release_mbid,

@@ -109,3 +109,18 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(compare([changed], baseline)[0][0], "REVIEW")
         self.assertEqual(compare([], baseline)[0][0], "FAIL")
         self.assertEqual(compare([score(self.case, self.correct)], baseline)[0][0], "FAIL")
+
+
+class NovemberRecoveryTests(unittest.TestCase):
+    def test_supported_album_sessions_keep_their_credits_and_exact_crossings(self):
+        fixtures = {case.name: case for case in real.cases()}
+        for album in ("no-bad-memories", "zeppelin-iv", "carnegie-hall", "velvet-underground",
+                      "black-messiah", "lianne-la-havas"):
+            with self.subTest(album=album):
+                case = fixtures["real-" + album]
+                result = score(case, replay(case))
+                self.assertEqual(result["true_positive"], 1)
+                self.assertEqual(result["false_positive"], 0)
+                self.assertEqual(result["false_negative"], 0)
+                for event in result["events"]:
+                    self.assertIn(event["result"], ("correct", "withheld"), event["title"])

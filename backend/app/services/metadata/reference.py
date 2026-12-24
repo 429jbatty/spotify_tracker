@@ -416,12 +416,110 @@ def _component_title(first, second):
     return False
 
 
-def standard_position(song, reference, source, *, album_artist, verified_same_group=False):
+_CLOSE_LENGTH_MS = 1000
+_LIVE = re.compile(r"(.+?)\s+[-–—]\s+(live (?:at|in) (.+))", re.I)
+_REMASTER = re.compile(r"(.+?)\s+[-–—]\s+(?:\d{4} )?remaster(?:ed)?(?: \d{4})?", re.I)
+_FEATURE = re.compile(r"(.+?)\s+\((?:feat\.?|ft\.?|featuring)\s+([^()]+)\)", re.I)
+
+
+def _shared_credit(artist, track, album_artist, tracks):
+    """Allow a solo vs joint album credit only when the pairing recurs."""
+    names = track.get("artist_names") or []
+    if not names or not same_words(names[0], album_artist):
+        return False
+    if (len(names) == 2 and same_words(artist, album_artist)
+            and same_words(track.get("artist"), " & ".join(names))):
+        joint = ", ".join(names)
+    elif len(names) == 1:
+        joint = artist
+    else:
+        return False
+    recordings = set()
+    for other in tracks.values():
+        pair = other.get("artist_names") or []
+        if (len(pair) == 2 and same_words(pair[0], album_artist)
+                and same_words(joint, ", ".join(pair))
+                and same_words(other.get("artist"), " & ".join(pair))
+                and other.get("recording_mbid")):
+            recordings.add(other["recording_mbid"])
+    return len(recordings) >= 2
+
+
+def _edition_basis(song, track, album_artist, album_title, tracks):
+    """Explain a narrow difference at a corroborated source slot."""
+    names = track.get("artist_names") or []
+    credit = same_credit(song.artist, track.get("artist") or album_artist, names)
+    if not credit:
+        if (same_words(song.title, track["title"])
+                and abs(song.duration_ms - track["duration_ms"]) <= _CLOSE_LENGTH_MS
+                and _shared_credit(song.artist, track, album_artist, tracks)):
+            return "shared_album_credit"
+        return None
+    live = _LIVE.fullmatch(song.title)
+    note = full_words(track.get("recording_disambiguation"))
+    if (live and same_words(live[1], track["title"]) and same_words(live[2], album_title)
+            and "live" in note.split() and f" {full_words(live[3])} " in f" {note} "):
+        return "live_album_suffix"
+    remaster = _REMASTER.fullmatch(song.title)
+    if remaster and same_words(remaster[1], track["title"]):
+        return "remaster_suffix"
+    feature = _FEATURE.fullmatch(song.title)
+    if feature and len(names) > 1 and same_words(feature[1], track["title"]):
+        guests = names[1:]
+        joined = ", ".join(guests[:-1]) + " & " + guests[-1] if len(guests) > 1 else guests[0]
+        if same_words(feature[2], joined) or same_words(feature[2], ", ".join(guests)):
+            return "featured_credit"
+    return None
+
+
+def _edition_position(song, source, reference, album_artist, album_title):
+    """Only bridge an exact reported slot to the same unique recording."""
+    if not song.title or not song.reported_position or song.recording_mbid or not song.duration_ms:
+        return None
+    tracks = _eligible(source)
+    track = tracks.get(song.reported_position)
+    if not track or not track.get("duration_ms") or not compatible_duration(song.duration_ms, track["duration_ms"]):
+        return None
+    recording = track.get("recording_mbid")
+    if not recording:
+        return None
+    basis = _edition_basis(song, track, album_artist, album_title, tracks)
+    if not basis:
+        return None
+    targets = [(pos, t) for pos, t in _eligible(reference).items() if t.get("recording_mbid") == recording]
+    if len(targets) != 1 or _component_title(track, targets[0][1]):
+        return None
+    return PositionMatch(targets[0][0], "recording", recording, basis=basis)
+
+
+def _full_length_position(song, reference, album_artist):
+    """Use a unique full-length cut only when title, slot, credit and length agree."""
+    if not song.title or not song.reported_position or song.recording_mbid or not song.duration_ms:
+        return None
+    tracks = _eligible(reference)
+    track = tracks.get(song.reported_position)
+    if (not track or not track.get("recording_mbid") or not track.get("duration_ms")
+            or abs(song.duration_ms - track["duration_ms"]) > _CLOSE_LENGTH_MS
+            or not same_credit(song.artist, track.get("artist") or album_artist, track.get("artist_names", ()))
+            or not track["title"].casefold().endswith(" (full length)")
+            or not same_words(song.title + " (full length)", track["title"])):
+        return None
+    # Exact lookup can also abstain because several other slots matched.
+    for other in tracks.values():
+        if other is not track and (same_words(other["title"], track["title"])
+                                   or other.get("recording_mbid") == track["recording_mbid"]
+                                   or _compatible_track(song, other, album_artist)):
+            return None
+    return PositionMatch(song.reported_position, "title", track["recording_mbid"], basis="full_length")
+
+
+def standard_position(song, reference, source, *, album_artist, verified_same_group=False, album_title=None):
     """Match to the standard list or recognize a documented non-crediting bonus.
 
     Args:
         song: Submitted song evidence with the selected recording identity.
         reference: Shared standard reference or its pinned attempt snapshot.
+        album_title: Verified album title for corroborating a concert label.
         source: Track evidence from the uniquely verified release of the report.
         album_artist: Verified group credit used if a track lacks its own credit.
         verified_same_group: Caller verified both releases belong to the selected group.
@@ -430,11 +528,13 @@ def standard_position(song, reference, source, *, album_artist, verified_same_gr
         (Position match or None, whether a source track is confirmed outside the standard).
     """
     if not source:
-        return match_position(song, reference, album_artist=album_artist), False
+        exact = match_position(song, reference, album_artist=album_artist)
+        return exact or _full_length_position(song, reference, album_artist), False
 
     source_match = match_position(song, source, album_artist=album_artist, verified_position=song.reported_position)
     if not source_match:
-        # An explicit source release that contradicts the play cannot be bypassed.
+        if verified_same_group:
+            return _edition_position(song, source, reference, album_artist, album_title), False
         return None, False
 
     confirmed_song = replace(song, recording_mbid=source_match.recording_mbid or song.recording_mbid)

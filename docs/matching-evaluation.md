@@ -207,3 +207,52 @@ Review the diff and copy the proposed file into place only when the changes
 are understood. Rerun the default command. Never update labels to make an
 incorrect result pass. For an alternative comparison use
 `make eval-matching ARGS="--baseline /path/to/snapshot.json"`.
+
+## Track identity experiment
+
+The table compares cumulative changes against the same pinned capture and
+labeled fixtures. Each row adds one rule. The private column counts credits
+among 627 replayable Spotify plays. The projected listen count includes fixed
+credits from plays with missing source lists. The last two columns use
+independent fixture expectations.
+
+| Rule added | Spotify positions | Projected listens | Known credits / 110 | Known listens / 8 |
+| --- | ---: | ---: | ---: | ---: |
+| Original matcher | 445 | 13 | 41 | 1 |
+| Featured artist suffix | 474 | 14 | 62 | 2 |
+| Remaster suffix | 507 | 15 | 72 | 3 |
+| Repeated live album label | 520 | 16 | 84 | 4 |
+| Recurring joint artist credit | 539 | 18 | 103 | 6 |
+| Full-length cut | 539 | 18 | 104 | 7 |
+
+An additional remaster experiment rejected every recording with a variant
+label, including catalog notes identifying an original studio mix. It gained
+22 positions and no listen. Keeping the entire source title and using the
+identical recording ID across editions gained 33 positions and one listen.
+This does not broaden matching between different recording IDs.
+
+All 13 shared November sessions retained a projected crossing. Five supported
+misses gained one. The sixth failed before selection of a reference, so the
+position replay cannot measure it. A separate offline replay of each of the
+six sessions used the captured play order, including repeats, and reconstructed
+catalog responses. Each completed once, including the sixth via text lookup.
+These cold replays omit historical mapping state. A conflicting recording ID
+in the private sample stayed unresolved even though the clean fixture could
+credit that track.
+
+All 94 new private credits agreed with the recording at the reported source
+position and a unique reference recording. No stored credit moved or was
+lost. The Last.fm sample had no position changes. No new wrong credit or
+false completion appeared in the labeled scenarios. The pre-existing
+conflicting-ID control and live-title validation case each still produce
+one false listen. Catalog agreement cannot prove the absence of false
+positives on unlabeled plays.
+
+Run the command below with the original private capture to repeat the final
+comparison. Keep the historical snapshots for before/after reporting.
+The six end-to-end regression tests also check recovered positions and
+threshold crossings against the labels.
+
+```bash
+make eval-matching ARGS="--production .cache/production.json.gz --holdout"
+```
