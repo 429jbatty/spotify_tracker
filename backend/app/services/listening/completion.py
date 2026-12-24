@@ -88,6 +88,7 @@ def hold_history_overlap(session, events, start_us, crossing_us, overlap):
     if isinstance(overlap, ManualOverlap):
         reason = "manual_overlap"
         bounds["listen_id"] = overlap.listen_id
+        bounds["listened_at_us"] = overlap.listened_at_us
     for event in events:
         event.resolution_status = "conflict"
         event.resolution_json = {**(event.resolution_json or {}), "reason": reason, reason: bounds}

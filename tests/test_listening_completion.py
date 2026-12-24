@@ -31,6 +31,23 @@ class CompletionTests(ListeningPersistenceFixture):
             self.rebuild(s)
             self.assertEqual(self.listens(s), [manual])
 
+    def test_reused_manual_id_does_not_erase_prior_reservation(self):
+        day = WINDOW_US // 2
+        day_a = NOW - NOW % day
+        with self.sessions() as s, listening_write(s):
+            library = ListeningLibraryRepository(s, 1)
+            first = library.manual_listen(self.album_id, listened_at_us=day_a, now_us=NOW)
+            self.plays(s, count=9, start=day_a + 10_000_000)
+            self.rebuild(s)
+            old_id = first.id
+            library.remove_listen(first.id, now_us=NOW + 1)
+            second = library.manual_listen(self.album_id, listened_at_us=day_a + day, now_us=NOW + 2)
+            self.assertEqual(second.id, old_id)
+            self.plays(s, count=9, start=day_a + day + 10_000_000)
+            self.rebuild(s)
+            self.assertEqual([row.id for row in self.listens(s)], [second.id])
+            self.assertEqual({e.resolution_json["reason"] for e in s.scalars(select(SongEvent))}, {"manual_overlap"})
+
     def test_date_only_manual_does_not_suppress_second_same_day_session(self):
         day = WINDOW_US // 2
         midnight = NOW - NOW % day
