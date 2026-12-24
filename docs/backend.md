@@ -142,9 +142,9 @@ Later plays follow the [repeat and removal rules](listening-data-model-design.md
 Spotify shadow use `listening/qualification.py` for rolling coverage and
 `backend/app/listening_rules.py` for thresholds and repeat rules.
 Repository methods own database reads, working-link replacement and final
-publication invariant checks against persisted evidence. An attempt
-pins its MusicBrainz release and tracklist; metadata refresh does not rewrite
-that snapshot. Progress is derived by the bound `as_of_us` query, not a stored
+publication invariant checks against persisted evidence. Standard attempts pin a MusicBrainz release and tracklist. Optional
+[Spotify publication](spotify-native-publication.md) pins a provider edition
+and its own denominator. Metadata refresh preserves sealed evidence. Progress is derived by the bound `as_of_us` query, not a stored
 counter. Normal progress reads omit expired historical partials while keeping
 their events available for late-evidence rebuilds.
 

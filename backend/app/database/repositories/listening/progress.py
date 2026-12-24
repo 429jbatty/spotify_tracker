@@ -6,7 +6,7 @@ from sqlalchemy import func, select, text
 
 from backend.app.database.listening_validation import track_positions
 from backend.app.database.models.listening import AlbumAttempt, AttemptEvent, ListeningAlbum, SongEvent, SubmittedMetadata
-from backend.app.listening_rules import WINDOW_US, qualifies as coverage_qualifies
+from backend.app.listening_rules import SPOTIFY_RULE_VERSION, WINDOW_US, qualifies as coverage_qualifies
 from backend.app.services.listening.pinned import match_pinned
 from ..song_event_repository import SongEventRepository
 
@@ -27,8 +27,9 @@ def overlaps_working_window(time_us):
 # credits even after owner deletion excludes those song events from future work.
 QUERY = text("""
 SELECT a.id AS attempt_id, a.window_start_us, a.window_end_us, a.published_at_us, a.removed_at_us,
- (SELECT count(*) FROM json_each(a.tracklist_json,'$.media') m, json_each(m.value,'$.tracks') t
-  WHERE coalesce(json_extract(t.value,'$.eligible'),1)!=0) AS eligible_tracks,
+ CASE WHEN a.rule_version=:spotify_version THEN json_extract(a.tracklist_json,'$.total_tracks')
+ ELSE (SELECT count(*) FROM json_each(a.tracklist_json,'$.media') m, json_each(m.value,'$.tracks') t
+  WHERE coalesce(json_extract(t.value,'$.eligible'),1)!=0) END AS eligible_tracks,
  count(e.id) AS matched_tracks, max(e.listened_at_us) AS last_match_us,
  min(e.listened_at_us) AS first_match_us
 FROM album_attempts a
@@ -125,7 +126,7 @@ def album_attempt_progress(session, user_id, attempt_id, *, as_of_us, live_start
     """
     row = session.execute(QUERY, {
         "user_id": user_id, "attempt_id": attempt_id, "as_of_us": as_of_us,
-        "live_start": live_start,
+        "live_start": live_start, "spotify_version": SPOTIFY_RULE_VERSION,
     }).mappings().one_or_none()
     if row is None:
         raise KeyError("Attempt not found for profile")
