@@ -32,7 +32,7 @@ An incorrect report can therefore suppress earlier candidates for the same
 edition. No qualification decision is persisted.
 
 The [ordered calculation](../backend/app/services/listening/qualification.py)
-uses the production threshold, inclusive fixed 48 hours and restart rule.
+uses the production threshold, inclusive rolling 48 hours and restart rule.
 It operates on one list at a time. Play time and replay key order decide
 ties. Replaying a slot adds no credit. The first 90% crossing ends the
 prefix. The following labels describe evidence, never authorization to
@@ -78,7 +78,7 @@ With the pinned private capture present, run the following comparison.
 
 The sanitized capture lacks complete raw envelopes. This check starts
 at edition evidence and verifies all 326 contributing events and their
-crossing times against the independent offline implementation. Database
+crossing times against the offline replay. Both paths share the rolling qualifier. Database
 tests cover the real adapter, exclusion on removal, mixed progress, retries
 and unchanged data before and after the job. See the
 [parity contract](november-parity-contract.md) for remaining publication gates.

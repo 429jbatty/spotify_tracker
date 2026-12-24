@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from backend.app.listening_rules import WINDOW_US, can_start, qualifies
+from backend.app.services.listening.qualification import Credit, qualify
 
 
 def crossings(rows, *, contributors=None):
@@ -13,24 +13,15 @@ def crossings(rows, *, contributors=None):
     """
     timelines = defaultdict(list)
     for index, (profile, group, release, timestamp, position, first, count) in enumerate(rows):
-        timelines[profile, group, release].append((timestamp, position, first, count, index))
+        timelines[profile, group, release, first, count].append(Credit(index, timestamp, position))
 
     result = set()
-    for key, timeline in timelines.items():
-        previous_end = previous_crossing = window_end = None
-        credits = {}
-        for timestamp, position, first, count, index in sorted(timeline, key=lambda row: row[0]):
-            if window_end is None or timestamp > window_end:
-                if not can_start(timestamp, position, first, previous_end, previous_crossing):
-                    continue
-                credits.clear()
-                window_end = timestamp + WINDOW_US
-            credits.setdefault(position, index)
-            if qualifies(len(credits), count):
-                result.add((*key, timestamp))
-                if contributors is not None:
-                    for i in credits.values():
-                        contributors[i] = (*key, timestamp)
-                previous_end, previous_crossing = window_end, timestamp
-                window_end = None
+    for (profile, group, release, first, count), timeline in timelines.items():
+        timeline.sort(key=lambda credit: credit.time_us)
+        for prefix in qualify(timeline, total=count, first=first):
+            key = profile, group, release, prefix.crossing_us
+            result.add(key)
+            if contributors is not None:
+                for index in prefix.event_ids:
+                    contributors[index] = key
     return result

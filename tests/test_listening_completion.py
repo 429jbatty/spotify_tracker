@@ -2,7 +2,7 @@
 
 from sqlalchemy import select
 
-from backend.app.database.models.listening import AlbumAttempt, ListeningAlbumListen, SongEvent
+from backend.app.database.models.listening import AlbumAttempt, AttemptEvent, ListeningAlbumListen, SongEvent
 from backend.app.listening_rules import WINDOW_US
 from backend.app.database.repositories.listening.transaction import listening_write
 from backend.app.database.repositories.listening_library_repository import ListeningLibraryRepository
@@ -62,9 +62,11 @@ class CompletionTests(ListeningPersistenceFixture):
             self.plays(s, count=9, times=[NOW + i for i in range(8)] + [NOW + WINDOW_US + 1])
             self.rebuild(s)
             self.assertEqual(self.listens(s), [])
-            self.assertEqual(len(list(s.scalars(select(AlbumAttempt)))), 2)
+            row = s.scalars(select(AlbumAttempt)).one()
+            self.assertEqual(row.window_start_us, NOW + 1)
+            self.assertEqual(len(list(s.scalars(select(AttemptEvent)))), 8)
 
-    def test_reanchor_drops_out_of_window_evidence(self):
+    def test_late_earlier_play_cannot_split_a_live_window(self):
         from backend.app.database.repositories.album_attempt_repository import AlbumAttemptRepository
         with self.sessions() as s, listening_write(s):
             start = NOW + WINDOW_US - 5_000_000
@@ -72,11 +74,10 @@ class CompletionTests(ListeningPersistenceFixture):
             self.rebuild(s)
             self.plays(s, count=1, start=NOW)
             self.rebuild(s)
-            rows = list(s.scalars(select(AlbumAttempt).order_by(AlbumAttempt.window_start_us)))
-            self.assertEqual(len(rows), 2)
+            row = s.scalars(select(AlbumAttempt)).one()
+            self.assertEqual(row.window_start_us, start)
             repo = AlbumAttemptRepository(s, 1)
-            self.assertEqual([repo.progress(row.id, as_of_us=NOW + WINDOW_US * 4).matched_tracks
-                              for row in rows], [6, 2])
+            self.assertEqual(repo.progress(row.id, as_of_us=start + WINDOW_US).matched_tracks, 8)
             self.assertEqual(self.listens(s), [])
 
     def test_close_repeat_requires_first_position_and_deletion_is_final(self):

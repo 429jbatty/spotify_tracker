@@ -16,11 +16,17 @@ def report(track, hour, **changes):
                      published=None), **changes)
 
 
-def rolling_qualifies(events):
-    """One coherent three-track timeline, no earlier sealed listens."""
-    return any(len({e["track"] for e in events
-                    if start["offset"] <= e["offset"] <= start["offset"] + 48 * HOUR}) == 3
-               for start in events)
+def fixed_qualifies(events):
+    """Original fixed-window comparator for one ordered three-track session."""
+    start = None
+    for event in events:
+        if start is None or event["offset"] > start + 48 * HOUR:
+            start = event["offset"]
+            tracks = set()
+        tracks.add(event["track"])
+        if len(tracks) == 3:
+            return True
+    return False
 
 
 class ParityTests(unittest.TestCase):
@@ -33,7 +39,7 @@ class ParityTests(unittest.TestCase):
         ]:
             events = [report(n, h) for n, h in plays]
             with self.subTest(plays=plays):
-                self.assertEqual((bool(native(events)), rolling_qualifies(events),
+                self.assertEqual((fixed_qualifies(events), bool(native(events)),
                                   bool(compare(events)["candidates"])), expected)
 
     def test_unidentified_edition_can_qualify_without_claiming_a_publication(self):

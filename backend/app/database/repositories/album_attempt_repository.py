@@ -7,7 +7,7 @@ from sqlalchemy import delete, select
 from backend.app.database.listening_validation import integer, nonblank, track_positions, uuid_text
 from backend.app.database.models.listening import AlbumAttempt, AttemptEvent, ListeningAlbum
 from backend.app import listening_rules
-from .listening.progress import album_attempt_progress
+from .listening.progress import album_attempt_progress, overlaps_working_window
 from .listening.transaction import require_write
 from .listening_catalog_repository import ListeningCatalogRepository
 
@@ -59,7 +59,7 @@ class AlbumAttemptRepository:
             ListeningAlbum.release_group_mbid == group_mbid,
             AlbumAttempt.published_at_us.is_(None),
             AlbumAttempt.window_start_us <= listened_at_us + listening_rules.WINDOW_US,
-            AlbumAttempt.window_end_us >= listened_at_us,
+            overlaps_working_window(listened_at_us),
         ).order_by(AlbumAttempt.window_start_us, AlbumAttempt.id)))
 
     def create(self, album_id, *, start_us, now_us, rule_version):
@@ -93,6 +93,19 @@ class AlbumAttemptRepository:
             window_end_us=start_us + listening_rules.WINDOW_US, created_at_us=now_us)
         self.session.add(row); self.session.flush()
         return row
+
+    def repin_for_publication(self, row, *, now_us):
+        """Rule versions are immutable. Carry the exact working reference into a new row."""
+        require_write(self.session)
+        if row.user_id != self.user_id or row.published_at_us is not None:
+            raise ValueError("Expected an owned working attempt")
+        replacement = AlbumAttempt(user_id=self.user_id, album_id=row.album_id, release_mbid=row.release_mbid,
+            tracklist_json=row.tracklist_json, rule_version=listening_rules.RULE_VERSION,
+            window_start_us=row.window_start_us, window_end_us=row.window_end_us, created_at_us=now_us)
+        self.session.add(replacement)
+        self.session.flush()
+        self.delete_working(row.id)
+        return replacement
 
     def replace_matches(self, attempt_id, matches, *, start_us=None):
         """Replace all credits on an unpublished attempt, optionally reanchoring it.
